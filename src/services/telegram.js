@@ -82,8 +82,83 @@ export function formatOrderTelegramMessage({
   return lines.join("\n");
 }
 
-export async function sendTelegramNotification(payloadOrText, parseMode = "HTML") {
-  if (!payloadOrText) return false;
+async function postTelegramPayload(payload) {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    let accessToken = session?.access_token;
+    if (!accessToken) {
+      return { ok: false, status: 401, error: "Not signed in (no session token)" };
+    }
+
+    const sendOnce = async (token) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const response = await fetch("/api/send-telegram", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+          keepalive: true,
+          signal: controller.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        return { response, data };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let { response, data } = await sendOnce(accessToken);
+
+    // Retry once if JWT expired and refresh succeeds
+    if (response.status === 401) {
+      const refreshed = await supabase.auth.refreshSession().catch(() => null);
+      const freshToken = refreshed?.data?.session?.access_token;
+      if (freshToken && freshToken !== accessToken) {
+        ({ response, data } = await sendOnce(freshToken));
+      }
+    }
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        error:
+          data?.error ||
+          (response.status === 404
+            ? "Telegram API route (/api/send-telegram) requires Vercel or vercel dev"
+            : `HTTP ${response.status}`),
+      };
+    }
+
+    const ok = Boolean(data?.success || data?.ok || data?.configured);
+    return {
+      ok,
+      status: response.status,
+      error: ok ? null : data?.error || "Telegram dispatch failed",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error:
+        err?.name === "AbortError"
+          ? "Telegram request timed out"
+          : err?.message || "Network error contacting /api/send-telegram",
+    };
+  }
+}
+
+export async function sendTelegramDetailed(payloadOrText, parseMode = "HTML") {
+  if (!payloadOrText) {
+    return { ok: false, status: 400, error: "Empty Telegram payload" };
+  }
 
   const rawText =
     typeof payloadOrText === "object"
@@ -91,50 +166,28 @@ export async function sendTelegramNotification(payloadOrText, parseMode = "HTML"
       : String(payloadOrText);
 
   const trimmed = rawText.trim();
-  if (!trimmed) return false;
+  if (!trimmed) {
+    return { ok: false, status: 400, error: "Empty Telegram message" };
+  }
 
   const finalMessage =
     trimmed.length > 3900
       ? `${stripHtml(trimmed).slice(0, 3900)}\n...(truncated)`
       : trimmed;
 
-  try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+  return postTelegramPayload({
+    message: finalMessage,
+    parse_mode: trimmed.length > 3900 ? undefined : parseMode,
+  });
+}
 
-    const accessToken = session?.access_token;
-    if (!accessToken) {
-      return false;
-    }
+export async function checkTelegramConfig() {
+  return postTelegramPayload({ checkOnly: true });
+}
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-
-    try {
-      const response = await fetch("/api/send-telegram", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({
-          message: finalMessage,
-          parse_mode: trimmed.length > 3900 ? undefined : parseMode,
-        }),
-        keepalive: true,
-        signal: controller.signal,
-      });
-
-      if (!response.ok) return false;
-      const result = await response.json();
-      return Boolean(result?.success || result?.ok);
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    return false;
-  }
+export async function sendTelegramNotification(payloadOrText, parseMode = "HTML") {
+  const res = await sendTelegramDetailed(payloadOrText, parseMode);
+  return Boolean(res.ok);
 }
 
 export const sendOrderNotification = sendTelegramNotification;

@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { analyticsApi } from "../../services/analyticsApi";
-import { sendTelegramNotification } from "../../services/telegram";
+import { sendTelegramDetailed } from "../../services/telegram";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { formatCambodiaDateTime } from "../../utils/product";
 
@@ -173,14 +173,14 @@ export default function ShiftManagerModal({
     if (!telegramHtml || sendingTg) return;
     setSendingTg(true);
     try {
-      const ok = await sendTelegramNotification(telegramHtml, "HTML");
+      const res = await sendTelegramDetailed(telegramHtml, "HTML");
       triggerToast?.(
-        ok
+        res.ok
           ? isKm
             ? "បានផ្ញើរបាយការណ៍វេនទៅ Telegram!"
             : "Shift report sent to Telegram!"
-          : "Could not send Telegram report",
-        ok ? "success" : "error",
+          : `Telegram failed: ${res.error || "Check Vercel env config"}`,
+        res.ok ? "success" : "error",
       );
     } finally {
       setSendingTg(false);

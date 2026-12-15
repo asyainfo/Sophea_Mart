@@ -104,7 +104,29 @@ async function handler(req, res) {
     }
   }
 
-  const { message, text, parse_mode = "HTML" } = body;
+  const { message, text, parse_mode = "HTML", checkOnly = false } = body;
+  const token = cleanEnvVar(process.env.TELEGRAM_BOT_TOKEN);
+  const chatId = cleanEnvVar(process.env.TELEGRAM_CHAT_ID);
+
+  const missingVars = [];
+  if (!token) missingVars.push("TELEGRAM_BOT_TOKEN");
+  if (!chatId) missingVars.push("TELEGRAM_CHAT_ID");
+
+  if (missingVars.length > 0) {
+    return res.status(500).json({
+      configured: false,
+      error: `Missing server env var(s) on Vercel: ${missingVars.join(" & ")}`,
+    });
+  }
+
+  if (checkOnly) {
+    return res.status(200).json({
+      ok: true,
+      configured: true,
+      message: "Telegram bot token and chat ID are configured on server.",
+    });
+  }
+
   const rawMessage = (message || text || "").toString().trim();
 
   if (!rawMessage) {
@@ -115,15 +137,6 @@ async function handler(req, res) {
     rawMessage.length > 4000
       ? `${rawMessage.slice(0, 4000)}\n...(truncated)`
       : rawMessage;
-
-  const token = cleanEnvVar(process.env.TELEGRAM_BOT_TOKEN);
-  const chatId = cleanEnvVar(process.env.TELEGRAM_CHAT_ID);
-
-  if (!token || !chatId) {
-    return res.status(500).json({
-      error: "Server is missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID",
-    });
-  }
 
   const endpoint = `https://api.telegram.org/bot${token}/sendMessage`;
 

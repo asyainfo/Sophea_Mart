@@ -22,10 +22,12 @@ import {
   FiHardDrive,
   FiPrinter,
   FiBluetooth,
+  FiSend,
 } from "react-icons/fi";
 import { QRCodeSVG } from "qrcode.react";
 import Button from "../ui/Button";
 import { getAdminActivityLog, clearAdminActivityLog } from "../../utils/security";
+import { sendTelegramDetailed } from "../../services/telegram";
 import { formatCambodiaDateTime } from "../../utils/product";
 import { DEFAULT_KHQR_CONFIG, clampExchangeRate } from "../../utils/storePrefs";
 import { buildDynamicKhqr, parseKhqrString } from "../../utils/khqr";
@@ -157,6 +159,30 @@ export default function SettingsTab({
   const [printerPrefs, setPrinterPrefs] = useState(() => loadPrinterPrefs());
   const [printerStatus, setPrinterStatus] = useState(() => getPrinterStatus());
   const [printerBusy, setPrinterBusy] = useState(false);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+
+  const handleTestTelegram = async () => {
+    if (testingTelegram) return;
+    setTestingTelegram(true);
+    try {
+      const res = await sendTelegramDetailed(
+        `✅ <b>SOPHEA MART — Telegram Connection Test</b>\n👤 Tested by: ${userEmail || "Admin"}\n🕒 ${new Date().toLocaleString("en-US", { timeZone: "Asia/Phnom_Penh" })} (ICT)`,
+        "HTML",
+      );
+      triggerToast?.(
+        res.ok
+          ? isKm
+            ? "✅ ភ្ជាប់ Telegram ជោគជ័យ! សូមពិនិត្យសារក្នុង Telegram ។"
+            : "✅ Telegram test message delivered!"
+          : isKm
+            ? `មិនអាចផ្ញើ Telegram៖ ${res.error || "សូមពិនិត្យ Vercel Env"}`
+            : `Telegram failed: ${res.error || "Check Vercel server env vars"}`,
+        res.ok ? "success" : "error",
+      );
+    } finally {
+      setTestingTelegram(false);
+    }
+  };
 
   const loadStorageHealth = async () => {
     setLoadingHealth(true);
@@ -519,12 +545,23 @@ export default function SettingsTab({
                 )}
               </div>
             </div>
-            {onOpenDailyClosing && (
-              <Button small variant="primary" onClick={onOpenDailyClosing}>
-                <FiFileText size={13} />{" "}
-                {t("admin.settings_tab.open_report", "Open Report")}
+            <div className="flex flex-col sm:flex-row md:flex-col items-end gap-1.5 shrink-0">
+              {onOpenDailyClosing && (
+                <Button small variant="primary" onClick={onOpenDailyClosing}>
+                  <FiFileText size={13} />{" "}
+                  {t("admin.settings_tab.open_report", "Open Report")}
+                </Button>
+              )}
+              <Button
+                small
+                variant="secondary"
+                loading={testingTelegram}
+                onClick={handleTestTelegram}
+              >
+                <FiSend size={12} />{" "}
+                {isKm ? "សាកល្បង Telegram" : "Test Telegram"}
               </Button>
-            )}
+            </div>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">

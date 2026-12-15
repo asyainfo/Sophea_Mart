@@ -253,7 +253,7 @@ test("serverless endpoints enforce HTTP method and Bearer auth checks", async ()
   assert.equal(resMethod.statusCode, 405);
 
   const resNoAuth = createMockRes();
-  await sendTelegram({ method: "POST", headers: {} }, resNoAuth);
+  await sendTelegram({ method: "POST", headers: {}, body: { checkOnly: true } }, resNoAuth);
   assert.equal(resNoAuth.statusCode, 401);
 
   const resKhqrMethod = createMockRes();

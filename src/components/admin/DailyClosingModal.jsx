@@ -14,7 +14,7 @@ import {
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { analyticsApi } from "../../services/analyticsApi";
-import { sendTelegramNotification } from "../../services/telegram";
+import { sendTelegramDetailed } from "../../services/telegram";
 import { fmt, fmtKHR } from "../../utils/currency";
 import {
   getExpiryHealth,
@@ -194,8 +194,8 @@ export default function DailyClosingModal({
     if (!htmlMessage || sendingTelegram) return;
     setSendingTelegram(true);
     try {
-      const ok = await sendTelegramNotification(htmlMessage, "HTML");
-      if (ok) {
+      const res = await sendTelegramDetailed(htmlMessage, "HTML");
+      if (res.ok) {
         triggerToast?.(
           isKm
             ? "បានផ្ញើរបាយការណ៍ប្រចាំថ្ងៃទៅកាន់ Telegram!"
@@ -205,8 +205,8 @@ export default function DailyClosingModal({
       } else {
         triggerToast?.(
           isKm
-            ? "មិនអាចផ្ញើទៅ Telegram បានទេ (សូមពិនិត្យ Telegram configuration)"
-            : "Could not send to Telegram (check server Telegram config)",
+            ? `មិនអាចផ្ញើ Telegram៖ ${res.error || "សូមពិនិត្យ Vercel Env"}`
+            : `Telegram failed: ${res.error || "Check Vercel server config"}`,
           "error",
         );
       }

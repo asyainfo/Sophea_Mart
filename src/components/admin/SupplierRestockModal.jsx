@@ -12,7 +12,7 @@ import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { getStockHealth, toCambodiaDateKey, formatCambodiaDateTime } from "../../utils/product";
-import { sendTelegramNotification } from "../../services/telegram";
+import { sendTelegramDetailed } from "../../services/telegram";
 
 export default function SupplierRestockModal({
   open,
@@ -133,16 +133,14 @@ export default function SupplierRestockModal({
     if (!telegramHtml || sending) return;
     setSending(true);
     try {
-      const ok = await sendTelegramNotification(telegramHtml, "HTML");
+      const res = await sendTelegramDetailed(telegramHtml, "HTML");
       triggerToast?.(
-        ok
+        res.ok
           ? isKm
             ? "បានផ្ញើបញ្ជីកម្ម៉ង់ស្តុកទៅ Telegram!"
             : "Purchase order sent to Telegram!"
-          : isKm
-            ? "បរាជ័យក្នុងការផ្ញើ Telegram"
-            : "Telegram dispatch failed",
-        ok ? "success" : "error",
+          : `Telegram failed: ${res.error || "Check Vercel env config"}`,
+        res.ok ? "success" : "error",
       );
     } finally {
       setSending(false);
