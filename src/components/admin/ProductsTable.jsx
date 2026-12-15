@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiSearch,
@@ -9,55 +9,81 @@ import {
   FiImage,
   FiAlertTriangle,
   FiX,
+  FiPlus,
+  FiMinus,
+  FiGrid,
+  FiList,
+  FiDownload,
+  FiMaximize,
+  FiEye,
+  FiCopy,
+  FiCheckSquare,
+  FiSquare,
+  FiPrinter,
+  FiCalendar,
+  FiPackage,
+  FiClipboard,
 } from "react-icons/fi";
-import { fmt } from "../../utils/currency";
+import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../utils/currency";
+import {
+  normalizeImageUrl,
+  normalizeTagList,
+  getStockHealth,
+  getProfitMetrics,
+  getExpiryHealth,
+} from "../../utils/product";
+import {
+  getCategoryLabel,
+  getCategorySearchString,
+  getCategoryBadgeClass,
+  PRODUCT_CATEGORIES,
+} from "../../data/categories";
+import { sanitizeCsvCell } from "../../utils/security";
+import Button from "../ui/Button";
 
-// --- REUSABLE LOADING SPINNER ---
-const Spinner = ({ color = "#6B7280" }) => (
-  <svg
-    style={{
-      animation: "spin 1s linear infinite",
-      width: 16,
-      height: 16,
-      color: color,
-    }}
-    xmlns="http://www.w3.org/2000/svg"
-    fill="none"
-    viewBox="0 0 24 24"
-  >
-    <circle
-      style={{ opacity: 0.25 }}
-      cx="12"
-      cy="12"
-      r="10"
-      stroke="currentColor"
-      strokeWidth="4"
-    ></circle>
-    <path
-      style={{ opacity: 0.75 }}
-      fill="currentColor"
-      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-    ></path>
-  </svg>
-);
+const BarcodeScanner = lazy(() => import("../scanner/BarcodeScanner"));
 
 export default function ProductsTable({
   products = [],
   isAdmin = false,
+  syncMode = "idle",
+  onAddNew,
   onEdit,
+  onDuplicate,
   onDelete,
+  onInspect,
+  onPrintLabels,
+  onOpenRestockList,
+  onOpenReceiveStock,
+  onOpenStocktake,
   onToggleStock,
+  onQuickStockChange,
+  onQuickPriceChange,
+  onBulkUpdate,
   processingId,
+  modalOpen = false,
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language || "en";
+
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [selectedSize, setSelectedSize] = useState("All");
+  const [stockFilter, setStockFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("id_asc");
+  const [viewMode, setViewMode] = useState("table");
+  const [itemsPerPage, setItemsPerPage] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
-  const [brokenImages, setBrokenImages] = useState({});
-  const itemsPerPage = 10;
 
-  // --- 🚀 BARCODE SCANNER LISTENER (Ignores typing inside inputs/modals) ---
+  const [brokenImages, setBrokenImages] = useState({});
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [inlinePriceId, setInlinePriceId] = useState(null);
+  const [inlinePriceVal, setInlinePriceVal] = useState("");
+  const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState(PRODUCT_CATEGORIES[0].dbValue);
+
   useEffect(() => {
+    if (modalOpen || showCameraScanner) return;
     let barcodeBuffer = "";
     let lastKeyTime = Date.now();
 
@@ -73,18 +99,22 @@ export default function ProductsTable({
       }
 
       const currentTime = Date.now();
-
-      if (currentTime - lastKeyTime > 50) {
+      if (currentTime - lastKeyTime > 65) {
         barcodeBuffer = "";
       }
 
-      if (e.key === "Enter" && barcodeBuffer.length > 3) {
+      if (e.key === "Enter" && barcodeBuffer.length >= 4) {
         e.preventDefault();
-        setSearchQuery(barcodeBuffer.trim());
-        setCurrentPage(1);
+        const code = barcodeBuffer.trim();
         barcodeBuffer = "";
-      } else if (e.key !== "Enter" && e.key.length === 1) {
-        barcodeBuffer += e.key;
+        setSearchQuery(code);
+        setCurrentPage(1);
+        const exact = products.find(
+          (p) => String(p.barcode || "").trim().toLowerCase() === code.toLowerCase(),
+        );
+        if (exact) onInspect?.(exact);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        barcodeBuffer = (barcodeBuffer + e.key).slice(0, 64);
       }
 
       lastKeyTime = currentTime;
@@ -92,655 +122,1267 @@ export default function ProductsTable({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [modalOpen, showCameraScanner, products, onInspect]);
 
-  // --- FILTERING & PAGINATION LOGIC ---
-  const categories = useMemo(() => {
-    const cats = new Set(products.map((p) => p.category).filter(Boolean));
-    return ["All", ...Array.from(cats)];
+  const healthCounts = useMemo(() => {
+    let inStock = 0;
+    let low = 0;
+    let out = 0;
+    let hidden = 0;
+    let expiring = 0;
+    let noPhoto = 0;
+    let zeroPrice = 0;
+
+    for (const p of products) {
+      const h = getStockHealth(p);
+      if (h.status === "hidden") hidden += 1;
+      else if (h.status === "out") out += 1;
+      else if (h.status === "low") {
+        low += 1;
+        inStock += 1;
+      } else {
+        inStock += 1;
+      }
+      const exp = getExpiryHealth(p.expiry_date);
+      if (exp.status === "expired" || exp.status === "soon") expiring += 1;
+      if (!normalizeImageUrl(p) || brokenImages[p.id]) noPhoto += 1;
+      if (Number(p.price || 0) <= 0) zeroPrice += 1;
+    }
+
+    return {
+      all: products.length,
+      in: inStock,
+      low,
+      out,
+      hidden,
+      expiring,
+      no_photo: noPhoto,
+      zero_price: zeroPrice,
+    };
+  }, [products, brokenImages]);
+
+  const categoryList = useMemo(() => {
+    const counts = new Map();
+    for (const p of products) {
+      const cat = String(p.category || "").trim() || "__uncategorized__";
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [products]);
+
+  const sizeList = useMemo(() => {
+    const set = new Set();
+    for (const p of products) {
+      normalizeTagList(p.sizes).forEach((s) => set.add(s));
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [products]);
 
   const filteredProducts = useMemo(() => {
-    const searchLower = searchQuery.trim().toLowerCase();
-    return products.filter((prod) => {
-      const matchesSearch =
-        !searchLower ||
-        prod.name?.toLowerCase().includes(searchLower) ||
-        prod.barcode?.toLowerCase().includes(searchLower);
+    const q = searchQuery.trim().toLowerCase();
+    const list = products.filter((p) => {
+      if (selectedCategory !== "All") {
+        const cat = String(p.category || "").trim() || "__uncategorized__";
+        if (cat !== selectedCategory) return false;
+      }
 
-      const matchesCategory =
-        selectedCategory === "All" || prod.category === selectedCategory;
+      if (selectedSize !== "All") {
+        const tags = normalizeTagList(p.sizes);
+        if (!tags.includes(selectedSize)) return false;
+      }
 
-      return matchesSearch && matchesCategory;
+      const h = getStockHealth(p);
+      const exp = getExpiryHealth(p.expiry_date);
+      if (stockFilter === "in" && (h.status === "hidden" || h.status === "out")) return false;
+      if (stockFilter === "low" && h.status !== "low") return false;
+      if (stockFilter === "out" && h.status !== "out") return false;
+      if (stockFilter === "hidden" && h.status !== "hidden") return false;
+      if (stockFilter === "expiring" && exp.status !== "expired" && exp.status !== "soon") return false;
+      if (stockFilter === "no_photo" && normalizeImageUrl(p) && !brokenImages[p.id]) return false;
+      if (stockFilter === "zero_price" && Number(p.price || 0) > 0) return false;
+
+      if (!q) return true;
+
+      const sizeStr = normalizeTagList(p.sizes).join(" ").toLowerCase();
+      const varStr = normalizeTagList(p.variants).join(" ").toLowerCase();
+      const catSearch = getCategorySearchString(p.category);
+
+      return (
+        String(p.name || "").toLowerCase().includes(q) ||
+        String(p.barcode || "").toLowerCase().includes(q) ||
+        String(p.id || "").toLowerCase().includes(q) ||
+        String(p.supplier_name || "").toLowerCase().includes(q) ||
+        String(p.description || "").toLowerCase().includes(q) ||
+        catSearch.includes(q) ||
+        sizeStr.includes(q) ||
+        varStr.includes(q)
+      );
     });
-  }, [products, searchQuery, selectedCategory]);
 
-  const totalPages = Math.max(
-    1,
-    Math.ceil(filteredProducts.length / itemsPerPage),
-  );
+    const sorted = [...list];
+    switch (sortBy) {
+      case "name_asc":
+        sorted.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+        break;
+      case "price_asc":
+        sorted.sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+        break;
+      case "price_desc":
+        sorted.sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+        break;
+      case "stock_asc":
+        sorted.sort((a, b) => Number(a.stock || 0) - Number(b.stock || 0));
+        break;
+      case "stock_desc":
+        sorted.sort((a, b) => Number(b.stock || 0) - Number(a.stock || 0));
+        break;
+      case "id_desc":
+        sorted.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+        break;
+      default:
+        sorted.sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    }
+    return sorted;
+  }, [
+    products,
+    searchQuery,
+    selectedCategory,
+    selectedSize,
+    stockFilter,
+    sortBy,
+    brokenImages,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / itemsPerPage));
   const safeCurrentPage = Math.min(currentPage, totalPages);
 
   const paginatedProducts = useMemo(() => {
-    const startIndex = (safeCurrentPage - 1) * itemsPerPage;
-    return filteredProducts.slice(startIndex, startIndex + itemsPerPage);
-  }, [filteredProducts, safeCurrentPage]);
+    const start = (safeCurrentPage - 1) * itemsPerPage;
+    return filteredProducts.slice(start, start + itemsPerPage);
+  }, [filteredProducts, safeCurrentPage, itemsPerPage]);
+
+  const allPageSelected =
+    paginatedProducts.length > 0 &&
+    paginatedProducts.every((p) => selectedIds.has(p.id));
+
+  const toggleSelectAllPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        paginatedProducts.forEach((p) => next.delete(p.id));
+      } else {
+        paginatedProducts.forEach((p) => next.add(p.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectRow = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleExportCsv = (onlySelected = false) => {
+    const source = onlySelected
+      ? filteredProducts.filter((p) => selectedIds.has(p.id))
+      : filteredProducts;
+    if (!source.length) return;
+
+    const headers = [
+      "ID",
+      "Barcode",
+      "Name",
+      "Category",
+      "Sizes",
+      "Variants",
+      "Price USD",
+      "Cost USD",
+      "Price KHR",
+      "Stock",
+      "Expiry Date",
+      "Supplier",
+      "Visible",
+      "Photo URL",
+    ];
+    const rows = source.map((p) => [
+      p.id,
+      p.barcode || "",
+      p.name || "",
+      getCategoryLabel(p.category, "en"),
+      normalizeTagList(p.sizes).join(" | "),
+      normalizeTagList(p.variants).join(" | "),
+      Number(p.price || 0).toFixed(2),
+      p.cost_price !== null && p.cost_price !== undefined ? Number(p.cost_price).toFixed(2) : "",
+      Math.round((Number(p.price || 0) * getRuntimeExchangeRate()) / 100) * 100,
+      Number(p.stock || 0),
+      p.expiry_date || "",
+      p.supplier_name || "",
+      p.in_stock !== false ? "Yes" : "No",
+      normalizeImageUrl(p),
+    ]);
+
+    const csvContent =
+      "\uFEFF" +
+      [headers, ...rows]
+        .map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(","))
+        .join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `sophea_products_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const startInlinePrice = (p) => {
+    if (!isAdmin) return;
+    setInlinePriceId(p.id);
+    setInlinePriceVal(String(p.price ?? 0));
+  };
+
+  const commitInlinePrice = async (p) => {
+    setInlinePriceId(null);
+    const parsed = Math.max(0, Math.round((parseFloat(inlinePriceVal) || 0) * 100) / 100);
+    if (parsed !== Number(p.price || 0)) {
+      await onQuickPriceChange?.(p.id, parsed, p.name);
+    }
+  };
+
+  const filterChips = [
+    { id: "all", label: t("products_table.chip_all", "All"), count: healthCounts.all },
+    { id: "in", label: t("products_table.chip_in", "In Stock"), count: healthCounts.in },
+    { id: "low", label: t("products_table.chip_low", "Low Stock (<5)"), count: healthCounts.low },
+    { id: "out", label: t("products_table.chip_out", "Out of Stock"), count: healthCounts.out },
+    { id: "expiring", label: t("products_table.chip_expiring", "Expiring ≤30d"), count: healthCounts.expiring },
+    { id: "hidden", label: t("products_table.chip_hidden", "Hidden"), count: healthCounts.hidden },
+    { id: "no_photo", label: t("products_table.chip_no_photo", "No Photo"), count: healthCounts.no_photo },
+    { id: "zero_price", label: t("products_table.chip_zero_price", "$0 Price"), count: healthCounts.zero_price },
+  ];
+
+  const selectedProductObjects = useMemo(
+    () => products.filter((p) => selectedIds.has(p.id)),
+    [products, selectedIds],
+  );
 
   return (
-    <div style={styles.card}>
-      {/* --- SEARCH & FILTER BAR --- */}
-      <div style={styles.searchBar}>
-        <div style={styles.searchInputWrapper}>
-          <FiSearch color="#9ca3af" size={18} />
-          <input
-            type="text"
-            placeholder={t(
-              "products_table.search_placeholder",
-              "Search by name or barcode...",
+    <div className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              {t("admin.products_tab.title", "Products & Inventory")}
+              <span className="ml-2 text-sm font-semibold text-slate-400 dark:text-slate-500">
+                ({filteredProducts.length} / {products.length})
+              </span>
+            </h1>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase tracking-wider">
+              IndexedDB •{" "}
+              {syncMode === "delta"
+                ? t("products_table.sync_delta", "Delta Sync")
+                : syncMode === "cache"
+                  ? t("products_table.sync_cache", "Instant Cache")
+                  : t("products_table.sync_synced", "Synced")}
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {t(
+              "products_table.subtitle",
+              "Fast lookup by name, barcode, category, size, stock, expiry & photo • Click any row to inspect",
             )}
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setCurrentPage(1);
-            }}
-            style={styles.searchInput}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery("");
-                setCurrentPage(1);
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                color: "#9ca3af",
-                cursor: "pointer",
-                padding: 2,
-                display: "flex",
-                alignItems: "center",
-              }}
-              aria-label="Clear search"
-            >
-              <FiX size={16} />
-            </button>
-          )}
+          </p>
         </div>
 
-        {categories.length > 1 && (
-          <select
-            value={selectedCategory}
-            onChange={(e) => {
-              setSelectedCategory(e.target.value);
-              setCurrentPage(1);
-            }}
-            style={styles.selectInput}
+        <div className="flex items-center gap-2 flex-wrap">
+          {isAdmin && onOpenReceiveStock && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenReceiveStock}
+              title={t("products_table.receive_stock", "Receive Stock")}
+            >
+              <FiPackage size={14} className="text-emerald-600 dark:text-emerald-400" />
+              {t("products_table.receive_stock", "Receive Stock")}
+            </Button>
+          )}
+          {isAdmin && onOpenStocktake && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenStocktake}
+              title={t("products_table.stocktake", "Stocktake")}
+            >
+              <FiClipboard size={14} className="text-indigo-600 dark:text-indigo-400" />
+              {t("products_table.stocktake", "Stocktake")}
+            </Button>
+          )}
+          {onOpenRestockList && healthCounts.low + healthCounts.out > 0 && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenRestockList}
+              title={t("products_table.restock_list", "Restock List")}
+            >
+              <FiAlertTriangle size={14} className="text-amber-500" />
+              {t("products_table.restock_list", "Restock List")}
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                {healthCounts.low + healthCounts.out}
+              </span>
+            </Button>
+          )}
+          <Button
+            small
+            variant="secondary"
+            onClick={() =>
+              onPrintLabels?.(
+                selectedProductObjects.length > 0
+                  ? selectedProductObjects
+                  : paginatedProducts.slice(0, 12),
+              )
+            }
+            title={t("products_table.print_labels", "Print Labels")}
           >
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat === "All"
-                  ? t("products_table.all_categories", "All Categories")
-                  : cat}
-              </option>
-            ))}
-          </select>
-        )}
+            <FiPrinter size={14} />
+            {selectedProductObjects.length > 0
+              ? `${t("products_table.print_labels", "Print Labels")} (${selectedProductObjects.length})`
+              : t("products_table.print_labels", "Print Labels")}
+          </Button>
+          <Button
+            small
+            variant="secondary"
+            onClick={() => handleExportCsv(false)}
+            title={t("products_table.export_csv", "CSV")}
+          >
+            <FiDownload size={14} /> {t("products_table.export_csv", "CSV")}
+          </Button>
+          {isAdmin && (
+            <Button onClick={onAddNew}>
+              <FiPlus size={16} />
+              {t("admin.products_tab.add_product", "Add Product")}
+            </Button>
+          )}
+        </div>
       </div>
 
-      {/* --- RESPONSIVE TABLE CONTAINER --- */}
-      <div>
-        <div className="desktop-view" style={styles.desktopHeaderRow}>
-          <div style={{ flex: 2 }}>
-            {t("products_table.header_item", "Item")}
+      {/* Quick Health Filter Chips */}
+      <div className="flex items-center gap-2 overflow-x-auto hide-scrollbar pb-1">
+        {filterChips.map((chip) => {
+          const active = stockFilter === chip.id;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => {
+                setStockFilter(chip.id);
+                setCurrentPage(1);
+              }}
+              className={`shrink-0 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                active
+                  ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                  : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-400"
+              }`}
+            >
+              <span>{chip.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold ${
+                  active
+                    ? "bg-white/20 text-white"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                {chip.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Card */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-3">
+          <div className="flex flex-col lg:flex-row gap-2.5">
+            <div className="flex-1 flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15">
+              <FiSearch size={17} className="text-slate-400 shrink-0" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+                placeholder={t(
+                  "products_table.search_placeholder",
+                  "Search name, barcode, category, size (e.g. 330ml)...",
+                )}
+                className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-400 min-w-0"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setCurrentPage(1);
+                  }}
+                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <FiX size={15} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCameraScanner(true)}
+                title="Scan barcode with camera"
+                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-600 dark:text-blue-400 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <FiMaximize size={13} />
+                <span className="hidden sm:inline">
+                  {t("products_table.scan", "Scan")}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedCategory}
+                onChange={(e) => {
+                  setSelectedCategory(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500 max-w-[200px]"
+              >
+                <option value="All">
+                  {t("products_table.all_categories", "All Categories")} ({products.length})
+                </option>
+                {categoryList.map(({ value, count }) => (
+                  <option key={value} value={value}>
+                    {value === "__uncategorized__"
+                      ? t("products_table.uncategorized", "Uncategorized")
+                      : getCategoryLabel(value, lang)}{" "}
+                    ({count})
+                  </option>
+                ))}
+              </select>
+
+              {sizeList.length > 0 && (
+                <select
+                  value={selectedSize}
+                  onChange={(e) => {
+                    setSelectedSize(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+                >
+                  <option value="All">
+                    {t("products_table.all_sizes", "All Sizes")}
+                  </option>
+                  {sizeList.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {t("products_table.size_prefix", "Size")}: {sz}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+              >
+                <option value="id_asc">{t("products_table.sort_default", "Sort: Default (#)")}</option>
+                <option value="id_desc">{t("products_table.sort_newest", "Sort: Newest First")}</option>
+                <option value="name_asc">{t("products_table.sort_name", "Sort: Name (A–Z)")}</option>
+                <option value="price_asc">{t("products_table.sort_price_asc", "Price: Low → High")}</option>
+                <option value="price_desc">{t("products_table.sort_price_desc", "Price: High → Low")}</option>
+                <option value="stock_asc">{t("products_table.sort_stock_asc", "Stock: Low → High")}</option>
+                <option value="stock_desc">{t("products_table.sort_stock_desc", "Stock: High → Low")}</option>
+              </select>
+
+              <div className="flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("table")}
+                  title="Table View"
+                  className={`p-1.5 rounded-lg cursor-pointer transition ${
+                    viewMode === "table"
+                      ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  <FiList size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("grid")}
+                  title="Visual Photo Grid View"
+                  className={`p-1.5 rounded-lg cursor-pointer transition ${
+                    viewMode === "grid"
+                      ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  <FiGrid size={16} />
+                </button>
+              </div>
+            </div>
           </div>
-          <div style={{ flex: 1 }}>
-            {t("products_table.header_price", "Price")}
-          </div>
-          <div style={{ flex: 1 }}>
-            {t("products_table.header_status", "Status")}
-          </div>
-          {isAdmin && (
-            <div style={{ flex: 1, textAlign: "right" }}>
-              {t("products_table.header_actions", "Actions")}
+
+          {selectedIds.size > 0 && isAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-700 dark:text-blue-300">
+                <span>
+                  {selectedIds.size} {t("products_table.selected_count", "selected")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="underline font-semibold cursor-pointer"
+                >
+                  {t("products_table.clear_selection", "Clear")}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => {
+                    onBulkUpdate?.(Array.from(selectedIds), { in_stock: true });
+                    setSelectedIds(new Set());
+                  }}
+                >
+                  {t("products_table.bulk_show", "Show")}
+                </Button>
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => {
+                    onBulkUpdate?.(Array.from(selectedIds), { in_stock: false });
+                    setSelectedIds(new Set());
+                  }}
+                >
+                  {t("products_table.bulk_hide", "Hide")}
+                </Button>
+                <div className="flex items-center gap-1">
+                  <select
+                    value={bulkCategory}
+                    onChange={(e) => setBulkCategory(e.target.value)}
+                    className="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  >
+                    {PRODUCT_CATEGORIES.map((c) => (
+                      <option key={c.dbValue} value={c.dbValue}>
+                        {lang.startsWith("km") ? c.km : c.en}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    small
+                    onClick={() => {
+                      onBulkUpdate?.(Array.from(selectedIds), { category: bulkCategory });
+                      setSelectedIds(new Set());
+                    }}
+                  >
+                    {t("products_table.set_category", "Set Category")}
+                  </Button>
+                </div>
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => onPrintLabels?.(selectedProductObjects)}
+                >
+                  <FiPrinter size={12} />{" "}
+                  {t("products_table.print_labels", "Print Labels")}
+                </Button>
+                <Button small variant="ghost" onClick={() => handleExportCsv(true)}>
+                  <FiDownload size={12} />{" "}
+                  {t("products_table.export_csv", "CSV")}
+                </Button>
+              </div>
             </div>
           )}
         </div>
 
-        <style>{`
-          @keyframes spin { to { transform: rotate(360deg); } }
-          .mobile-view { display: none !important; }
-          .desktop-view { display: flex; }
-          
-          @media (max-width: 768px) {
-            .desktop-view { display: none !important; }
-            .mobile-view { display: flex !important; }
-          }
-        `}</style>
-
         {paginatedProducts.length === 0 ? (
-          <div style={styles.emptyState}>
-            {t("products_table.no_products", "No products found.")}
-          </div>
-        ) : (
-          paginatedProducts.map((p) => {
-            const isProcessing = processingId === p.id;
-            const stockQty = Number(p.stock || 0);
-            const isLowStock = stockQty < 5 && p.in_stock;
-            const hasValidImg =
-              typeof p.image === "string" &&
-              p.image.trim().length > 0 &&
-              !brokenImages[p.id];
-
-            return (
-              <div
-                key={p.id}
-                style={{
-                  borderBottom: "1px solid #f3f4f6",
-                  backgroundColor: isLowStock ? "#FEF9C3" : "#FFFFFF",
-                  opacity: isProcessing ? 0.6 : 1,
-                  transition: "all 0.2s",
+          <div className="py-16 px-4 text-center text-slate-400 dark:text-slate-500">
+            <FiSearch size={36} className="mx-auto mb-3 opacity-40" />
+            <p className="font-semibold text-sm text-slate-600 dark:text-slate-300">
+              {t("products_table.no_products", "No products match your filters.")}
+            </p>
+            {(searchQuery || selectedCategory !== "All" || selectedSize !== "All" || stockFilter !== "all") && (
+              <Button
+                small
+                variant="secondary"
+                className="mt-3"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSelectedCategory("All");
+                  setSelectedSize("All");
+                  setStockFilter("all");
                 }}
               >
-                {/* --- DESKTOP ROW --- */}
+                {t("products_table.reset_filters", "Reset All Filters")}
+              </Button>
+            )}
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5">
+            {paginatedProducts.map((p) => {
+              const imgUrl = !brokenImages[p.id] ? normalizeImageUrl(p) : "";
+              const sizes = normalizeTagList(p.sizes);
+              const health = getStockHealth(p);
+              const exp = getExpiryHealth(p.expiry_date);
+
+              return (
                 <div
-                  className="desktop-view"
-                  style={{ alignItems: "center", padding: "12px 16px" }}
+                  key={p.id}
+                  onClick={() => onInspect?.(p)}
+                  className={`group rounded-2xl border p-3 flex flex-col gap-2.5 cursor-pointer transition-all hover:shadow-md ${
+                    health.status === "low"
+                      ? "bg-amber-50/40 dark:bg-amber-500/5 border-amber-200 dark:border-amber-500/30"
+                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-400"
+                  }`}
                 >
-                  <div
-                    style={{
-                      flex: 2,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 12,
-                    }}
-                  >
-                    <div style={styles.imageBox}>
-                      {hasValidImg ? (
-                        <img
-                          src={p.image}
-                          alt={p.name}
-                          loading="lazy"
-                          decoding="async"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [p.id]: true,
-                            }))
-                          }
-                          style={styles.image}
-                        />
-                      ) : (
-                        <FiImage color="#9ca3af" />
-                      )}
-                    </div>
-                    <div>
-                      <div
-                        style={{
-                          fontWeight: 600,
-                          color: "#111827",
-                          fontSize: 14,
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                        }}
-                      >
-                        {p.name}
-                        {isLowStock && (
-                          <span style={styles.lowStockBadge}>
-                            <FiAlertTriangle size={12} />{" "}
-                            {t("products_table.low_stock", "Low Stock")} (
-                            {stockQty})
-                          </span>
-                        )}
-                      </div>
-                      {p.barcode && (
-                        <div
-                          style={{
-                            fontSize: 12,
-                            color: "#6B7280",
-                            marginTop: 2,
-                          }}
-                        >
-                          {p.barcode}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div
-                    style={{
-                      flex: 1,
-                      fontWeight: 700,
-                      color: "#0066ff",
-                      fontSize: 14,
-                    }}
-                  >
-                    {fmt(p.price)}
-                  </div>
-
-                  <div style={{ flex: 1 }}>
-                    <div
-                      style={{ display: "flex", alignItems: "center", gap: 10 }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onToggleStock(p.id, p.in_stock, p.name)}
-                        disabled={isProcessing}
-                        style={{
-                          ...styles.toggleTrack,
-                          backgroundColor: p.in_stock ? "#0066FF" : "#D1D5DB",
-                          cursor: isProcessing ? "not-allowed" : "pointer",
-                        }}
-                      >
-                        <div
-                          style={{
-                            ...styles.toggleThumb,
-                            transform: p.in_stock
-                              ? "translateX(20px)"
-                              : "translateX(0)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          {isProcessing && (
-                            <Spinner
-                              color={p.in_stock ? "#10B981" : "#9CA3AF"}
-                            />
-                          )}
-                        </div>
-                      </button>
-                      <span
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 600,
-                          color: p.in_stock ? "#0052CC" : "#6B7280",
-                        }}
-                      >
-                        {p.in_stock
-                          ? stockQty > 0
-                            ? `${stockQty} ${t("products_table.in_stock", "In Stock")}`
-                            : t("products_table.in_stock", "In Stock")
-                          : t("products_table.hidden", "Hidden")}
-                      </span>
-                    </div>
-                  </div>
-
-                  {isAdmin && (
-                    <div
-                      style={{
-                        flex: 1,
-                        textAlign: "right",
-                        display: "flex",
-                        justifyContent: "flex-end",
-                        gap: 8,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onEdit(p)}
-                        disabled={isProcessing}
-                        style={styles.editBtn}
-                      >
-                        <FiEdit2 size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDelete(p.id, p.name)}
-                        disabled={isProcessing}
-                        style={styles.deleteBtn}
-                      >
-                        {isProcessing ? (
-                          <Spinner color="#DC2626" />
-                        ) : (
-                          <FiTrash2 size={15} />
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* --- MOBILE APP CARD --- */}
-                <div
-                  className="mobile-view"
-                  style={{
-                    padding: "16px",
-                    gap: "14px",
-                    alignItems: "flex-start",
-                  }}
-                >
-                  <div
-                    style={{
-                      ...styles.imageBox,
-                      width: 64,
-                      height: 64,
-                      border: "1px solid #e5e7eb",
-                    }}
-                  >
-                    {hasValidImg ? (
+                  <div className="relative aspect-square rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 flex items-center justify-center overflow-hidden p-2">
+                    {imgUrl ? (
                       <img
-                        src={p.image}
+                        src={imgUrl}
                         alt={p.name}
                         loading="lazy"
                         decoding="async"
                         onError={() =>
-                          setBrokenImages((prev) => ({
-                            ...prev,
-                            [p.id]: true,
-                          }))
+                          setBrokenImages((prev) => ({ ...prev, [p.id]: true }))
                         }
-                        style={styles.image}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                       />
                     ) : (
-                      <FiImage color="#9ca3af" size={24} />
+                      <FiImage size={28} className="text-slate-300 dark:text-slate-700" />
+                    )}
+                    <span
+                      className={`absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        health.status === "hidden"
+                          ? "bg-slate-700 text-white"
+                          : health.status === "out"
+                            ? "bg-rose-600 text-white"
+                            : health.status === "low"
+                              ? "bg-amber-500 text-white"
+                              : "bg-emerald-600 text-white"
+                      }`}
+                    >
+                      {health.status === "hidden" ? "Hidden" : `Qty: ${health.qty}`}
+                    </span>
+                    {(exp.status === "expired" || exp.status === "soon") && (
+                      <span
+                        className={`absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                          exp.status === "expired"
+                            ? "bg-rose-600 text-white"
+                            : "bg-amber-500 text-white"
+                        }`}
+                      >
+                        {exp.status === "expired" ? "Expired" : `${exp.daysLeft}d exp`}
+                      </span>
                     )}
                   </div>
 
-                  <div
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      display: "flex",
-                      flexDirection: "column",
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        color: "#111827",
-                        fontSize: 15,
-                        marginBottom: 4,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      {p.name}
-                      {isLowStock && (
-                        <span style={styles.lowStockBadge}>
-                          <FiAlertTriangle size={12} /> ({stockQty}){" "}
-                          {t("products_table.left", "left")}
-                        </span>
+                  <div className="min-w-0 flex-1 flex flex-col justify-between gap-1.5">
+                    <div>
+                      <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                        {p.name}
+                      </div>
+                      {p.barcode && (
+                        <div className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
+                          #{p.barcode}
+                        </div>
                       )}
                     </div>
 
-                    {p.barcode && (
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "#6B7280",
-                          marginBottom: 8,
-                        }}
-                      >
-                        {p.barcode}
-                      </div>
-                    )}
-
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        marginBottom: 12,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onToggleStock(p.id, p.in_stock, p.name)}
-                        disabled={isProcessing}
-                        style={{
-                          ...styles.toggleTrack,
-                          backgroundColor: p.in_stock ? "#10B981" : "#D1D5DB",
-                        }}
-                      >
-                        <div
-                          style={{
-                            ...styles.toggleThumb,
-                            transform: p.in_stock
-                              ? "translateX(20px)"
-                              : "translateX(0)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          {isProcessing && (
-                            <Spinner
-                              color={p.in_stock ? "#10B981" : "#9CA3AF"}
-                            />
-                          )}
-                        </div>
-                      </button>
+                    <div className="flex flex-wrap gap-1">
                       <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: p.in_stock ? "#10B981" : "#6B7280",
-                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ring-1 ring-inset ${getCategoryBadgeClass(p.category)}`}
                       >
-                        {p.in_stock
-                          ? stockQty > 0
-                            ? `${stockQty} ${t("products_table.in_stock", "In Stock")}`
-                            : t("products_table.in_stock", "In Stock")
-                          : t("products_table.hidden", "Hidden")}
+                        {getCategoryLabel(p.category, lang)}
                       </span>
+                      {sizes.slice(0, 2).map((sz) => (
+                        <span
+                          key={sz}
+                          className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300"
+                        >
+                          {sz}
+                        </span>
+                      ))}
                     </div>
 
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontWeight: 700,
-                          fontSize: 16,
-                          color: "#0066ff",
-                        }}
-                      >
-                        {fmt(p.price)}
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                      <div>
+                        <div className="text-sm font-extrabold text-blue-600 dark:text-blue-400">
+                          {fmt(p.price)}
+                        </div>
+                        <div className="text-[10px] text-slate-400">{fmtKHR(p.price)}</div>
                       </div>
                       {isAdmin && (
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <button
-                            type="button"
-                            onClick={() => onEdit(p)}
-                            disabled={isProcessing}
-                            style={styles.editBtn}
-                          >
-                            <FiEdit2 size={16} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDelete(p.id, p.name)}
-                            disabled={isProcessing}
-                            style={styles.deleteBtn}
-                          >
-                            {isProcessing ? (
-                              <Spinner color="#DC2626" />
-                            ) : (
-                              <FiTrash2 size={16} />
-                            )}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEdit?.(p);
+                          }}
+                          className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 cursor-pointer"
+                        >
+                          <FiEdit2 size={14} />
+                        </button>
                       )}
                     </div>
                   </div>
                 </div>
-              </div>
-            );
-          })
-        )}
-      </div>
+              );
+            })}
+          </div>
+        ) : (
+          <>
+            <div className="hidden md:block overflow-x-auto custom-scroll">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/90 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {isAdmin && (
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <button
+                          type="button"
+                          onClick={toggleSelectAllPage}
+                          className="text-slate-400 hover:text-blue-600 cursor-pointer"
+                          aria-label="Select all on page"
+                        >
+                          {allPageSelected ? (
+                            <FiCheckSquare size={16} className="text-blue-600" />
+                          ) : (
+                            <FiSquare size={16} />
+                          )}
+                        </button>
+                      </th>
+                    )}
+                    <th className="py-3 px-3">
+                      {t("products_table.th_photo_product", "Photo & Product")}
+                    </th>
+                    <th className="py-3 px-3">
+                      {t("products_table.th_category", "Category")}
+                    </th>
+                    <th className="py-3 px-3">
+                      {t("products_table.th_size", "Size")}
+                    </th>
+                    <th className="py-3 px-3">
+                      {t("products_table.th_price_margin", "Price & Margin")}
+                    </th>
+                    <th className="py-3 px-3">
+                      {t("products_table.th_stock_visibility", "Stock & Visibility")}
+                    </th>
+                    <th className="py-3 px-4 text-right">
+                      {t("products_table.header_actions", "Actions")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
+                  {paginatedProducts.map((p) => {
+                    const isProcessing = processingId === p.id;
+                    const imgUrl = !brokenImages[p.id] ? normalizeImageUrl(p) : "";
+                    const sizes = normalizeTagList(p.sizes);
+                    const variants = normalizeTagList(p.variants);
+                    const health = getStockHealth(p);
+                    const profitInfo = getProfitMetrics(p.price, p.cost_price);
+                    const exp = getExpiryHealth(p.expiry_date);
+                    const isChecked = selectedIds.has(p.id);
 
-      {/* --- PAGINATION CONTROLS --- */}
-      {totalPages > 1 && (
-        <div style={styles.paginationBar}>
-          <span style={{ fontSize: 13, color: "#6b7280" }}>
-            {t("products_table.showing_page", "Showing page")}{" "}
-            <strong>{safeCurrentPage}</strong> {t("products_table.of", "of")}{" "}
-            <strong>{totalPages}</strong>
-          </span>
-          <div style={{ display: "flex", gap: 6 }}>
+                    return (
+                      <tr
+                        key={p.id}
+                        className={`transition-colors ${
+                          isChecked
+                            ? "bg-blue-50/60 dark:bg-blue-500/10"
+                            : health.status === "low"
+                              ? "bg-amber-50/50 dark:bg-amber-500/5 hover:bg-amber-50 dark:hover:bg-amber-500/10"
+                              : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                        } ${isProcessing ? "opacity-60" : ""}`}
+                      >
+                        {isAdmin && (
+                          <td className="py-3 pl-4 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleSelectRow(p.id)}
+                              className="text-slate-400 hover:text-blue-600 cursor-pointer"
+                            >
+                              {isChecked ? (
+                                <FiCheckSquare size={16} className="text-blue-600" />
+                              ) : (
+                                <FiSquare size={16} />
+                              )}
+                            </button>
+                          </td>
+                        )}
+
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-3 min-w-[230px]">
+                            <button
+                              type="button"
+                              onClick={() => onInspect?.(p)}
+                              title="Inspect photo & details"
+                              className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-blue-500 transition"
+                            >
+                              {imgUrl ? (
+                                <img
+                                  src={imgUrl}
+                                  alt={p.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  onError={() =>
+                                    setBrokenImages((prev) => ({ ...prev, [p.id]: true }))
+                                  }
+                                  className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
+                                />
+                              ) : (
+                                <FiImage size={18} className="text-slate-400" />
+                              )}
+                            </button>
+
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => onInspect?.(p)}
+                                className="font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 text-left line-clamp-1 cursor-pointer"
+                              >
+                                {p.name}
+                              </button>
+                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                {p.barcode && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                    {p.barcode}
+                                  </span>
+                                )}
+                                {variants.length > 0 && (
+                                  <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                                    • {variants.join(", ")}
+                                  </span>
+                                )}
+                                {health.status === "low" && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                                    <FiAlertTriangle size={10} /> Low
+                                  </span>
+                                )}
+                                {(exp.status === "expired" || exp.status === "soon") && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                      exp.status === "expired"
+                                        ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                                        : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                                    }`}
+                                  >
+                                    <FiCalendar size={10} />
+                                    {exp.status === "expired" ? "Expired" : `${exp.daysLeft}d`}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold ring-1 ring-inset ${getCategoryBadgeClass(p.category)}`}
+                          >
+                            {getCategoryLabel(p.category, lang)}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          {sizes.length > 0 ? (
+                            <div className="flex flex-wrap gap-1 max-w-[160px]">
+                              {sizes.map((sz) => (
+                                <span
+                                  key={sz}
+                                  className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold"
+                                >
+                                  {sz}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {inlinePriceId === p.id ? (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              autoFocus
+                              value={inlinePriceVal}
+                              onChange={(e) => setInlinePriceVal(e.target.value)}
+                              onBlur={() => commitInlinePrice(p)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") commitInlinePrice(p);
+                                if (e.key === "Escape") setInlinePriceId(null);
+                              }}
+                              className="w-24 px-2 py-1 rounded-lg border-2 border-blue-500 bg-white dark:bg-slate-950 text-sm font-extrabold text-slate-900 dark:text-white outline-none"
+                            />
+                          ) : (
+                            <div
+                              onClick={() => startInlinePrice(p)}
+                              title={isAdmin ? "Click to edit price quickly" : undefined}
+                              className={isAdmin ? "cursor-pointer group" : ""}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-extrabold text-blue-600 dark:text-blue-400 group-hover:underline">
+                                  {fmt(p.price)}
+                                </span>
+                                {isAdmin && profitInfo.hasCost && (
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                      profitInfo.isLoss
+                                        ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                                        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                                    }`}
+                                  >
+                                    {profitInfo.marginPct}%
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {fmtKHR(p.price)}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2.5">
+                            {isAdmin ? (
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => onToggleStock?.(p.id, p.in_stock, p.name)}
+                                title={p.in_stock ? "Hide product" : "Show product"}
+                                className={`w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer ${
+                                  p.in_stock
+                                    ? "bg-blue-600"
+                                    : "bg-slate-300 dark:bg-slate-700"
+                                }`}
+                              >
+                                <div
+                                  className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    p.in_stock ? "translate-x-5" : "translate-x-0"
+                                  }`}
+                                />
+                              </button>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                                  p.in_stock
+                                    ? "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300"
+                                    : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                }`}
+                              >
+                                {p.in_stock
+                                  ? t("products_table.visible", "Visible")
+                                  : t("products_table.hidden", "Hidden")}
+                              </span>
+                            )}
+
+                            <div className="flex items-center gap-1">
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing || health.qty <= 0}
+                                  onClick={() =>
+                                    onQuickStockChange?.(p.id, Math.max(0, health.qty - 1), p.name)
+                                  }
+                                  className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <FiMinus size={11} />
+                                </button>
+                              )}
+
+                              <span
+                                className={`min-w-[46px] text-center px-2 py-0.5 rounded-md text-xs font-bold ${
+                                  health.status === "hidden"
+                                    ? "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                    : health.status === "out"
+                                      ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                                      : health.status === "low"
+                                        ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                                        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                                }`}
+                              >
+                                {health.qty}
+                              </span>
+
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() =>
+                                    onQuickStockChange?.(p.id, health.qty + 1, p.name)
+                                  }
+                                  className="w-6 h-6 rounded-md bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 flex items-center justify-center text-blue-600 dark:text-blue-400 cursor-pointer"
+                                >
+                                  <FiPlus size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onInspect?.(p)}
+                              title="Quick view"
+                              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                            >
+                              <FiEye size={14} />
+                            </button>
+                            {isAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onEdit?.(p)}
+                                  disabled={isProcessing}
+                                  title="Edit product"
+                                  className="p-2 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-600 dark:text-blue-400 cursor-pointer"
+                                >
+                                  <FiEdit2 size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDuplicate?.(p)}
+                                  disabled={isProcessing}
+                                  title="Duplicate product"
+                                  className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                >
+                                  <FiCopy size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDelete?.(p.id, p.name, p.image)}
+                                  disabled={isProcessing}
+                                  title="Delete product"
+                                  className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                >
+                                  <FiTrash2 size={14} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {paginatedProducts.map((p) => {
+                const isProcessing = processingId === p.id;
+                const imgUrl = !brokenImages[p.id] ? normalizeImageUrl(p) : "";
+                const sizes = normalizeTagList(p.sizes);
+                const health = getStockHealth(p);
+
+                return (
+                  <div
+                    key={p.id}
+                    className={`p-3.5 flex gap-3 ${
+                      health.status === "low" ? "bg-amber-50/40 dark:bg-amber-500/5" : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onInspect?.(p)}
+                      className="w-16 h-16 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0 cursor-pointer"
+                    >
+                      {imgUrl ? (
+                        <img
+                          src={imgUrl}
+                          alt={p.name}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenImages((prev) => ({ ...prev, [p.id]: true }))
+                          }
+                          className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
+                        />
+                      ) : (
+                        <FiImage size={20} className="text-slate-400" />
+                      )}
+                    </button>
+
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onInspect?.(p)}
+                          className="font-bold text-sm text-slate-900 dark:text-white text-left line-clamp-2 cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-extrabold text-blue-600 dark:text-blue-400">
+                            {fmt(p.price)}
+                          </div>
+                          <div className="text-[10px] text-slate-400">{fmtKHR(p.price)}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ring-1 ring-inset ${getCategoryBadgeClass(p.category)}`}
+                        >
+                          {getCategoryLabel(p.category, lang)}
+                        </span>
+                        {sizes.map((sz) => (
+                          <span
+                            key={sz}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                          >
+                            {sz}
+                          </span>
+                        ))}
+                        {p.barcode && (
+                          <span className="text-[11px] font-mono text-slate-400">
+                            #{p.barcode}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <div className="flex items-center gap-2">
+                          {isAdmin ? (
+                            <button
+                              type="button"
+                              disabled={isProcessing}
+                              onClick={() => onToggleStock?.(p.id, p.in_stock, p.name)}
+                              className={`w-9 h-5 rounded-full p-0.5 transition-colors cursor-pointer ${
+                                p.in_stock ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-700"
+                              }`}
+                            >
+                              <div
+                                className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                  p.in_stock ? "translate-x-4" : "translate-x-0"
+                                }`}
+                              />
+                            </button>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                p.in_stock
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                  : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                              }`}
+                            >
+                              {p.in_stock
+                                ? t("products_table.visible", "Visible")
+                                : t("products_table.hidden", "Hidden")}
+                            </span>
+                          )}
+                          <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                            {health.qty} {t("products_table.pcs", "pcs")}
+                          </span>
+                        </div>
+
+                        {isAdmin && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onEdit?.(p)}
+                              className="p-2 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 cursor-pointer"
+                            >
+                              <FiEdit2 size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDelete?.(p.id, p.name, p.image)}
+                              className="p-2 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              <FiTrash2 size={14} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-2">
+            <span>{t("products_table.rows_label", "Rows:")}</span>
+            <select
+              value={itemsPerPage}
+              onChange={(e) => {
+                setItemsPerPage(Number(e.target.value));
+                setCurrentPage(1);
+              }}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
+            >
+              {[15, 25, 50, 100].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <span>
+              {t("products_table.page_label", "Page")}{" "}
+              <strong className="text-slate-800 dark:text-slate-200">{safeCurrentPage}</strong>{" "}
+              {t("products_table.of", "of")}{" "}
+              <strong className="text-slate-800 dark:text-slate-200">{totalPages}</strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={safeCurrentPage <= 1}
               onClick={() => setCurrentPage(Math.max(1, safeCurrentPage - 1))}
-              style={{
-                ...styles.pageBtn,
-                opacity: safeCurrentPage <= 1 ? 0.5 : 1,
-              }}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
             >
-              <FiChevronLeft size={16} />
+              <FiChevronLeft size={15} />
             </button>
             <button
               type="button"
               disabled={safeCurrentPage >= totalPages}
-              onClick={() =>
-                setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))
-              }
-              style={{
-                ...styles.pageBtn,
-                opacity: safeCurrentPage >= totalPages ? 0.5 : 1,
-              }}
+              onClick={() => setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
             >
-              <FiChevronRight size={16} />
+              <FiChevronRight size={15} />
             </button>
           </div>
         </div>
+      </div>
+
+      {showCameraScanner && (
+        <Suspense fallback={null}>
+          <BarcodeScanner
+            onClose={() => setShowCameraScanner(false)}
+            onScanSuccess={(code) => {
+              setShowCameraScanner(false);
+              setSearchQuery(code);
+              setCurrentPage(1);
+              const exact = products.find(
+                (p) => String(p.barcode || "").trim().toLowerCase() === code.toLowerCase(),
+              );
+              if (exact) onInspect?.(exact);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );
 }
-
-// ==========================================
-// STYLES
-// ==========================================
-const styles = {
-  card: {
-    background: "#fff",
-    border: "1px solid #e5e7eb",
-    borderRadius: 16,
-    overflow: "hidden",
-  },
-  searchBar: {
-    display: "flex",
-    gap: 16,
-    padding: 16,
-    borderBottom: "1px solid #e5e7eb",
-    background: "#f9fafb",
-    flexWrap: "wrap",
-  },
-  searchInputWrapper: {
-    flex: "1 1 200px",
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    background: "#fff",
-    padding: "10px 14px",
-    borderRadius: 8,
-    border: "1px solid #d1d5db",
-  },
-  searchInput: { border: "none", outline: "none", width: "100%", fontSize: 14 },
-  selectInput: {
-    padding: "10px 16px",
-    borderRadius: 8,
-    border: "1px solid #d1d5db",
-    background: "#fff",
-    fontSize: 14,
-    outline: "none",
-    flex: "1 1 150px",
-  },
-  desktopHeaderRow: {
-    display: "flex",
-    padding: "12px 16px",
-    background: "#f9fafb",
-    borderBottom: "1px solid #e5e7eb",
-    color: "#6b7280",
-    fontSize: 13,
-    fontWeight: 600,
-    textTransform: "uppercase",
-  },
-  emptyState: { textAlign: "center", padding: 40, color: "#9ca3af" },
-  imageBox: {
-    width: 44,
-    height: 44,
-    background: "#f3f4f6",
-    borderRadius: 8,
-    overflow: "hidden",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  image: {
-    width: "100%",
-    height: "100%",
-    objectFit: "contain",
-    padding: 2,
-    backgroundColor: "#fff",
-  },
-  toggleTrack: {
-    width: 44,
-    height: 24,
-    borderRadius: 24,
-    border: "none",
-    padding: 2,
-    transition: "background-color 0.3s ease",
-    display: "flex",
-    alignItems: "center",
-  },
-  toggleThumb: {
-    width: 20,
-    height: 20,
-    backgroundColor: "#FFFFFF",
-    borderRadius: "50%",
-    boxShadow: "0 2px 4px rgba(0,0,0,0.2)",
-    transition: "transform 0.3s cubic-bezier(0.4, 0.0, 0.2, 1)",
-  },
-  editBtn: {
-    padding: 8,
-    background: "#eff6ff",
-    border: "none",
-    borderRadius: 6,
-    color: "#0066ff",
-    cursor: "pointer",
-  },
-  deleteBtn: {
-    padding: 8,
-    background: "#fee2e2",
-    border: "none",
-    borderRadius: 6,
-    color: "#DD2D4A",
-    cursor: "pointer",
-  },
-  paginationBar: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    padding: "12px 16px",
-    background: "#f9fafb",
-  },
-  pageBtn: {
-    padding: 6,
-    border: "1px solid #d1d5db",
-    borderRadius: 6,
-    background: "#fff",
-    cursor: "pointer",
-  },
-  lowStockBadge: {
-    background: "#DD2D4A",
-    color: "#FFF",
-    fontSize: 11,
-    fontWeight: 600,
-    padding: "2px 8px",
-    borderRadius: 12,
-    display: "flex",
-    alignItems: "center",
-    gap: 4,
-  },
-};

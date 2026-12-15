@@ -1,11 +1,11 @@
 {
-  "name": "Sophea Mart",
-  "short_name": "Sophea Mart",
-  "description": "Sophea Mart Online Store - Phnom Penh, Cambodia",
+  "name": "Sophea Mart Admin",
+  "short_name": "Sophea Admin",
+  "description": "Sophea Mart V1.0.0 Control Center",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
-  "theme_color": "#0066FF",
+  "background_color": "#0F172A",
+  "theme_color": "#2563EB",
   "icons": [
     {
       "src": "/Sophea Mart.png",

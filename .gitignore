@@ -1,1 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
 dist/
+dist-ssr/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Keys & Certificates
+171624
+171624.pub
+*.pem
+*.key
+*.p12
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.local
+
+# Vercel
+.vercel/

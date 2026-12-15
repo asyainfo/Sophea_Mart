@@ -1,51 +1,45 @@
+const VARIANTS = {
+  primary:
+    "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-600/20 border border-transparent",
+  secondary:
+    "bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700",
+  success:
+    "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm shadow-emerald-600/20 border border-transparent",
+  danger:
+    "bg-rose-600 hover:bg-rose-700 text-white shadow-sm shadow-rose-600/20 border border-transparent",
+  ghost:
+    "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700",
+};
+
 export default function Button({
   children,
   onClick,
-  full,
+  full = false,
   variant = "primary",
-  small,
-  disabled,
+  small = false,
+  disabled = false,
+  type = "button",
+  className = "",
+  style,
+  title,
 }) {
-  const styles = {
-    primary: { background: "#0066FF", color: "#fff", border: "none" },
-    secondary: {
-      background: "#f3f4f6",
-      color: "#374151",
-      border: "1.5px solid #e5e7eb",
-    },
-    danger: { background: "#dc2626", color: "#fff", border: "none" },
-    ghost: {
-      background: "transparent",
-      color: "#6b7280",
-      border: "1.5px solid #e5e7eb",
-    },
-  };
+  const variantCls = VARIANTS[variant] || VARIANTS.primary;
+  const sizeCls = small ? "px-3 py-1.5 text-xs rounded-lg" : "px-4 py-2.5 text-sm rounded-xl";
+
   return (
     <button
+      type={type}
       onClick={onClick}
       disabled={disabled}
-      style={{
-        ...styles[variant],
-        borderRadius: 10,
-        padding: small ? "6px 14px" : "11px 20px",
-        fontSize: small ? 13 : 14,
-        fontWeight: 600,
-        cursor: disabled ? "not-allowed" : "pointer",
-        width: full ? "100%" : "auto",
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 6,
-        transition: "all 0.15s",
-        opacity: disabled ? 0.6 : 1,
-        fontFamily: "inherit",
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled) e.currentTarget.style.opacity = "0.88";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.opacity = "1";
-      }}
+      title={title}
+      style={style}
+      className={`inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 ${sizeCls} ${variantCls} ${
+        full ? "w-full" : ""
+      } ${
+        disabled
+          ? "opacity-50 cursor-not-allowed pointer-events-none"
+          : "cursor-pointer active:scale-[0.98]"
+      } ${className}`}
     >
       {children}
     </button>

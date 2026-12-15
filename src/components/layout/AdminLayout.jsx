@@ -1,0 +1,457 @@
+import { useState, useEffect, useCallback } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  FiBox,
+  FiZap,
+  FiTrendingUp,
+  FiShoppingCart,
+  FiUsers,
+  FiSettings,
+  FiSearch,
+  FiSun,
+  FiMoon,
+  FiGlobe,
+  FiLogOut,
+  FiRefreshCw,
+  FiMenu,
+  FiX,
+  FiShield,
+  FiFileText,
+  FiWifiOff,
+  FiSidebar,
+  FiBarChart2,
+  FiClock,
+} from "react-icons/fi";
+import { useTheme } from "../../hooks/useTheme";
+import BrandLogo from "../ui/BrandLogo";
+
+const SIDEBAR_STORAGE_KEY = "sophea_sidebar_collapsed_v2";
+
+export default function AdminLayout({
+  activeTab,
+  onSelectTab,
+  isAdmin = false,
+  userEmail = "",
+  userRole = "staff",
+  lowStockCount = 0,
+  pendingOrdersCount = 0,
+  offlineCount = 0,
+  isRefreshing = false,
+  onRefresh,
+  onOpenCommandPalette,
+  onOpenDailyClosing,
+  onOpenShift,
+  hasActiveShift = false,
+  onLogout,
+  children,
+}) {
+  const { t, i18n } = useTranslation();
+  const { isDark, toggleTheme } = useTheme();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
+
+  const isEnglish = (i18n.language || "en").startsWith("en");
+
+  const navItems = [
+    {
+      id: "products",
+      label: t("admin.tabs.products", "Products & Lookup"),
+      icon: <FiBox size={18} />,
+      badge: lowStockCount > 0 ? lowStockCount : null,
+      badgeTone: "bg-amber-500 text-white",
+    },
+    {
+      id: "pos",
+      label: t("admin.tabs.pos", "POS Cashier"),
+      icon: <FiZap size={18} />,
+    },
+    {
+      id: "overview",
+      label: t("admin.tabs.overview", "Overview"),
+      icon: <FiTrendingUp size={18} />,
+    },
+    isAdmin
+      ? {
+          id: "reports",
+          label: t("admin.tabs.reports", "Financial Reports"),
+          icon: <FiBarChart2 size={18} />,
+        }
+      : null,
+    {
+      id: "orders",
+      label: t("admin.tabs.orders", "Orders"),
+      icon: <FiShoppingCart size={18} />,
+      badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
+      badgeTone: "bg-blue-600 text-white",
+    },
+    {
+      id: "credits",
+      label: t("admin.tabs.credits", "Customer Credits"),
+      icon: <FiUsers size={18} />,
+    },
+    isAdmin
+      ? {
+          id: "settings",
+          label: t("admin.tabs.settings", "Settings & Security"),
+          icon: <FiSettings size={18} />,
+        }
+      : null,
+  ].filter(Boolean);
+
+  const handleSelect = (id) => {
+    onSelectTab?.(id);
+    setMobileMenuOpen(false);
+  };
+
+  const roleDisplay =
+    userRole === "admin"
+      ? t("nav.role_admin", "Admin")
+      : userRole === "cashier"
+        ? t("nav.role_cashier", "Cashier")
+        : userRole;
+
+  const SidebarContent = ({ collapsed = false }) => (
+    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
+      {/* Brand */}
+      <div
+        className={`h-16 flex items-center border-b border-slate-100 dark:border-slate-800 shrink-0 ${
+          collapsed ? "justify-center px-2" : "justify-between px-4"
+        }`}
+      >
+        <div className={`flex items-center gap-2.5 min-w-0 ${collapsed ? "justify-center" : ""}`}>
+          <BrandLogo
+            variant="icon"
+            alt="Sophea Mart"
+            className="w-9 h-9 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
+          />
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                SOPHEA <span className="text-blue-600 dark:text-blue-400">MART</span>
+              </div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {t("nav.portal_tag", "V1.0.0")}
+              </div>
+            </div>
+          )}
+        </div>
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FiX size={18} />
+          </button>
+        )}
+      </div>
+
+      {/* Nav Items */}
+      <nav
+        className={`flex-1 space-y-1.5 overflow-y-auto custom-scroll ${
+          collapsed ? "p-2.5" : "p-3"
+        }`}
+      >
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          if (collapsed) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={item.label}
+                aria-label={item.label}
+                onClick={() => handleSelect(item.id)}
+                className={`relative w-12 h-11 mx-auto flex items-center justify-center rounded-2xl transition cursor-pointer ${
+                  active
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/25"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80"
+                }`}
+              >
+                {item.icon}
+                {item.badge !== null && item.badge !== undefined && (
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 ${item.badgeTone}`}
+                  >
+                    {item.badge > 99 ? "99+" : item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          }
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelect(item.id)}
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                active
+                  ? "bg-blue-600 text-white shadow-sm shadow-blue-600/20"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0 truncate">
+                {item.icon}
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.badge !== null && item.badge !== undefined && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold shrink-0 ${
+                    active ? "bg-white/25 text-white" : item.badgeTone
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom User Card */}
+      <div
+        className={`border-t border-slate-100 dark:border-slate-800 shrink-0 ${
+          collapsed ? "p-2.5 space-y-2" : "p-3 space-y-2"
+        }`}
+      >
+        {collapsed ? (
+          <>
+            <div
+              title={`${userEmail || t("nav.role_staff", "Staff")} (${roleDisplay})`}
+              className="w-11 h-10 mx-auto rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-center text-blue-600 dark:text-blue-400"
+            >
+              <FiShield size={16} />
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title={t("nav.sign_out", "Sign Out")}
+              aria-label={t("nav.sign_out", "Sign Out")}
+              className="w-11 h-10 mx-auto flex items-center justify-center rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition cursor-pointer"
+            >
+              <FiLogOut size={16} />
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <FiShield size={16} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  {userEmail || t("nav.role_staff", "Staff")}
+                </div>
+                <div className="text-[10px] font-semibold uppercase text-slate-400">
+                  {roleDisplay}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold transition cursor-pointer"
+            >
+              <FiLogOut size={14} /> {t("nav.sign_out", "Sign Out")}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${
+          sidebarCollapsed ? "w-19" : "w-64"
+        }`}
+      >
+        <SidebarContent collapsed={sidebarCollapsed} />
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex"
+        >
+          <div onClick={(e) => e.stopPropagation()} className="w-68 h-full">
+            <SidebarContent collapsed={false} />
+          </div>
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+              aria-label="Open menu"
+            >
+              <FiMenu size={18} />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title={
+                sidebarCollapsed
+                  ? t("nav.expand_sidebar", "Expand sidebar (Ctrl/⌘+B)")
+                  : t("nav.collapse_sidebar", "Collapse sidebar (Ctrl/⌘+B)")
+              }
+              aria-label={
+                sidebarCollapsed
+                  ? t("nav.expand_sidebar", "Expand sidebar")
+                  : t("nav.collapse_sidebar", "Collapse sidebar")
+              }
+              className="hidden lg:inline-flex h-9 w-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center transition cursor-pointer shrink-0"
+            >
+              <FiSidebar size={17} />
+            </button>
+
+            {/* Quick Command Search Trigger */}
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer w-44 sm:w-72 md:w-80 justify-between"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <FiSearch size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                <span className="truncate">
+                  {t("nav.quick_find", "Quick find product...")}
+                </span>
+              </span>
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400">
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {offlineCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectTab("pos")}
+                title="Offline POS sales queued to sync"
+                className="h-9 px-2.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FiWifiOff size={14} />
+                <span>{offlineCount}</span>
+              </button>
+            )}
+
+            {onOpenShift && (
+              <button
+                type="button"
+                onClick={onOpenShift}
+                title={
+                  hasActiveShift
+                    ? t("shift.open_badge", "Shift Open")
+                    : t("shift.start_btn", "Start Shift")
+                }
+                className={`hidden sm:inline-flex h-9 px-2.5 rounded-xl text-xs font-bold items-center gap-1.5 transition cursor-pointer ${
+                  hasActiveShift
+                    ? "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30"
+                    : "bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                }`}
+              >
+                <FiClock size={14} />
+                <span className="hidden xl:inline">
+                  {hasActiveShift
+                    ? t("shift.open_badge", "Shift Open")
+                    : t("shift.start_btn", "Shift")}
+                </span>
+              </button>
+            )}
+
+            {onOpenDailyClosing && (
+              <button
+                type="button"
+                onClick={onOpenDailyClosing}
+                title={t("nav.daily_report", "Daily Report")}
+                className="hidden sm:inline-flex h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 items-center gap-1.5 transition cursor-pointer"
+              >
+                <FiFileText size={14} className="text-blue-600 dark:text-blue-400" />
+                <span className="hidden md:inline">
+                  {t("nav.daily_report", "Daily Report")}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              title={t("nav.refresh_data", "Refresh data")}
+              className="h-9 w-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer"
+            >
+              <FiRefreshCw size={15} className={isRefreshing ? "animate-spin" : ""} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => i18n.changeLanguage(isEnglish ? "km" : "en")}
+              title={t("nav.switch_language", "Switch Language")}
+              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <FiGlobe size={14} className="text-blue-600 dark:text-blue-400" />
+              <span>{isEnglish ? "EN" : "ខ្មែរ"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={t("nav.toggle_theme", "Toggle theme")}
+              aria-label={t("nav.toggle_theme", "Toggle theme")}
+              className="h-9 w-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer"
+            >
+              {isDark ? <FiSun size={16} className="text-amber-400" /> : <FiMoon size={16} />}
+            </button>
+          </div>
+        </header>
+
+        {/* Workspace Content */}
+        <main className="flex-1 p-4 sm:p-6 max-w-360 w-full mx-auto">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

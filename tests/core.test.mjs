@@ -1,0 +1,463 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+import { fmt, fmtKHR, USD_TO_KHR, computeBillTotals } from "../src/utils/currency.js";
+import { buildDynamicKhqr, parseKhqrString } from "../src/utils/khqr.js";
+import {
+  extractStorageObjectPath,
+  findOrphanedStorageFiles,
+} from "../src/utils/storageAudit.js";
+import {
+  normalizeImageUrl,
+  normalizeTagList,
+  normalizeTagText,
+  getStockHealth,
+  getProfitMetrics,
+  getExpiryHealth,
+  extractLinkedOrderId,
+} from "../src/utils/product.js";
+import {
+  validateImageFile,
+  sanitizeText,
+  sanitizeCsvCell,
+} from "../src/utils/security.js";
+import {
+  PRODUCT_CATEGORIES,
+  getCategoryLabel,
+  getCategorySearchString,
+} from "../src/data/categories.js";
+import {
+  escapePrintHtml,
+  rgbaToEscPosRaster,
+} from "../src/utils/thermalPrinter.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+
+function offsetIsoDate(daysFromToday) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + daysFromToday);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    setHeader(k, v) {
+      this.headers[k] = v;
+    },
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+test("currency helpers format USD and round KHR to nearest 100", () => {
+  assert.equal(USD_TO_KHR, 4000);
+  assert.equal(fmt(12.5), "$12.50");
+  assert.equal(fmt("not-a-number"), "$0.00");
+  assert.equal(fmtKHR(1), "៛4,000");
+  assert.equal(fmtKHR(1.26, 4000), "៛5,000"); // 5040 -> 5000
+  assert.equal(fmtKHR(1.27, 4000), "៛5,100"); // 5080 -> 5100
+});
+
+test("normalizeImageUrl blocks XSS protocols and keeps safe image paths", () => {
+  assert.equal(normalizeImageUrl("javascript:alert(1)"), "");
+  assert.equal(normalizeImageUrl("  JAVASCRIPT:alert(1) "), "");
+  assert.equal(normalizeImageUrl("data:text/html,<script>alert(1)</script>"), "");
+  assert.equal(normalizeImageUrl("vbscript:msgbox(1)"), "");
+  assert.equal(
+    normalizeImageUrl("https://cdn.example.com/item.webp"),
+    "https://cdn.example.com/item.webp",
+  );
+  assert.equal(normalizeImageUrl("uploads/drink.png"), "/uploads/drink.png");
+  assert.equal(normalizeImageUrl({ image_url: "/img/a.webp" }), "/img/a.webp");
+});
+
+test("tag normalization handles arrays, comma strings, and nulls", () => {
+  assert.deepEqual(normalizeTagList("330ml, Cold , "), ["330ml", "Cold"]);
+  assert.deepEqual(normalizeTagList(["500ml", "  New"]), ["500ml", "New"]);
+  assert.equal(normalizeTagText(["S", "M", "L"]), "S, M, L");
+});
+
+test("getStockHealth accurately classifies hidden, out, low, and healthy", () => {
+  assert.equal(getStockHealth({ stock: 20, in_stock: false }).status, "hidden");
+  assert.equal(getStockHealth({ stock: 0, in_stock: true }).status, "out");
+  assert.equal(getStockHealth({ stock: 4, in_stock: true }).status, "low");
+  assert.equal(getStockHealth({ stock: 5, in_stock: true }).status, "healthy");
+});
+
+test("getProfitMetrics computes gross profit, margin %, and loss flags", () => {
+  assert.equal(getProfitMetrics(5, null).hasCost, false);
+  const profitable = getProfitMetrics(10, 7.5);
+  assert.equal(profitable.hasCost, true);
+  assert.equal(profitable.profit, 2.5);
+  assert.equal(profitable.marginPct, 25);
+  assert.equal(profitable.isLoss, false);
+
+  const loss = getProfitMetrics(4, 5);
+  assert.equal(loss.profit, -1);
+  assert.equal(loss.isLoss, true);
+});
+
+test("getExpiryHealth classifies expired, expiring soon (<=30d), and ok", () => {
+  assert.equal(getExpiryHealth("").status, "none");
+  assert.equal(getExpiryHealth(offsetIsoDate(-1)).status, "expired");
+  assert.equal(getExpiryHealth(offsetIsoDate(15)).status, "soon");
+  assert.equal(getExpiryHealth(offsetIsoDate(60)).status, "ok");
+});
+
+test("security helpers enforce MIME/size limits and neutralize CSV formula injection", () => {
+  assert.equal(
+    validateImageFile({ type: "image/webp", size: 500_000 }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFile({ type: "image/svg+xml", size: 1000 }).valid,
+    false,
+  );
+  assert.equal(
+    validateImageFile({ type: "image/png", size: 11 * 1024 * 1024 }).valid,
+    false,
+  );
+
+  assert.equal(sanitizeCsvCell("=cmd|'/C calc'!A0"), `"'=cmd|'/C calc'!A0"`);
+  assert.equal(sanitizeCsvCell("+855123"), `"'+855123"`);
+  assert.equal(sanitizeCsvCell('Pepsi "Max"'), `"Pepsi ""Max"""`);
+  assert.equal(sanitizeText("  hi\u0007there  "), "hithere");
+});
+
+test("bilingual categories map DB values to EN and KM cleanly", () => {
+  assert.equal(PRODUCT_CATEGORIES.length, 31);
+  assert.equal(getCategoryLabel("ភេសជ្ជៈ", "en"), "Beverages");
+  assert.equal(getCategoryLabel("ភេសជ្ជៈ", "km"), "ភេសជ្ជៈ");
+  assert.ok(getCategorySearchString("ការ៉េម").includes("ice cream"));
+});
+
+test("locale files, Vercel security headers, and PWA assets are valid and aligned", () => {
+  const en = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "src/locales/en.json"), "utf8"),
+  );
+  const km = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "src/locales/km.json"), "utf8"),
+  );
+  const vercel = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8"),
+  );
+
+  const flattenKeys = (obj, prefix = "") =>
+    Object.entries(obj).flatMap(([k, v]) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? flattenKeys(v, `${prefix}${k}.`)
+        : [`${prefix}${k}`],
+    );
+  assert.deepEqual(flattenKeys(en).sort(), flattenKeys(km).sort());
+
+  const cspHeader = vercel.headers
+    .flatMap((h) => h.headers)
+    .find((hdr) => hdr.key === "Content-Security-Policy");
+  assert.ok(cspHeader?.value.includes("script-src 'self'"));
+  assert.equal(cspHeader?.value.includes("script-src 'self' 'unsafe-inline'"), false);
+  assert.ok(Array.isArray(vercel.crons) && vercel.crons[0]?.path === "/api/daily-report");
+
+  for (const logo of [
+    "Sophea Mart.png",
+    "Sophea Mart no1.png",
+    "Dark Mart.jpeg",
+    "Logo Dark.jpeg",
+  ]) {
+    assert.equal(
+      fs.existsSync(path.join(ROOT, "public", logo)),
+      true,
+      `Missing public/${logo}`,
+    );
+  }
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "public/sw.js")),
+    true,
+    "Missing public/sw.js",
+  );
+});
+
+test("dynamic KHQR generator produces valid EMVCo CRC-16 payloads verified by bakong-khqr", () => {
+  const { BakongKHQR } = require("bakong-khqr");
+
+  const usdRes = buildDynamicKhqr({
+    bakongAccountID: "sophea@aba",
+    accountType: "individual",
+    merchantName: "SOPHEA MART",
+    merchantCity: "Phnom Penh",
+    amount: 12.5,
+    currency: "USD",
+    billNumber: "POS-123456",
+  });
+  assert.equal(usdRes.error, null);
+  assert.equal(BakongKHQR.verify(usdRes.qr).isValid, true);
+  const decodedUsd = BakongKHQR.decode(usdRes.qr).data;
+  assert.equal(decodedUsd.bakongAccountID, "sophea@aba");
+  assert.equal(decodedUsd.transactionAmount, "12.50");
+  assert.equal(decodedUsd.transactionCurrency, "840");
+
+  const khrRes = buildDynamicKhqr({
+    bakongAccountID: "sophea@aclb",
+    accountType: "merchant",
+    merchantName: "SOPHEA MART",
+    merchantCity: "Phnom Penh",
+    merchantID: "123456",
+    acquiringBank: "ABA Bank",
+    amount: 20000,
+    currency: "KHR",
+  });
+  assert.equal(khrRes.error, null);
+  assert.equal(BakongKHQR.verify(khrRes.qr).isValid, true);
+  const decodedKhr = BakongKHQR.decode(khrRes.qr).data;
+  assert.equal(decodedKhr.transactionCurrency, "116");
+  assert.equal(decodedKhr.transactionAmount, "20000");
+
+  const badRes = buildDynamicKhqr({ bakongAccountID: "invalid-id" });
+  assert.equal(badRes.qr, "");
+  assert.ok(badRes.error);
+
+  const parsedMerchant = parseKhqrString(khrRes.qr);
+  assert.equal(parsedMerchant.error, null);
+  assert.equal(parsedMerchant.data.bakong_account_id, "sophea@aclb");
+  assert.equal(parsedMerchant.data.account_type, "merchant");
+  assert.equal(parsedMerchant.data.merchant_id, "123456");
+  assert.equal(parsedMerchant.data.acquiring_bank, "ABA Bank");
+  assert.equal(parsedMerchant.data.merchant_name, "SOPHEA MART");
+});
+
+test("serverless endpoints enforce HTTP method and Bearer auth checks", async () => {
+  const sendTelegram = require("../api/send-telegram.js");
+  const dailyReport = require("../api/daily-report.js");
+  const khqrStatus = require("../api/khqr-status.js");
+
+  const resMethod = createMockRes();
+  await sendTelegram({ method: "GET", headers: {} }, resMethod);
+  assert.equal(resMethod.statusCode, 405);
+
+  const resNoAuth = createMockRes();
+  await sendTelegram({ method: "POST", headers: {} }, resNoAuth);
+  assert.equal(resNoAuth.statusCode, 401);
+
+  const resKhqrMethod = createMockRes();
+  await khqrStatus({ method: "GET", headers: {} }, resKhqrMethod);
+  assert.equal(resKhqrMethod.statusCode, 405);
+
+  const resKhqrNoAuth = createMockRes();
+  await khqrStatus({ method: "POST", headers: {} }, resKhqrNoAuth);
+  assert.equal(resKhqrNoAuth.statusCode, 401);
+
+  const md5 = khqrStatus.computeKhqrMd5("000201010212");
+  assert.match(md5, /^[a-f0-9]{32}$/);
+
+  const resDailyMethod = createMockRes();
+  await dailyReport({ method: "DELETE", headers: {} }, resDailyMethod);
+  assert.equal(resDailyMethod.statusCode, 405);
+
+  const prevEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_CHAT_ID: process.env.TELEGRAM_CHAT_ID,
+  };
+  process.env.SUPABASE_URL = "https://example.supabase.co";
+  process.env.SUPABASE_ANON_KEY = "dummy-anon-key";
+  process.env.TELEGRAM_BOT_TOKEN = "dummy-bot";
+  process.env.TELEGRAM_CHAT_ID = "dummy-chat";
+  try {
+    const resDailyNoAuth = createMockRes();
+    await dailyReport({ method: "POST", headers: {} }, resDailyNoAuth);
+    assert.equal(resDailyNoAuth.statusCode, 401);
+  } finally {
+    Object.entries(prevEnv).forEach(([k, v]) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    });
+  }
+});
+
+test("client src folder never references secret VITE_TELEGRAM env vars", () => {
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|jsx|ts|tsx)$/.test(entry.name)) {
+        const text = fs.readFileSync(full, "utf8");
+        assert.equal(
+          text.includes("VITE_TELEGRAM"),
+          false,
+          `Found VITE_TELEGRAM in ${full}`,
+        );
+      }
+    }
+  };
+  walk(path.join(ROOT, "src"));
+});
+
+test("computeBillTotals calculates retail, discounts, KHR rounding & exact Riel tender accurately", () => {
+  const pctBill = computeBillTotals({
+    items: [
+      { price: 2.5, qty: 2 },
+      { price: 1.25, qty: 1 },
+    ],
+    discountType: "pct",
+    discountValue: 10,
+    exchangeRate: 4000,
+    tenderedUsd: 10,
+  });
+  assert.equal(pctBill.totalItems, 3);
+  assert.equal(pctBill.subtotalUsd, 6.25);
+  assert.equal(pctBill.discountUsd, 0.63);
+  assert.equal(pctBill.totalUsd, 5.62);
+  assert.equal(pctBill.totalKhr, 22500);
+  assert.equal(pctBill.changeUsd, 4.38);
+  assert.equal(pctBill.isEnoughCash, true);
+
+  // Paying exact displayed rounded KHR at 4100 rate ($1.01 -> 4100៛) must pass!
+  const exactRielBill = computeBillTotals({
+    items: [{ price: 1.01, qty: 1 }],
+    exchangeRate: 4100,
+    tenderedUsd: 0,
+    tenderedKhr: 4100,
+  });
+  assert.equal(exactRielBill.totalKhr, 4100);
+  assert.equal(exactRielBill.isEnoughCash, true);
+  assert.equal(exactRielBill.changeUsd, 0);
+  assert.equal(exactRielBill.changeKhr, 0);
+
+  // Insufficient cash blocks checkout
+  const shortBill = computeBillTotals({
+    items: [{ price: 5.0, qty: 1 }],
+    exchangeRate: 4000,
+    tenderedUsd: 3,
+  });
+  assert.equal(shortBill.isEnoughCash, false);
+
+  // Riel remainder rollover prevents "$1.00 + 4,000៛" display when rounding hits $1.00
+  const rolloverBill = computeBillTotals({
+    items: [{ price: 3.01, qty: 1 }],
+    exchangeRate: 4000,
+    tenderedUsd: 5,
+  });
+  assert.equal(rolloverBill.changeUsd, 1.99);
+  assert.equal(rolloverBill.wholeUsdChange, 2);
+  assert.equal(rolloverBill.remainderKhrChange, 0);
+});
+
+test("extractLinkedOrderId finds linked POS order codes in customer credit descriptions", () => {
+  assert.equal(
+    extractLinkedOrderId("2× Angkor Beer 330ml, 1× Water [POS-1234567]"),
+    "POS-1234567",
+  );
+  assert.equal(
+    extractLinkedOrderId("[Partial Pay] (KHQR) 1× Rice 5kg [POS-998811]"),
+    "POS-998811",
+  );
+  assert.equal(extractLinkedOrderId("2× Rice 5kg (Walk-in)"), null);
+  assert.equal(extractLinkedOrderId(null), null);
+});
+
+test("V1.0.0 version labels are consistently updated across UI locales & metadata", () => {
+  const en = JSON.parse(fs.readFileSync(path.join(ROOT, "src/locales/en.json"), "utf8"));
+  const km = JSON.parse(fs.readFileSync(path.join(ROOT, "src/locales/km.json"), "utf8"));
+  const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"));
+
+  assert.equal(en.nav.portal_tag, "V1.0.0");
+  assert.equal(km.nav.portal_tag, "V1.0.0");
+  assert.ok(en.admin_login.badge.includes("V1.0.0"));
+  assert.ok(km.admin_login.badge.includes("V1.0.0"));
+  assert.ok(html.includes("V1.0.0"));
+  assert.ok(manifest.description.includes("V1.0.0"));
+});
+
+test("storageAudit safely detects unused Storage images without touching referenced assets", () => {
+  const pathA = extractStorageObjectPath(
+    "https://demo.supabase.co/storage/v1/object/public/product-images/drinks%2Fcoke.webp?t=123",
+    "product-images",
+  );
+  assert.equal(pathA, "drinks/coke.webp");
+
+  const audit = findOrphanedStorageFiles({
+    bucketFiles: {
+      "product-images": [
+        { path: "drinks/coke.webp", sizeBytes: 15000 },
+        { path: "old-removed.webp", sizeBytes: 42000 },
+        { path: ".emptyFolderPlaceholder", sizeBytes: 0 },
+      ],
+      gifts: [
+        { path: "active-gift.webp", sizeBytes: 8000 },
+        { path: "unused-gift.webp", sizeBytes: 18000 },
+      ],
+      credit_images: [{ path: "receipt-1.webp", sizeBytes: 12000 }],
+    },
+    referencedUrls: [
+      "https://demo.supabase.co/storage/v1/object/public/product-images/drinks/coke.webp",
+      "https://demo.supabase.co/storage/v1/object/public/gifts/active-gift.webp",
+      "https://demo.supabase.co/storage/v1/object/public/credit_images/receipt-1.webp",
+    ],
+  });
+
+  assert.equal(audit.totalScanned, 5);
+  assert.equal(audit.totalOrphanBytes, 60000);
+  assert.deepEqual(
+    audit.orphaned.map((o) => `${o.bucket}:${o.path}`),
+    ["product-images:old-removed.webp", "gifts:unused-gift.webp"],
+  );
+});
+
+test("thermalPrinter escapes HTML safely and encodes 1-bit ESC/POS GS v 0 raster bands", () => {
+  assert.equal(
+    escapePrintHtml('<script>"test" & \'1\'</script>'),
+    "&lt;script&gt;&quot;test&quot; &amp; &#39;1&#39;&lt;/script&gt;",
+  );
+
+  // 8x2 pixels: row 0 = alternating black/white (10101010 = 0xAA), row 1 = all white (0x00)
+  const pixels = new Uint8ClampedArray(8 * 2 * 4);
+  for (let x = 0; x < 8; x += 1) {
+    const black = x % 2 === 0 ? 0 : 255;
+    pixels[x * 4] = black;
+    pixels[x * 4 + 1] = black;
+    pixels[x * 4 + 2] = black;
+    pixels[x * 4 + 3] = 255;
+
+    const r1 = (8 + x) * 4;
+    pixels[r1] = 255;
+    pixels[r1 + 1] = 255;
+    pixels[r1 + 2] = 255;
+    pixels[r1 + 3] = 255;
+  }
+
+  const esc = rgbaToEscPosRaster({
+    data: pixels,
+    width: 8,
+    height: 2,
+    feedLines: 3,
+    cutPaper: true,
+  });
+
+  // Header ESC @ (2) + GS v 0 header (8) + 2 rows * 1 byte + feed (3) + cut (4) = 19 bytes
+  assert.equal(esc.length, 19);
+  assert.deepEqual(Array.from(esc.slice(0, 2)), [0x1b, 0x40]);
+  assert.deepEqual(Array.from(esc.slice(2, 10)), [0x1d, 0x76, 0x30, 0x00, 1, 0, 2, 0]);
+  assert.equal(esc[10], 0b10101010);
+  assert.equal(esc[11], 0);
+  assert.deepEqual(Array.from(esc.slice(12)), [0x1b, 0x64, 3, 0x1d, 0x56, 0x42, 0x00]);
+});

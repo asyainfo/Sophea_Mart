@@ -3,22 +3,24 @@ import react from "@vitejs/plugin-react";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 
 export default defineConfig(({ command }) => ({
-  // Only enable self-signed SSL during local dev (`npm run dev`) for mobile camera testing
-  plugins: [react(), ...(command === "serve" ? [basicSsl()] : [])],
+  plugins: [
+    react(),
+    ...(command === "serve" && process.env.VITE_HTTPS === "1" ? [basicSsl()] : []),
+  ],
   server: {
     host: true,
   },
   build: {
     target: "esnext",
     chunkSizeWarningLimit: 600,
-    // Prevent heavy lazy-loaded chunks (Charts & Barcode Scanner) from preloading on the customer homepage
+    // Keep heavy lazy chunks (Charts, Barcode Printer & Scanner) out of initial preload
     modulePreload: {
       resolveDependencies: (_filename, deps) => {
         return deps.filter(
           (dep) =>
             !dep.includes("vendor-charts") &&
             !dep.includes("vendor-scanner") &&
-            !dep.includes("AdminDashboard"),
+            !dep.includes("vendor-barcode"),
         );
       },
     },
@@ -27,9 +29,11 @@ export default defineConfig(({ command }) => ({
         manualChunks(id) {
           if (!id.includes("node_modules")) return;
 
-          // 1. Check specific libraries FIRST before generic "react" checks
           if (id.includes("html5-qrcode")) {
             return "vendor-scanner";
+          }
+          if (id.includes("bwip-js")) {
+            return "vendor-barcode";
           }
           if (
             id.includes("recharts") ||
@@ -47,7 +51,6 @@ export default defineConfig(({ command }) => ({
           if (id.includes("react-icons")) {
             return "vendor-icons";
           }
-          // 2. Match exact React core & router packages using path slashes
           if (
             id.includes("/react/") ||
             id.includes("/react-dom/") ||

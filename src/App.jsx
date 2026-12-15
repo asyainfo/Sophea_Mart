@@ -1,4 +1,4 @@
-import { useState, useEffect, Suspense, lazy } from "react";
+import { useEffect, Suspense, lazy } from "react";
 import {
   BrowserRouter,
   Routes,
@@ -7,95 +7,120 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { FiLoader } from "react-icons/fi";
+import { FiLoader, FiShieldOff, FiLogOut } from "react-icons/fi";
 
+import { ThemeProvider } from "./context/ThemeContext";
 import { AuthProvider } from "./context/AuthContext";
-import { useAuth } from "./hooks/useAuth";
 import { StoreProvider } from "./context/StoreContext";
-import { CartProvider } from "./context/CartContext";
+import { useAuth } from "./hooks/useAuth";
 
 import GlobalAudioAlerts from "./components/GlobalAudioAlerts";
 import { ToastProvider, useToast } from "./components/ui/Toast";
+import Button from "./components/ui/Button";
+import AdminLogin from "./pages/AdminLogin";
 
-import Navbar from "./components/layout/Navbar";
-import Footer from "./components/layout/Footer";
-import FloatingCartButton from "./components/cart/FloatingCartButton";
-import CartDrawer from "./components/cart/CartDrawer";
-
-import LoginModal from "./components/auth/LoginModal";
-import RegisterModal from "./components/auth/RegisterModal";
-import ForgotPasswordModal from "./components/auth/ForgotPasswordModal";
-
-// ⚡ Eagerly load HomePage so "/" renders immediately without a double network waterfall
-import HomePage from "./pages/HomePage";
-
-// ⚡ Lazy-load secondary pages & heavy modals (like Admin + Recharts)
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
-const Cart = lazy(() => import("./pages/Cart"));
-const OrderHistory = lazy(() => import("./pages/OrderHistory"));
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
-const Favorites = lazy(() => import("./pages/Favorites"));
-const Redeem = lazy(() => import("./pages/Redeem"));
-const CheckoutModal = lazy(() => import("./components/cart/CheckoutModal"));
-const ProductDetail = lazy(() => import("./pages/ProductDetail"));
+const MfaChallengeScreen = lazy(() => import("./components/auth/MfaChallengeScreen"));
 
-const PageLoader = () => (
-  <div className="flex flex-col items-center justify-center min-h-[60vh] text-blue-500 gap-4">
-    <FiLoader className="animate-spin" size={40} />
-    <span className="text-gray-500 font-medium">Loading...</span>
+const FullScreenLoader = () => (
+  <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 text-blue-600 dark:text-blue-400 gap-3">
+    <FiLoader className="animate-spin" size={34} />
+    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">
+      Verifying Admin Session...
+    </span>
   </div>
 );
 
-function MainApp() {
-  const { show: toast } = useToast();
+function AccessDeniedScreen({ email, onLogout }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-950">
+      <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-8 text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
+          <FiShieldOff size={28} />
+        </div>
+        <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+          Staff Authorization Required
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Your account (<span className="font-semibold text-slate-700 dark:text-slate-200">{email}</span>) does not have Admin or Cashier permissions.
+        </p>
+        <Button variant="danger" full onClick={onLogout}>
+          <FiLogOut size={16} /> Sign Out
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ProtectedPortal() {
+  const {
+    user,
+    loading,
+    isStaff,
+    verifyingRole,
+    needsMfaChallenge,
+    refreshMfaState,
+    isPasswordRecovery,
+    logout,
+  } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const { isPasswordRecovery } = useAuth();
 
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [registerOpen, setRegisterOpen] = useState(false);
-  const [forgotOpen, setForgotOpen] = useState(false);
-  const [cartOpen, setCartOpen] = useState(false);
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [scannedBarcode, setScannedBarcode] = useState(null);
-  const [appliedVoucher, setAppliedVoucher] = useState(null);
-
-  const isAdminPage = location.pathname.startsWith("/admin");
-
-  // 🔒 Automatically route to /reset-password whenever a Supabase password recovery link is opened
   useEffect(() => {
-    const hasRecoveryHash =
+    const hasRecoveryParams =
       typeof window !== "undefined" &&
       (window.location.hash.includes("type=recovery") ||
-        window.location.search.includes("type=recovery"));
+        window.location.search.includes("type=recovery") ||
+        window.location.search.includes("token_hash="));
 
     if (
-      (isPasswordRecovery || hasRecoveryHash) &&
+      (isPasswordRecovery || hasRecoveryParams) &&
       location.pathname !== "/reset-password" &&
       location.pathname !== "/update-password"
     ) {
-      navigate("/reset-password", { replace: true });
+      navigate(`/reset-password${location.search || ""}${location.hash || ""}`, {
+        replace: true,
+      });
     }
-  }, [isPasswordRecovery, location.pathname, navigate]);
+  }, [isPasswordRecovery, location.pathname, location.search, location.hash, navigate]);
 
-  // Scroll to top smoothly when navigating between pages
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [location.pathname]);
+  if (loading || (Boolean(user) && !isStaff && verifyingRole && !isPasswordRecovery)) {
+    return <FullScreenLoader />;
+  }
 
-  // Isolated barcode listener
-  useEffect(() => {
-    const handleStoreScan = (e) => {
-      if (e.detail) {
-        setScannedBarcode(e.detail);
-      }
-    };
-    window.addEventListener("store-barcode-scanned", handleStoreScan);
-    return () =>
-      window.removeEventListener("store-barcode-scanned", handleStoreScan);
-  }, []);
+  return (
+    <Suspense fallback={<FullScreenLoader />}>
+      <Routes>
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/update-password" element={<ResetPassword />} />
+        <Route
+          path="/*"
+          element={
+            !user ? (
+              <AdminLogin />
+            ) : !isStaff ? (
+              <AccessDeniedScreen email={user.email} onLogout={logout} />
+            ) : needsMfaChallenge ? (
+              <MfaChallengeScreen
+                email={user.email}
+                onVerified={() => refreshMfaState(true)}
+                onLogout={logout}
+              />
+            ) : (
+              <AdminDashboard />
+            )
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
+  );
+}
 
-  // Connect global-toast events (from AdminDashboard & CustomerCredits) to Toast UI
+function ToastBridge() {
+  const { show: toast } = useToast();
+
   useEffect(() => {
     const handleGlobalToast = (e) => {
       const { message, type = "success" } = e.detail || {};
@@ -107,129 +132,23 @@ function MainApp() {
     return () => window.removeEventListener("global-toast", handleGlobalToast);
   }, [toast]);
 
-  return (
-    <>
-      <GlobalAudioAlerts />
-
-      {!isAdminPage && (
-        <Navbar
-          onLogin={() => setLoginOpen(true)}
-          onRegister={() => setRegisterOpen(true)}
-          onCartOpen={() => setCartOpen(true)}
-        />
-      )}
-
-      <main
-        className={
-          isAdminPage
-            ? "flex-grow w-full relative z-10"
-            : "max-w-7xl mx-auto px-4 pt-6 pb-28 md:pb-12 flex-grow w-full relative z-10"
-        }
-      >
-        <Suspense fallback={<PageLoader />}>
-          <Routes>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/order-history" element={<OrderHistory />} />
-            <Route path="/favorites" element={<Favorites />} />
-            <Route path="/reset-password" element={<ResetPassword />} />
-            <Route path="/update-password" element={<ResetPassword />} />
-            <Route path="/redeem" element={<Redeem />} />
-            <Route
-              path="/cart"
-              element={<Cart onCheckout={() => setCheckoutOpen(true)} />}
-            />
-            <Route path="/admin/*" element={<AdminDashboard />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
-      </main>
-
-      {!isAdminPage && <Footer />}
-
-      {!isAdminPage && <FloatingCartButton onOpen={() => setCartOpen(true)} />}
-
-      <CartDrawer
-        isOpen={cartOpen}
-        onClose={() => setCartOpen(false)}
-        onCheckout={(voucher) => {
-          setAppliedVoucher(voucher);
-          setCartOpen(false);
-          setCheckoutOpen(true);
-        }}
-      />
-
-      <LoginModal
-        open={loginOpen}
-        onClose={() => setLoginOpen(false)}
-        toast={toast}
-        onSwitchRegister={() => {
-          setLoginOpen(false);
-          setRegisterOpen(true);
-        }}
-        onSwitchForgot={() => {
-          setLoginOpen(false);
-          setForgotOpen(true);
-        }}
-      />
-
-      <RegisterModal
-        open={registerOpen}
-        onClose={() => setRegisterOpen(false)}
-        toast={toast}
-        onSwitchLogin={() => {
-          setRegisterOpen(false);
-          setLoginOpen(true);
-        }}
-      />
-
-      <ForgotPasswordModal
-        open={forgotOpen}
-        onClose={() => setForgotOpen(false)}
-        toast={toast}
-        onSwitchLogin={() => {
-          setForgotOpen(false);
-          setLoginOpen(true);
-        }}
-      />
-
-      <Suspense fallback={null}>
-        {checkoutOpen && (
-          <CheckoutModal
-            open={checkoutOpen}
-            onClose={() => {
-              setCheckoutOpen(false);
-              setAppliedVoucher(null);
-            }}
-            toast={toast}
-            appliedVoucher={appliedVoucher}
-          />
-        )}
-
-        {scannedBarcode && (
-          <ProductDetail
-            barcode={scannedBarcode}
-            onClose={() => setScannedBarcode(null)}
-          />
-        )}
-      </Suspense>
-    </>
-  );
+  return null;
 }
 
 export default function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <StoreProvider>
-          <CartProvider>
+    <ThemeProvider>
+      <ToastProvider>
+        <ToastBridge />
+        <AuthProvider>
+          <StoreProvider>
             <BrowserRouter>
-              <div className="flex flex-col min-h-screen bg-gray-50 overflow-x-hidden w-full">
-                <MainApp />
-              </div>
+              <GlobalAudioAlerts />
+              <ProtectedPortal />
             </BrowserRouter>
-          </CartProvider>
-        </StoreProvider>
-      </AuthProvider>
-    </ToastProvider>
+          </StoreProvider>
+        </AuthProvider>
+      </ToastProvider>
+    </ThemeProvider>
   );
 }

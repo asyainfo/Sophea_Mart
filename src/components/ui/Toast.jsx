@@ -1,81 +1,67 @@
 import { useState, createContext, useContext, useCallback } from "react";
+import { FiCheckCircle, FiAlertCircle, FiInfo, FiX } from "react-icons/fi";
 
-// 1. Create the Context
 const ToastContext = createContext(null);
 
-// 2. Create the Provider Component
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
-  // useCallback prevents unnecessary re-renders when passing this function down
-  const show = useCallback((msg, type = "success") => {
-    const id = Date.now();
-    setToasts((prev) => [...prev, { id, msg, type }]);
+  const dismiss = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
-    // Auto-remove after 3 seconds
-    setTimeout(
-      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
-      3000,
-    );
+  const show = useCallback((msg, type = "success") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, msg, type }]);
+
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
   }, []);
 
   return (
     <ToastContext.Provider value={{ show }}>
       {children}
 
-      {/* Toast Container */}
-      <div
-        style={{
-          position: "fixed",
-          top: 24, // Moved to top so it doesn't block the cart bar
-          right: 24,
-          zIndex: 9999,
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          pointerEvents: "none", // Prevents invisible container from blocking clicks
-        }}
-      >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            style={{
-              background:
-                t.type === "success"
-                  ? "#2469ffff"
-                  : t.type === "error"
-                    ? "#dc2626"
-                    : "#1f2937",
-              color: "#fff",
-              padding: "12px 20px",
-              borderRadius: 12,
-              fontSize: 14,
-              fontWeight: 500,
-              boxShadow: "0 4px 20px rgba(0,0,0,0.15)",
-              maxWidth: 320,
-              pointerEvents: "auto", // Allows the actual toast to be clicked if needed
-              animation: "slideInRight 0.3s ease forwards",
-            }}
-          >
-            {t.msg}
-          </div>
-        ))}
-      </div>
+      <div className="fixed top-4 right-4 z-[10000] flex flex-col gap-2 pointer-events-none max-w-sm w-[calc(100%-2rem)] sm:w-auto">
+        {toasts.map((t) => {
+          const isErr = t.type === "error";
+          const isInfo = t.type === "info";
+          const tone = isErr
+            ? "bg-rose-600 text-white border-rose-500"
+            : isInfo
+              ? "bg-slate-800 dark:bg-slate-700 text-white border-slate-700"
+              : "bg-blue-600 text-white border-blue-500";
 
-      {/* CSS for the smooth slide-in animation */}
-      <style>
-        {`
-          @keyframes slideInRight {
-            from { transform: translateX(100%); opacity: 0; }
-            to { transform: translateX(0); opacity: 1; }
-          }
-        `}
-      </style>
+          return (
+            <div
+              key={t.id}
+              className={`pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium ${tone}`}
+            >
+              {isErr ? (
+                <FiAlertCircle size={18} className="shrink-0" />
+              ) : isInfo ? (
+                <FiInfo size={18} className="shrink-0" />
+              ) : (
+                <FiCheckCircle size={18} className="shrink-0" />
+              )}
+              <span className="flex-1 leading-snug">{t.msg}</span>
+              <button
+                type="button"
+                onClick={() => dismiss(t.id)}
+                className="opacity-75 hover:opacity-100 p-0.5 cursor-pointer"
+                aria-label="Dismiss"
+              >
+                <FiX size={15} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
     </ToastContext.Provider>
   );
 }
 
-// 3. Create the Custom Hook
 export function useToast() {
   const context = useContext(ToastContext);
   if (!context) {

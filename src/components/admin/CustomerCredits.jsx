@@ -13,84 +13,30 @@ import {
   FiCheckCircle,
 } from "react-icons/fi";
 import { supabase } from "../../services/supabase";
+import { adminApi, extractStorageFileName } from "../../services/adminApi";
+import { analyticsApi } from "../../services/analyticsApi";
 import { fmt, fmtKHR } from "../../utils/currency";
+import { extractLinkedOrderId } from "../../utils/product";
+import { validateImageFile } from "../../utils/security";
 import Button from "../ui/Button";
+import Modal from "../ui/Modal";
+import ConfirmModal from "../ui/ConfirmModal";
 
-// --- REUSABLE STYLES ---
-const COLORS = {
-  primary: "#0066FF",
-  border: "#E5E7EB",
-  muted: "#6B7280",
-  text: "#111827",
-  surface: "#F9FAFB",
-  danger: "#DC2626",
-  dangerBg: "#FEE2E2",
-};
-
-const tableCell = {
-  padding: "16px 20px",
-  fontSize: 14,
-  verticalAlign: "middle",
-  whiteSpace: "nowrap",
-};
-
-// --- GLOBAL TOAST DISPATCHER ---
 const triggerGlobalToast = (message, type = "success") => {
   window.dispatchEvent(
     new CustomEvent("global-toast", { detail: { message, type } }),
   );
 };
 
-// ⚡ Compress credit/receipt image to lightweight WebP before uploading
-async function compressCreditImage(file, maxSize = 1000, quality = 0.82) {
-  if (!file || !file.type?.startsWith("image/")) return file;
-  if (file.type === "image/webp" && file.size < 60 * 1024) return file;
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    img.src = objectUrl;
-
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      const canvas = document.createElement("canvas");
-      const longestSide = Math.max(img.width, img.height) || 1;
-      const scale = Math.min(1, maxSize / longestSide);
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) return resolve(file);
-          const cleanName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.webp`;
-          resolve(new File([blob], cleanName, { type: "image/webp" }));
-        },
-        "image/webp",
-        quality,
-      );
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(file);
-    };
-  });
-}
-
-export default function CustomerCredits() {
+export default function CustomerCredits({ onCreditSynced }) {
   const { t } = useTranslation();
   const [credits, setCredits] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [processingId, setProcessingId] = useState(null);
 
-  // --- Search & Filter States ---
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
 
-  // Modal, Image & Edit State
   const [showModal, setShowModal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [imageFile, setImageFile] = useState(null);
@@ -99,15 +45,14 @@ export default function CustomerCredits() {
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef(null);
 
-  // Partial Payment State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentData, setPaymentData] = useState(null);
   const [partialAmount, setPartialAmount] = useState("");
-
-  // Lightbox State
+  const [paymentMethod, setPaymentMethod] = useState("cash");
   const [viewImage, setViewImage] = useState(null);
+  const [confirmCreditDialog, setConfirmCreditDialog] = useState(null);
+  const [confirmCreditBusy, setConfirmCreditBusy] = useState(false);
 
-  // Form State
   const [formData, setFormData] = useState({
     customer_name: "",
     items_desc: "",
@@ -115,21 +60,20 @@ export default function CustomerCredits() {
     due_date: "",
   });
 
-  // Clean up object URL on unmount
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     };
   }, []);
 
-  // --- FETCH DATA FROM SUPABASE ---
   const fetchCredits = async () => {
     setIsLoading(true);
     try {
       const { data, error } = await supabase
         .from("customer_credits")
         .select("*")
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .limit(300);
 
       if (error) throw error;
       setCredits(data || []);
@@ -145,7 +89,6 @@ export default function CustomerCredits() {
     fetchCredits();
   }, []);
 
-  // --- FILTERED CREDITS & STATS ---
   const filteredCredits = useMemo(() => {
     return credits.filter((c) => {
       const matchesSearch = c.customer_name
@@ -168,10 +111,14 @@ export default function CustomerCredits() {
     );
   }, [credits]);
 
-  // --- HANDLE IMAGE SELECTION ---
   const handleImageSelect = (e) => {
     const file = e.target.files?.[0];
     if (file) {
+      const check = validateImageFile(file);
+      if (!check.valid) {
+        triggerGlobalToast(check.error, "error");
+        return;
+      }
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
       const previewUrl = URL.createObjectURL(file);
       previewUrlRef.current = previewUrl;
@@ -181,30 +128,23 @@ export default function CustomerCredits() {
     e.target.value = "";
   };
 
-  // --- UPLOAD IMAGE TO SUPABASE STORAGE (WebP + 1-Year Cache) ---
-  const uploadImage = async (file) => {
-    const optimizedFile = await compressCreditImage(file);
-    const fileExt = optimizedFile.name.split(".").pop() || "webp";
-    const filePath = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.${fileExt}`;
-
-    const { error: uploadError } = await supabase.storage
-      .from("credit_images")
-      .upload(filePath, optimizedFile, {
-        cacheControl: "31536000", // 1-year browser & CDN cache
-        contentType: optimizedFile.type || "image/webp",
-        upsert: false,
-      });
-
-    if (uploadError) throw uploadError;
-
-    const { data } = supabase.storage
-      .from("credit_images")
-      .getPublicUrl(filePath);
-
-    return data.publicUrl;
+  const resetForm = () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setShowModal(false);
+    setEditingId(null);
+    setFormData({
+      customer_name: "",
+      items_desc: "",
+      total_usd: "",
+      due_date: "",
+    });
+    setImageFile(null);
+    setImagePreview(null);
   };
 
-  // --- SAVE CREDIT (Handles both Add & Edit) ---
   const handleSaveCredit = async (e) => {
     e.preventDefault();
     if (isSaving) return;
@@ -214,14 +154,16 @@ export default function CustomerCredits() {
       let uploadedImageUrl = imagePreview && !imageFile ? imagePreview : null;
 
       if (imageFile) {
-        uploadedImageUrl = await uploadImage(imageFile);
+        const { url, error } = await adminApi.uploadImage(imageFile, "credit_images");
+        if (error) throw error;
+        uploadedImageUrl = url;
       }
 
       const payload = {
         customer_name: formData.customer_name.trim(),
         items_desc: formData.items_desc.trim(),
         total_usd: Number((parseFloat(formData.total_usd) || 0).toFixed(2)),
-        due_date: formData.due_date,
+        due_date: formData.due_date ? formData.due_date : null,
         image_url: uploadedImageUrl,
       };
 
@@ -266,7 +208,6 @@ export default function CustomerCredits() {
     }
   };
 
-  // --- PREPARE MODAL FOR EDITING ---
   const openEditModal = (credit) => {
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -284,85 +225,47 @@ export default function CustomerCredits() {
     setShowModal(true);
   };
 
-  // --- DELETE CREDIT ---
-  const handleDeleteCredit = async (id, name) => {
-    const confirm = window.confirm(
-      t("credits.prompt.delete_confirm", { name }),
-    );
-    if (!confirm) return;
-
-    setProcessingId(id);
-    try {
-      const { error } = await supabase
-        .from("customer_credits")
-        .delete()
-        .eq("id", id);
-
-      if (error) throw error;
-
-      setCredits((prev) => prev.filter((c) => c.id !== id));
-      triggerGlobalToast(
-        t("credits.toast.delete_success", { name }),
-        "success",
-      );
-    } catch (error) {
-      console.error("Error deleting:", error);
-      triggerGlobalToast(t("credits.toast.delete_failed"), "error");
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const resetForm = () => {
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current);
-      previewUrlRef.current = null;
-    }
-    setShowModal(false);
-    setEditingId(null);
-    setFormData({
-      customer_name: "",
-      items_desc: "",
-      total_usd: "",
-      due_date: "",
+  const handleDeleteCredit = (id, name, imageUrl = "") => {
+    setConfirmCreditDialog({
+      title: t("credits.modal_delete_title", "Delete Credit Record"),
+      subtitle: name,
+      message: t("credits.prompt.delete_confirm", { name }),
+      confirmLabel: t("admin.confirm_delete.confirm", "Delete"),
+      cancelLabel: t("admin.logout_modal.cancel", "Cancel"),
+      variant: "danger",
+      iconType: "danger",
+      onConfirm: async () => {
+        setProcessingId(id);
+        try {
+          const { error } = await supabase
+            .from("customer_credits")
+            .delete()
+            .eq("id", id);
+          if (error) throw error;
+          const filePath = extractStorageFileName(imageUrl, "credit_images");
+          if (filePath) {
+            supabase.storage.from("credit_images").remove([filePath]).catch(() => {});
+          }
+          setCredits((prev) => prev.filter((c) => c.id !== id));
+          triggerGlobalToast(t("credits.toast.delete_success", { name }), "success");
+        } catch (error) {
+          console.error("Error deleting:", error);
+          triggerGlobalToast(t("credits.toast.delete_failed"), "error");
+        } finally {
+          setProcessingId(null);
+        }
+      },
     });
-    setImageFile(null);
-    setImagePreview(null);
   };
 
-  // --- MARK AS PAID (FULL AMOUNT) ---
-  const handleMarkAsPaid = async (id, name) => {
-    const confirm = window.confirm(
-      t("credits.prompt.pay_full_confirm", { name }),
-    );
-    if (!confirm) return;
-
-    setProcessingId(id);
-    try {
-      const { error } = await supabase
-        .from("customer_credits")
-        .update({ status: "Paid" })
-        .eq("id", id);
-
-      if (error) throw error;
-
-      setCredits((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, status: "Paid" } : c)),
-      );
-      triggerGlobalToast(
-        t("credits.toast.pay_full_success", { name }),
-        "success",
-      );
-    } catch (error) {
-      console.error("Error updating status:", error);
-      triggerGlobalToast(t("credits.toast.update_status_failed"), "error");
-    } finally {
-      setProcessingId(null);
-    }
+  const openSettlementModal = (credit, prefillFull = false) => {
+    setPaymentData(credit);
+    setPaymentMethod("cash");
+    setPartialAmount(prefillFull ? String(credit.total_usd ?? "") : "");
+    setShowPaymentModal(true);
   };
 
-  // --- 🏆 HANDLE PARTIAL PAYMENT ---
-  const handlePartialPayment = async (e) => {
+  const handleSettlePayment = async (e) => {
     e.preventDefault();
     if (isSaving || !paymentData) return;
 
@@ -370,7 +273,7 @@ export default function CustomerCredits() {
     const amountToPay = Number(parseFloat(partialAmount || 0).toFixed(2));
 
     if (!amountToPay || amountToPay <= 0 || amountToPay > totalDebt) {
-      alert(t("credits.prompt.invalid_amount"));
+      triggerGlobalToast(t("credits.prompt.invalid_amount"), "error");
       return;
     }
 
@@ -378,52 +281,33 @@ export default function CustomerCredits() {
     setIsSaving(true);
 
     try {
-      if (amountToPay >= totalDebt) {
-        // If they paid the exact full amount, mark the whole record as Paid
-        const { error } = await supabase
-          .from("customer_credits")
-          .update({ status: "Paid" })
-          .eq("id", paymentData.id);
+      const res = await analyticsApi.settleCustomerCredit({
+        credit: paymentData,
+        amountUsd: amountToPay,
+        method: paymentMethod,
+        partialPrefix: t("credits.table.partial_pay_prefix", "[Partial Pay]"),
+      });
+      if (res.error) throw res.error;
 
-        if (error) throw error;
+      if (res.mode === "full") {
+        triggerGlobalToast(
+          t("credits.toast.pay_full_success", { name: paymentData.customer_name }),
+          "success",
+        );
       } else {
-        // 1. Reduce the original Unpaid record by the exact amount paid
-        const newBalance = Number((totalDebt - amountToPay).toFixed(2));
-        const { error: updateError } = await supabase
-          .from("customer_credits")
-          .update({ total_usd: newBalance })
-          .eq("id", paymentData.id);
-
-        if (updateError) throw updateError;
-
-        // 2. Create a new "Paid" receipt record so "Total Collected" tracks the money
-        const { error: insertError } = await supabase
-          .from("customer_credits")
-          .insert([
-            {
-              customer_name: paymentData.customer_name,
-              total_usd: amountToPay,
-              status: "Paid",
-              items_desc:
-                `${t("credits.table.partial_pay_prefix")} ${paymentData.items_desc || ""}`.trim(),
-              due_date: new Date().toISOString().split("T")[0],
-              image_url: paymentData.image_url,
-            },
-          ]);
-
-        if (insertError) throw insertError;
+        triggerGlobalToast(
+          t("credits.toast.partial_pay_success", { amount: fmt(amountToPay) }),
+          "success",
+        );
       }
 
-      triggerGlobalToast(
-        t("credits.toast.partial_pay_success", { amount: fmt(amountToPay) }),
-        "success",
-      );
       setShowPaymentModal(false);
       setPartialAmount("");
       setPaymentData(null);
       fetchCredits();
+      onCreditSynced?.(res);
     } catch (error) {
-      console.error("Error processing partial payment:", error);
+      console.error("Error processing credit payment:", error);
       triggerGlobalToast(t("credits.toast.payment_failed"), "error");
     } finally {
       setIsSaving(false);
@@ -432,526 +316,194 @@ export default function CustomerCredits() {
   };
 
   return (
-    <>
-      <style>
-        {`
-          .credits-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 16px; }
-          .custom-scrollbar::-webkit-scrollbar { height: 8px; }
-          .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 8px; }
-          .custom-scrollbar::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 8px; }
-          .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
-          .form-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
-          .modal-content { background: #fff; border-radius: 20px; width: 92%; max-width: 500px; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25); max-height: 90vh; overflow-y: auto; }
-          .form-input { width: 100%; padding: 12px 16px; border: 1px solid ${COLORS.border}; border-radius: 10px; outline: none; box-sizing: border-box; font-size: 16px; transition: all 0.2s ease; }
-          .form-input:focus { border-color: ${COLORS.primary}; box-shadow: 0 0 0 3px rgba(0, 102, 255, 0.1); }
-          .action-btn { border: none; padding: 8px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.2s; }
-          .action-btn:hover { opacity: 0.8; }
-          @media (max-width: 600px) { .credits-header { flex-direction: column; align-items: flex-start; } .credits-header > button { width: 100%; } }
-          @media (min-width: 600px) { .form-grid { grid-template-columns: 1fr 1fr; } .modal-content { padding: 32px; } }
-        `}
-      </style>
-
-      {/* --- HEADER SECTION --- */}
-      <div className="credits-header">
-        <h2
-          style={{
-            margin: 0,
-            fontSize: 24,
-            color: COLORS.text,
-            fontWeight: 700,
-          }}
-        >
-          {t("credits.header.title")}{" "}
-          <span style={{ color: COLORS.muted, fontWeight: 500 }}>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+          {t("credits.header.title", "Customer Credits")}{" "}
+          <span className="text-slate-400 font-semibold text-base">
             ({filteredCredits.length})
           </span>
         </h2>
         <Button onClick={() => setShowModal(true)}>
-          <FiPlus size={18} style={{ marginRight: 6 }} />{" "}
-          {t("credits.header.add_credit")}
+          <FiPlus size={16} /> {t("credits.header.add_credit", "Add Credit")}
         </Button>
       </div>
 
-      {/* --- BUSINESS FINANCIAL SUMMARY CARDS --- */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-          gap: 16,
-          marginBottom: 24,
-        }}
-      >
-        <div
-          style={{
-            background: "#FEE2E2",
-            padding: 20,
-            borderRadius: 12,
-            border: "1px solid #FCA5A5",
-          }}
-        >
-          <div
-            style={{
-              color: "#991B1B",
-              fontSize: 13,
-              fontWeight: 600,
-              textTransform: "uppercase",
-            }}
-          >
-            {t("credits.stats.total_unpaid")}
+      {/* Stats */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="rounded-2xl p-5 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-800 dark:text-rose-300">
+          <div className="text-xs font-bold uppercase tracking-wider opacity-80">
+            {t("credits.stats.total_unpaid", "Total Unpaid")}
           </div>
-          <div
-            style={{
-              fontSize: 26,
-              fontWeight: 600,
-              color: "#991B1B",
-              marginTop: 8,
-            }}
-          >
-            {fmt(stats.unpaid)}
-          </div>
-          <div
-            style={{
-              fontSize: 14,
-              color: "#B91C1C",
-              marginTop: 2,
-              fontWeight: 500,
-            }}
-          >
+          <div className="text-2xl font-extrabold mt-1.5">{fmt(stats.unpaid)}</div>
+          <div className="text-xs font-semibold opacity-80 mt-0.5">
             {fmtKHR(stats.unpaid)}
           </div>
         </div>
-        <div
-          style={{
-            background: "#D1FAE5",
-            padding: 20,
-            borderRadius: 12,
-            border: "1px solid #6EE7B7",
-          }}
-        >
-          <div
-            style={{
-              color: "#065F46",
-              fontSize: 13,
-              fontWeight: 600,
-              textTransform: "uppercase",
-            }}
-          >
-            {t("credits.stats.total_collected")}
+        <div className="rounded-2xl p-5 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-800 dark:text-emerald-300">
+          <div className="text-xs font-bold uppercase tracking-wider opacity-80">
+            {t("credits.stats.total_collected", "Total Collected")}
           </div>
-          <div
-            style={{
-              fontSize: 26,
-              fontWeight: 600,
-              color: "#065F46",
-              marginTop: 8,
-            }}
-          >
-            {fmt(stats.paid)}
-          </div>
-          <div
-            style={{
-              fontSize: 14,
-              color: "#047857",
-              marginTop: 2,
-              fontWeight: 500,
-            }}
-          >
+          <div className="text-2xl font-extrabold mt-1.5">{fmt(stats.paid)}</div>
+          <div className="text-xs font-semibold opacity-80 mt-0.5">
             {fmtKHR(stats.paid)}
           </div>
         </div>
       </div>
 
-      {/* --- FILTER CONTROLS BAR --- */}
-      <div
-        style={{ display: "flex", gap: 12, marginBottom: 16, flexWrap: "wrap" }}
-      >
-        <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
+      {/* Filters */}
+      <div className="flex flex-wrap gap-3">
+        <div className="relative flex-1 min-w-[200px]">
           <FiSearch
-            size={18}
-            color={COLORS.muted}
-            style={{
-              position: "absolute",
-              left: 14,
-              top: "50%",
-              transform: "translateY(-50%)",
-              pointerEvents: "none",
-            }}
+            size={16}
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
           />
           <input
             type="text"
-            placeholder={t("credits.filters.search_placeholder")}
+            placeholder={t("credits.filters.search_placeholder", "Search customer name...")}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px 12px 42px",
-              borderRadius: 10,
-              border: `1px solid ${COLORS.border}`,
-              fontSize: 14,
-              outline: "none",
-              boxSizing: "border-box",
-            }}
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          style={{
-            padding: "12px 16px",
-            borderRadius: 10,
-            border: `1px solid ${COLORS.border}`,
-            fontSize: 14,
-            outline: "none",
-            background: "#fff",
-            cursor: "pointer",
-            fontWeight: 500,
-          }}
+          className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 outline-none"
         >
-          <option value="All">{t("credits.filters.all_status")}</option>
-          <option value="Unpaid">{t("credits.filters.unpaid")}</option>
-          <option value="Paid">{t("credits.filters.paid")}</option>
+          <option value="All">{t("credits.filters.all_status", "All Status")}</option>
+          <option value="Unpaid">{t("credits.filters.unpaid", "Unpaid")}</option>
+          <option value="Paid">{t("credits.filters.paid", "Paid")}</option>
         </select>
       </div>
 
-      {/* --- TABLE SECTION --- */}
-      <div
-        style={{
-          background: "#fff",
-          borderRadius: 16,
-          border: `1px solid ${COLORS.border}`,
-          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
-          overflow: "hidden",
-        }}
-      >
-        <div className="custom-scrollbar" style={{ overflowX: "auto" }}>
-          <table
-            style={{ width: "100%", borderCollapse: "collapse", minWidth: 850 }}
-          >
+      {/* Table */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto custom-scroll">
+          <table className="w-full text-left border-collapse text-sm min-w-[820px]">
             <thead>
-              <tr style={{ background: COLORS.surface }}>
-                {[
-                  t("credits.table.th_customer"),
-                  t("credits.table.th_items"),
-                  "USD",
-                  "KHR",
-                  t("credits.table.th_dates"),
-                  t("credits.table.th_status"),
-                  t("credits.table.th_action"),
-                ].map((h) => (
-                  <th
-                    key={h}
-                    style={{
-                      ...tableCell,
-                      textAlign: "left",
-                      color: COLORS.muted,
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      fontSize: 12,
-                      letterSpacing: "0.05em",
-                    }}
-                  >
-                    {h}
-                  </th>
-                ))}
+              <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <th className="py-3.5 px-4">{t("credits.table.th_customer", "Customer")}</th>
+                <th className="py-3.5 px-3">{t("credits.table.th_items", "Items / Receipt")}</th>
+                <th className="py-3.5 px-3">USD</th>
+                <th className="py-3.5 px-3">KHR</th>
+                <th className="py-3.5 px-3">{t("credits.table.th_dates", "Dates")}</th>
+                <th className="py-3.5 px-3">{t("credits.table.th_status", "Status")}</th>
+                <th className="py-3.5 px-4 text-right">{t("credits.table.th_action", "Action")}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {isLoading ? (
                 <tr>
-                  <td
-                    colSpan={7}
-                    style={{
-                      ...tableCell,
-                      textAlign: "center",
-                      color: COLORS.muted,
-                      padding: 60,
-                    }}
-                  >
-                    <span style={{ fontSize: 16, fontWeight: 500 }}>
-                      {t("credits.table.loading")}
-                    </span>
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                    {t("credits.table.loading", "Loading credits...")}
                   </td>
                 </tr>
               ) : filteredCredits.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={7}
-                    style={{
-                      ...tableCell,
-                      textAlign: "center",
-                      color: COLORS.muted,
-                      padding: "80px 20px",
-                    }}
-                  >
-                    <FiInbox
-                      size={48}
-                      color="#D1D5DB"
-                      style={{ marginBottom: 16 }}
-                    />
-                    <div
-                      style={{
-                        fontSize: 16,
-                        fontWeight: 600,
-                        color: COLORS.text,
-                        marginBottom: 4,
-                      }}
-                    >
-                      {t("credits.table.no_results")}
-                    </div>
-                    <div style={{ fontSize: 14 }}>
-                      {t("credits.table.no_results_desc")}
+                  <td colSpan={7} className="py-16 text-center text-slate-400">
+                    <FiInbox size={40} className="mx-auto mb-3 opacity-40" />
+                    <div className="font-semibold text-slate-700 dark:text-slate-300">
+                      {t("credits.table.no_results", "No credits found")}
                     </div>
                   </td>
                 </tr>
               ) : (
                 filteredCredits.map((c) => (
-                  <tr
-                    key={c.id}
-                    style={{
-                      borderTop: `1px solid ${COLORS.border}`,
-                      transition: "background 0.2s",
-                    }}
-                    onMouseOver={(e) =>
-                      (e.currentTarget.style.background = COLORS.surface)
-                    }
-                    onMouseOut={(e) =>
-                      (e.currentTarget.style.background = "transparent")
-                    }
-                  >
-                    <td
-                      style={{
-                        ...tableCell,
-                        color: COLORS.text,
-                        fontWeight: 600,
-                      }}
-                    >
+                  <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
                       {c.customer_name}
                     </td>
-
-                    <td style={tableCell}>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 12,
-                        }}
-                      >
+                    <td className="py-3.5 px-3">
+                      <div className="flex items-center gap-3">
                         {c.image_url ? (
                           <img
                             src={c.image_url}
-                            alt="Credit Item"
-                            loading="lazy"
-                            decoding="async"
+                            alt="Credit"
                             onClick={() => setViewImage(c.image_url)}
-                            style={{
-                              width: 44,
-                              height: 44,
-                              borderRadius: 10,
-                              objectFit: "cover",
-                              border: `1px solid ${COLORS.border}`,
-                              cursor: "zoom-in",
-                            }}
+                            className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 cursor-zoom-in shrink-0"
                           />
                         ) : (
-                          <div
-                            style={{
-                              width: 44,
-                              height: 44,
-                              borderRadius: 10,
-                              background: COLORS.surface,
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              color: "#9ca3af",
-                              border: `1px solid ${COLORS.border}`,
-                            }}
-                          >
-                            <FiImage size={20} />
+                          <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                            <FiImage size={16} />
                           </div>
                         )}
-                        <div
-                          style={{
-                            color: COLORS.muted,
-                            fontSize: 14,
-                            maxWidth: 180,
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                          }}
-                        >
-                          {c.items_desc || t("credits.table.no_description")}
+                        <div className="min-w-0">
+                          <div className="text-slate-600 dark:text-slate-300 truncate max-w-[180px]">
+                            {c.items_desc || t("credits.table.no_description", "No description")}
+                          </div>
+                          {extractLinkedOrderId(c.items_desc) && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-mono font-bold">
+                              {extractLinkedOrderId(c.items_desc)}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </td>
-
-                    <td
-                      style={{
-                        ...tableCell,
-                        fontWeight: 600,
-                        color: COLORS.text,
-                      }}
-                    >
+                    <td className="py-3.5 px-3 font-bold text-slate-900 dark:text-white">
                       {fmt(c.total_usd)}
                     </td>
-                    <td
-                      style={{
-                        ...tableCell,
-                        color: COLORS.muted,
-                        fontWeight: 500,
-                      }}
-                    >
+                    <td className="py-3.5 px-3 text-slate-500 dark:text-slate-400">
                       {fmtKHR(c.total_usd)}
                     </td>
-
-                    <td style={tableCell}>
-                      <div
-                        style={{
-                          color: COLORS.muted,
-                          fontSize: 14,
-                          marginBottom: 4,
-                        }}
-                      >
-                        {t("credits.table.bought_date")}{" "}
-                        {c.created_at
-                          ? new Date(c.created_at).toISOString().split("T")[0]
-                          : "-"}
+                    <td className="py-3.5 px-3 text-xs">
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Bought: {c.created_at ? new Date(c.created_at).toISOString().split("T")[0] : "-"}
                       </div>
-                      <div
-                        style={{
-                          color:
-                            c.status === "Unpaid" ? "#EF4444" : COLORS.muted,
-                          fontWeight: 600,
-                          fontSize: 12,
-                        }}
-                      >
-                        {t("credits.table.due_date")} {c.due_date || "-"}
+                      <div className={`font-semibold ${c.status === "Unpaid" ? "text-rose-500" : "text-slate-500"}`}>
+                        Due: {c.due_date || "-"}
                       </div>
                     </td>
-
-                    <td style={tableCell}>
+                    <td className="py-3.5 px-3">
                       <span
-                        style={{
-                          padding: "6px 12px",
-                          borderRadius: 999,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          backgroundColor:
-                            c.status === "Paid" ? "#D1FAE5" : "#FEE2E2",
-                          color: c.status === "Paid" ? "#059669" : "#DC2626",
-                        }}
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          c.status === "Paid"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                            : "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                        }`}
                       >
                         {c.status}
                       </span>
                     </td>
-
-                    {/* Action Buttons */}
-                    <td style={tableCell}>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                        }}
-                      >
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center justify-end gap-1.5">
                         {c.status === "Unpaid" ? (
                           <>
-                            {/* 🏆 Full Payment Button */}
-                            <button
-                              onClick={() =>
-                                handleMarkAsPaid(c.id, c.customer_name)
-                              }
+                            <Button
+                              small
                               disabled={processingId === c.id}
-                              style={{
-                                background: COLORS.primary,
-                                color: "#fff",
-                                border: "none",
-                                padding: "8px 12px",
-                                borderRadius: 8,
-                                cursor:
-                                  processingId === c.id
-                                    ? "not-allowed"
-                                    : "pointer",
-                                fontSize: 13,
-                                fontWeight: 600,
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 6,
-                              }}
-                              title={t("credits.table.tooltip_full")}
+                              onClick={() => openSettlementModal(c, true)}
                             >
-                              <FiCheckCircle size={14} />{" "}
-                              {t("credits.table.btn_full")}
-                            </button>
-
-                            {/* 🏆 Partial Payment Button */}
-                            <button
-                              onClick={() => {
-                                setPaymentData(c);
-                                setShowPaymentModal(true);
-                              }}
+                              <FiCheckCircle size={13} /> {t("credits.table.btn_full", "Full")}
+                            </Button>
+                            <Button
+                              small
+                              variant="secondary"
                               disabled={processingId === c.id}
-                              style={{
-                                background: "#EFF6FF",
-                                color: COLORS.primary,
-                                border: "none",
-                                padding: "8px 12px",
-                                borderRadius: 8,
-                                cursor:
-                                  processingId === c.id
-                                    ? "not-allowed"
-                                    : "pointer",
-                                fontSize: 13,
-                                fontWeight: 600,
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 6,
-                              }}
-                              title={t("credits.table.tooltip_partial")}
+                              onClick={() => openSettlementModal(c, false)}
                             >
-                              <FiDollarSign size={14} />{" "}
-                              {t("credits.table.btn_partial")}
-                            </button>
+                              <FiDollarSign size={13} /> {t("credits.table.btn_partial", "Partial")}
+                            </Button>
                           </>
                         ) : (
-                          <span
-                            style={{
-                              color: COLORS.muted,
-                              fontSize: 13,
-                              fontWeight: 600,
-                              background: COLORS.surface,
-                              padding: "6px 12px",
-                              borderRadius: 8,
-                            }}
-                          >
-                            {t("credits.table.settled")}
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                            {t("credits.table.settled", "Settled")}
                           </span>
                         )}
-
                         <button
-                          className="action-btn"
+                          type="button"
                           onClick={() => openEditModal(c)}
-                          style={{
-                            background: COLORS.surface,
-                            color: COLORS.text,
-                            border: `1px solid ${COLORS.border}`,
-                          }}
-                          title={t("credits.table.tooltip_edit")}
+                          className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                         >
-                          <FiEdit2 size={16} />
+                          <FiEdit2 size={14} />
                         </button>
                         <button
-                          className="action-btn"
-                          onClick={() =>
-                            handleDeleteCredit(c.id, c.customer_name)
-                          }
+                          type="button"
                           disabled={processingId === c.id}
-                          style={{
-                            background: COLORS.dangerBg,
-                            color: COLORS.danger,
-                          }}
-                          title={t("credits.table.tooltip_delete")}
+                          onClick={() => handleDeleteCredit(c.id, c.customer_name, c.image_url)}
+                          className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
                         >
-                          <FiTrash2 size={16} />
+                          <FiTrash2 size={14} />
                         </button>
                       </div>
                     </td>
@@ -963,527 +515,240 @@ export default function CustomerCredits() {
         </div>
       </div>
 
-      {/* --- 🏆 PARTIAL PAYMENT MODAL --- */}
-      {showPaymentModal && paymentData && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: "rgba(17, 24, 39, 0.7)",
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backdropFilter: "blur(4px)",
-            padding: 16,
-          }}
-        >
-          <div className="modal-content" style={{ maxWidth: 400 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 20,
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: 18, color: COLORS.text }}>
-                {t("credits.payment.title", {
-                  name: paymentData.customer_name,
-                })}
-              </h3>
-              <button
-                onClick={() => {
-                  setShowPaymentModal(false);
-                  setPartialAmount("");
-                }}
-                style={{
-                  background: COLORS.surface,
-                  border: "none",
-                  cursor: "pointer",
-                  color: COLORS.muted,
-                  padding: 8,
-                  borderRadius: 999,
-                  display: "flex",
-                }}
-              >
-                <FiX size={20} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                background: "#FEF3C7",
-                padding: 16,
-                borderRadius: 12,
-                marginBottom: 20,
-                border: "1px solid #FDE68A",
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 13,
-                  color: "#B45309",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                }}
-              >
-                {t("credits.payment.current_debt")}
-              </div>
-              <div
-                style={{
-                  fontSize: 24,
-                  fontWeight: 700,
-                  color: "#92400E",
-                  marginTop: 4,
-                }}
-              >
-                {fmt(paymentData.total_usd)}
-              </div>
-            </div>
-
-            <form
-              onSubmit={handlePartialPayment}
-              style={{ display: "flex", flexDirection: "column", gap: 16 }}
-            >
+      {/* Credit Settlement / Partial Payment Modal */}
+      <Modal
+        open={showPaymentModal && Boolean(paymentData)}
+        onClose={() => {
+          setShowPaymentModal(false);
+          setPartialAmount("");
+        }}
+        title={paymentData ? t("credits.payment.title", { name: paymentData.customer_name }) : ""}
+        size="sm"
+      >
+        {paymentData && (
+          <form onSubmit={handleSettlePayment} className="space-y-4">
+            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 flex items-center justify-between gap-2">
               <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    marginBottom: 8,
-                    color: COLORS.text,
-                  }}
-                >
-                  {t("credits.payment.amount_received")}
-                </label>
-                <div style={{ position: "relative" }}>
-                  <FiDollarSign
-                    size={18}
-                    color={COLORS.muted}
-                    style={{
-                      position: "absolute",
-                      left: 14,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                    }}
-                  />
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={paymentData.total_usd}
-                    value={partialAmount}
-                    onChange={(e) => setPartialAmount(e.target.value)}
-                    placeholder="0.00"
-                    style={{
-                      width: "100%",
-                      padding: "12px 16px 12px 42px",
-                      borderRadius: 10,
-                      border: `1px solid ${COLORS.border}`,
-                      fontSize: 16,
-                      outline: "none",
-                      boxSizing: "border-box",
-                    }}
-                  />
+                <div className="text-xs font-bold uppercase text-amber-700 dark:text-amber-300">
+                  {t("credits.payment.current_debt", "Current Debt")}
                 </div>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    marginTop: 8,
-                  }}
-                >
-                  <span style={{ fontSize: 12, color: COLORS.muted }}>
-                    {t("credits.payment.partial")}
-                  </span>
+                <div className="text-2xl font-extrabold text-amber-900 dark:text-amber-200 mt-1">
+                  {fmt(paymentData.total_usd)}
+                </div>
+              </div>
+              {extractLinkedOrderId(paymentData.items_desc) && (
+                <span className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-900 text-[11px] font-mono font-bold text-blue-600 dark:text-blue-400">
+                  {extractLinkedOrderId(paymentData.items_desc)}
+                </span>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1.5">
+                {t("credits.payment.payment_method", "Payment Received Via")}
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: "cash", label: t("credits.payment.method_cash", "Cash") },
+                  { id: "bank", label: t("credits.payment.method_bank", "ABA KHQR / Bank") },
+                ].map((opt) => (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => setPartialAmount(paymentData.total_usd)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: COLORS.primary,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
+                    onClick={() => setPaymentMethod(opt.id)}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      paymentMethod === opt.id
+                        ? "border-2 border-blue-600 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+                    }`}
                   >
-                    {t("credits.payment.pay_all")}
+                    {opt.label}
                   </button>
-                </div>
+                ))}
               </div>
-
-              <Button
-                type="submit"
-                disabled={isSaving}
-                style={{
-                  width: "100%",
-                  padding: 16,
-                  fontSize: 16,
-                  borderRadius: 12,
-                }}
-              >
-                {isSaving
-                  ? t("credits.payment.saving")
-                  : t("credits.payment.confirm")}
-              </Button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* --- ADD / EDIT CREDIT MODAL --- */}
-      {showModal && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: "rgba(17, 24, 39, 0.7)",
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backdropFilter: "blur(4px)",
-            padding: 16,
-          }}
-        >
-          <div className="modal-content">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 24,
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: 20, color: COLORS.text }}>
-                {editingId
-                  ? t("credits.form.title_edit")
-                  : t("credits.form.title_add")}
-              </h3>
-              <button
-                onClick={resetForm}
-                style={{
-                  background: COLORS.surface,
-                  border: "none",
-                  cursor: "pointer",
-                  color: COLORS.muted,
-                  padding: 8,
-                  borderRadius: 999,
-                  display: "flex",
-                }}
-              >
-                <FiX size={20} />
-              </button>
             </div>
 
-            <form
-              onSubmit={handleSaveCredit}
-              style={{ display: "flex", flexDirection: "column", gap: 20 }}
-            >
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    marginBottom: 8,
-                    color: COLORS.text,
-                  }}
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1.5">
+                {t("credits.payment.amount_received", "Amount Received (USD)")}
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0.01"
+                max={paymentData.total_usd}
+                value={partialAmount}
+                onChange={(e) => setPartialAmount(e.target.value)}
+                placeholder="0.00"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+              <div className="flex justify-end mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPartialAmount(String(paymentData.total_usd))}
+                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                 >
-                  {t("credits.form.lbl_receipt")}
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  ref={fileInputRef}
-                  onChange={handleImageSelect}
-                  style={{ display: "none" }}
+                  {t("credits.payment.pay_all", "Pay Full Amount")}
+                </button>
+              </div>
+            </div>
+
+            <Button type="submit" full disabled={isSaving}>
+              {isSaving ? t("credits.payment.saving", "Saving...") : t("credits.payment.confirm", "Confirm Payment")}
+            </Button>
+          </form>
+        )}
+      </Modal>
+
+      {/* Add / Edit Credit Modal */}
+      <Modal
+        open={showModal}
+        onClose={resetForm}
+        title={
+          editingId
+            ? t("credits.form.title_edit", "Edit Credit")
+            : t("credits.form.title_add", "Add Credit")
+        }
+      >
+        <form onSubmit={handleSaveCredit} className="space-y-4">
+          <input
+            type="file"
+            accept="image/*"
+            ref={fileInputRef}
+            onChange={handleImageSelect}
+            className="hidden"
+          />
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl p-5 flex flex-col items-center justify-center cursor-pointer bg-slate-50 dark:bg-slate-950/60"
+          >
+            {imagePreview ? (
+              <div className="flex flex-col items-center gap-2">
+                <img
+                  src={imagePreview}
+                  alt="Preview"
+                  className="w-24 h-24 rounded-xl object-cover"
                 />
-                <div
-                  onClick={() => fileInputRef.current?.click()}
-                  style={{
-                    border: `2px dashed ${COLORS.border}`,
-                    borderRadius: 12,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    background: "#ffffff",
-                    padding: "24px",
-                    minHeight: 180,
-                    transition: "all 0.2s ease",
-                  }}
-                >
-                  {imagePreview ? (
-                    <div
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        gap: 12,
-                      }}
-                    >
-                      <img
-                        src={imagePreview}
-                        alt="Preview"
-                        loading="lazy"
-                        decoding="async"
-                        style={{
-                          width: 100,
-                          height: 100,
-                          borderRadius: 12,
-                          objectFit: "cover",
-                          boxShadow: "0 2px 8px rgba(0,0,0,0.1)",
-                        }}
-                      />
-                      <span
-                        style={{
-                          color: COLORS.primary,
-                          fontWeight: 600,
-                          fontSize: 13,
-                          background: "#EFF6FF",
-                          padding: "6px 16px",
-                          borderRadius: 999,
-                        }}
-                      >
-                        {t("credits.form.change_photo")}
-                      </span>
-                    </div>
-                  ) : (
-                    <>
-                      <div
-                        style={{
-                          background: COLORS.surface,
-                          padding: 12,
-                          borderRadius: 999,
-                          marginBottom: 12,
-                          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
-                        }}
-                      >
-                        <FiUploadCloud size={24} color={COLORS.primary} />
-                      </div>
-                      <span
-                        style={{
-                          color: COLORS.primary,
-                          fontWeight: 600,
-                          fontSize: 14,
-                        }}
-                      >
-                        {t("credits.form.choose_photo")}
-                      </span>
-                      <span
-                        style={{
-                          color: COLORS.muted,
-                          fontSize: 12,
-                          marginTop: 4,
-                        }}
-                      >
-                        {t("credits.form.optional")}
-                      </span>
-                    </>
-                  )}
-                </div>
+                <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
+                  {t("credits.form.change_photo", "Change Photo")}
+                </span>
               </div>
-
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    marginBottom: 8,
-                    color: COLORS.text,
-                  }}
-                >
-                  {t("credits.form.lbl_name")}
-                </label>
-                <input
-                  required
-                  type="text"
-                  value={formData.customer_name}
-                  onChange={(e) =>
-                    setFormData({ ...formData, customer_name: e.target.value })
-                  }
-                  placeholder={t("credits.form.placeholder_name")}
-                  className="form-input"
-                />
-              </div>
-
-              <div className="form-grid">
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 13,
-                      fontWeight: 600,
-                      marginBottom: 8,
-                      color: COLORS.text,
-                    }}
-                  >
-                    {t("credits.form.lbl_total")}
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    value={formData.total_usd}
-                    onChange={(e) =>
-                      setFormData({ ...formData, total_usd: e.target.value })
-                    }
-                    placeholder="0.00"
-                    className="form-input"
-                  />
-                </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 13,
-                      fontWeight: 600,
-                      marginBottom: 8,
-                      color: COLORS.text,
-                    }}
-                  >
-                    {t("credits.form.lbl_due_date")}
-                  </label>
-                  <input
-                    required
-                    type="date"
-                    value={formData.due_date}
-                    onChange={(e) =>
-                      setFormData({ ...formData, due_date: e.target.value })
-                    }
-                    className="form-input"
-                    style={{ fontFamily: "inherit" }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    marginBottom: 8,
-                    color: COLORS.text,
-                  }}
-                >
-                  {t("credits.form.lbl_desc")}
-                </label>
-                <textarea
-                  value={formData.items_desc}
-                  onChange={(e) =>
-                    setFormData({ ...formData, items_desc: e.target.value })
-                  }
-                  placeholder={t("credits.form.placeholder_desc")}
-                  className="form-input"
-                  style={{
-                    minHeight: 80,
-                    resize: "vertical",
-                    fontFamily: "inherit",
-                  }}
-                />
-              </div>
-
-              <Button
-                type="submit"
-                disabled={isSaving}
-                style={{
-                  width: "100%",
-                  padding: 16,
-                  fontSize: 16,
-                  marginTop: 8,
-                  borderRadius: 12,
-                }}
-              >
-                {isSaving
-                  ? t("credits.payment.saving")
-                  : editingId
-                    ? t("credits.form.btn_update")
-                    : t("credits.form.btn_save")}
-              </Button>
-            </form>
+            ) : (
+              <>
+                <FiUploadCloud size={26} className="text-blue-600 dark:text-blue-400 mb-1" />
+                <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
+                  {t("credits.form.choose_photo", "Choose Receipt Photo (Optional)")}
+                </span>
+              </>
+            )}
           </div>
-        </div>
-      )}
 
-      {/* --- LIGHTBOX (View Image Fullscreen) --- */}
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">
+              {t("credits.form.lbl_name", "Customer Name")} *
+            </label>
+            <input
+              required
+              value={formData.customer_name}
+              onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                {t("credits.form.lbl_total", "Total Amount (USD)")} *
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                value={formData.total_usd}
+                onChange={(e) => setFormData({ ...formData, total_usd: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                {t("credits.form.lbl_due_date", "Due Date")} *
+              </label>
+              <input
+                required
+                type="date"
+                value={formData.due_date}
+                onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">
+              {t("credits.form.lbl_desc", "Items Description")}
+            </label>
+            <textarea
+              rows={2}
+              value={formData.items_desc}
+              onChange={(e) => setFormData({ ...formData, items_desc: e.target.value })}
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <Button type="submit" full disabled={isSaving}>
+            {isSaving
+              ? t("credits.payment.saving", "Saving...")
+              : editingId
+                ? t("credits.form.btn_update", "Update Record")
+                : t("credits.form.btn_save", "Save Record")}
+          </Button>
+        </form>
+      </Modal>
+
+      {/* Lightbox */}
       {viewImage && (
         <div
           onClick={() => setViewImage(null)}
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: "rgba(0,0,0,0.9)",
-            zIndex: 10000,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-          }}
+          className="fixed inset-0 z-[10050] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4"
         >
-          <div
-            style={{
-              position: "relative",
-              width: "100%",
-              height: "100%",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-            onClick={(e) => e.stopPropagation()}
+          <button
+            type="button"
+            onClick={() => setViewImage(null)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center cursor-pointer"
           >
-            <button
-              onClick={() => setViewImage(null)}
-              style={{
-                position: "absolute",
-                top: 20,
-                right: 20,
-                background: "rgba(255,255,255,0.2)",
-                border: "none",
-                color: "white",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 44,
-                height: 44,
-                borderRadius: 999,
-                backdropFilter: "blur(4px)",
-              }}
-            >
-              <FiX size={24} />
-            </button>
-            <img
-              src={viewImage}
-              alt="Full Credit Items"
-              loading="lazy"
-              decoding="async"
-              style={{
-                maxWidth: "100%",
-                maxHeight: "85vh",
-                borderRadius: 12,
-                objectFit: "contain",
-              }}
-            />
-          </div>
+            <FiX size={20} />
+          </button>
+          <img
+            src={viewImage}
+            alt="Credit Receipt"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[85vh] rounded-2xl object-contain"
+          />
         </div>
       )}
-    </>
+      <ConfirmModal
+        open={Boolean(confirmCreditDialog)}
+        onClose={() => !confirmCreditBusy && setConfirmCreditDialog(null)}
+        title={confirmCreditDialog?.title}
+        subtitle={confirmCreditDialog?.subtitle}
+        message={confirmCreditDialog?.message}
+        confirmLabel={confirmCreditDialog?.confirmLabel}
+        cancelLabel={confirmCreditDialog?.cancelLabel}
+        variant={confirmCreditDialog?.variant || "danger"}
+        iconType={confirmCreditDialog?.iconType || "danger"}
+        loading={confirmCreditBusy}
+        onConfirm={async () => {
+          if (!confirmCreditDialog?.onConfirm || confirmCreditBusy) return;
+          setConfirmCreditBusy(true);
+          try {
+            await confirmCreditDialog.onConfirm();
+            setConfirmCreditDialog(null);
+          } finally {
+            setConfirmCreditBusy(false);
+          }
+        }}
+      />
+    </div>
   );
 }

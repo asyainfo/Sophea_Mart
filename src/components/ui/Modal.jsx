@@ -1,100 +1,84 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { FiX } from "react-icons/fi";
 
-export default function Modal({ open, onClose, children, title, wide }) {
-  // 🏆 UX BONUS: Prevents the background page from scrolling when the modal is open
+const SIZE_CLASSES = {
+  sm: "max-w-md",
+  md: "max-w-lg",
+  lg: "max-w-2xl",
+  xl: "max-w-4xl",
+};
+
+export default function Modal({
+  open,
+  onClose,
+  children,
+  title,
+  subtitle,
+  wide,
+  size,
+}) {
   useEffect(() => {
-    if (open) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "unset";
-    }
-    return () => {
-      document.body.style.overflow = "unset";
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
     };
-  }, [open]);
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow || "unset";
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
+  const widthClass = size
+    ? SIZE_CLASSES[size] || SIZE_CLASSES.md
+    : wide
+      ? SIZE_CLASSES.lg
+      : SIZE_CLASSES.md;
+
   return createPortal(
-    <div onClick={onClose} style={styles.overlay}>
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5 backdrop-blur-sm animate-fadeIn"
+    >
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{
-          ...styles.modalBox,
-          maxWidth: wide ? 720 : 480,
-        }}
+        role="dialog"
+        aria-modal="true"
+        className={`w-full ${widthClass} max-h-[90dvh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100`}
       >
-        {/* --- HEADER --- */}
-        <div style={styles.header}>
-          <h2 style={styles.title}>{title}</h2>
-          <button onClick={onClose} style={styles.closeButton}>
-            ✕
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+              {title}
+            </h2>
+            {subtitle && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {subtitle}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+          >
+            <FiX size={18} />
           </button>
         </div>
 
-        {/* --- SCROLLABLE CONTENT --- */}
-        <div style={styles.content}>{children}</div>
+        <div className="p-5 overflow-y-auto custom-scroll flex-1">
+          {children}
+        </div>
       </div>
     </div>,
     document.body,
   );
 }
-
-// ==========================================
-// COMPONENT STYLES
-// ==========================================
-const styles = {
-  overlay: {
-    position: "fixed",
-    inset: 0,
-    background: "rgba(0,0,0,0.45)",
-    zIndex: 999999,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 16,
-  },
-  modalBox: {
-    background: "#fff",
-    borderRadius: 20,
-    width: "100%",
-    maxHeight: "85dvh",
-    display: "flex",
-    flexDirection: "column",
-    boxShadow: "0 20px 60px rgba(0,0,0,0.2)",
-  },
-  header: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "20px 24px",
-    borderBottom: "1px solid #f3f4f6",
-    flexShrink: 0,
-  },
-  title: {
-    margin: 0,
-    fontSize: 18,
-    fontWeight: 700,
-    color: "#111",
-  },
-  closeButton: {
-    background: "#f3f4f6",
-    border: "none",
-    borderRadius: 8,
-    width: 32,
-    height: 32,
-    cursor: "pointer",
-    fontSize: 18,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    color: "#6b7280",
-    transition: "background 0.2s",
-  },
-  content: {
-    padding: "20px 24px",
-    overflowY: "auto",
-    flex: 1,
-  },
-};

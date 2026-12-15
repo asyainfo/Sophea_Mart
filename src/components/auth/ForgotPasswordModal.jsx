@@ -27,31 +27,27 @@ export default function ForgotPasswordModal({
   open,
   onClose,
   onSwitchLogin,
+  initialEmail = "",
   toast,
 }) {
-  const { t } = useTranslation();
-  const { sendPasswordReset, user } = useAuth();
+  const { t, i18n } = useTranslation();
+  const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
+  const { sendPasswordReset } = useAuth();
 
-  const [formResetKey, setFormResetKey] = useState(0);
-  const [email, setEmail] = useState("");
-  const [emailReadOnly, setEmailReadOnly] = useState(true);
+  const [email, setEmail] = useState(initialEmail || "");
   const [isLoading, setIsLoading] = useState(false);
+  const [sentToEmail, setSentToEmail] = useState("");
   const [cooldown, setCooldown] = useState(() => getRemainingCooldown());
   const submittingRef = useRef(false);
 
-  // 🔒 Wipe email field and recreate DOM node on open/close/user change
-  const wipeEmail = useCallback(() => {
-    setEmail("");
-    setEmailReadOnly(true);
-    setFormResetKey((prev) => prev + 1);
-  }, []);
-
   useEffect(() => {
-    wipeEmail();
-    setCooldown(getRemainingCooldown());
-  }, [open, user, wipeEmail]);
+    if (open) {
+      setEmail((prev) => (initialEmail ? initialEmail.trim() : prev));
+      setSentToEmail("");
+      setCooldown(getRemainingCooldown());
+    }
+  }, [open, initialEmail]);
 
-  // Countdown timer to prevent email spam
   useEffect(() => {
     if (cooldown <= 0) return;
     const timer = setInterval(() => {
@@ -61,21 +57,19 @@ export default function ForgotPasswordModal({
   }, [cooldown]);
 
   const handleClose = useCallback(() => {
-    wipeEmail();
-    if (onClose) onClose();
-  }, [wipeEmail, onClose]);
+    if (isLoading) return;
+    setSentToEmail("");
+    onClose?.();
+  }, [isLoading, onClose]);
 
   const handleSwitchLogin = useCallback(() => {
     if (isLoading) return;
-    wipeEmail();
-    if (onSwitchLogin) onSwitchLogin();
-  }, [isLoading, wipeEmail, onSwitchLogin]);
+    setSentToEmail("");
+    onSwitchLogin?.();
+  }, [isLoading, onSwitchLogin]);
 
   const submit = async (e) => {
-    if (e && typeof e.preventDefault === "function") {
-      e.preventDefault();
-    }
-
+    e.preventDefault();
     if (submittingRef.current || isLoading) return;
 
     const currentCooldown = getRemainingCooldown();
@@ -92,7 +86,7 @@ export default function ForgotPasswordModal({
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes("@")) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       toast?.(
         t(
           "forgot_password.enter_email",
@@ -107,22 +101,17 @@ export default function ForgotPasswordModal({
     setIsLoading(true);
 
     try {
-      const result = await sendPasswordReset(cleanEmail);
-      const isOk =
-        typeof result === "object" && result !== null
-          ? Boolean(result.success ?? !result.error)
-          : Boolean(result);
-
-      if (isOk) {
-        wipeEmail();
+      const res = await sendPasswordReset(cleanEmail);
+      const ok = typeof res === "boolean" ? res : Boolean(res?.success);
+      if (ok) {
         const cooldownUntil = Date.now() + COOLDOWN_SECONDS * 1000;
         try {
           sessionStorage.setItem(COOLDOWN_STORAGE_KEY, String(cooldownUntil));
         } catch {
-          // Ignore storage error
+          // Ignore
         }
         setCooldown(COOLDOWN_SECONDS);
-
+        setSentToEmail(cleanEmail);
         toast?.(
           t(
             "forgot_password.check_email",
@@ -130,11 +119,10 @@ export default function ForgotPasswordModal({
           ),
           "success",
         );
-        if (onClose) onClose();
       } else {
+        const errMsg = typeof res === "object" ? res?.error : "";
         toast?.(
-          (typeof result === "object" && result?.error) ||
-            t("forgot_password.error", "Error sending reset link."),
+          errMsg || t("forgot_password.error", "Error sending reset link."),
           "error",
         );
       }
@@ -153,133 +141,76 @@ export default function ForgotPasswordModal({
       open={open}
       onClose={handleClose}
       title={t("forgot_password.title", "Forgot Password")}
+      size="sm"
     >
-      <form key={formResetKey} onSubmit={submit} autoComplete="off" noValidate>
-        {/* Off-screen honeypot input to block browser autofill */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            width: 0,
-            height: 0,
-            overflow: "hidden",
-            opacity: 0,
-            pointerEvents: "none",
-          }}
-        >
-          <input
-            type="email"
-            name="trap_forgot_email"
-            autoComplete="username"
-            tabIndex={-1}
-            defaultValue=""
-          />
-        </div>
-
-        <p
-          style={{
-            fontSize: "14px",
-            color: "#6b7280",
-            marginBottom: "20px",
-            marginTop: "-8px",
-          }}
-        >
+      <form onSubmit={submit} autoComplete="on" noValidate className="space-y-4">
+        <p className="text-sm text-slate-600 dark:text-slate-400">
           {t(
             "forgot_password.instruction",
             "Enter your account email and we will send you a reset link.",
           )}
         </p>
 
-        <div style={{ marginBottom: "24px" }}>
-          <label
-            style={{
-              display: "block",
-              marginBottom: "8px",
-              fontSize: "14px",
-              fontWeight: "500",
-              color: "#374151",
-            }}
-          >
+        {sentToEmail && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 space-y-1">
+            <div>
+              {isKm
+                ? `✅ តំណភ្ជាប់ប្តូរពាក្យសម្ងាត់ត្រូវបានផ្ញើទៅ ${sentToEmail}`
+                : `✅ Reset link sent to ${sentToEmail}`}
+            </div>
+            <div className="font-normal opacity-90">
+              {isKm
+                ? "សូមពិនិត្យ Inbox ឬ Spam/Junk រួចចុចតំណភ្ជាប់ដើម្បីបង្កើតពាក្យសម្ងាត់ថ្មី។"
+                : "Please check your Inbox or Spam folder and click the link to set a new password."}
+            </div>
+          </div>
+        )}
+
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
             {t("forgot_password.email_label", "Email address")}
           </label>
           <input
             type="email"
             inputMode="email"
-            name={`sophea_forgot_email_${formResetKey}`}
-            autoComplete="off"
+            name="email"
+            autoComplete="email"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            readOnly={emailReadOnly}
-            disabled={isLoading || isCoolingDown}
-            placeholder={t("login.email_placeholder", "you@example.com")}
+            disabled={isLoading}
+            placeholder="admin@sopheamart.store"
             value={email}
-            onTouchStart={() => setEmailReadOnly(false)}
-            onMouseDown={() => setEmailReadOnly(false)}
-            onFocus={(e) => {
-              setEmailReadOnly(false);
-              e.target.style.borderColor = "#3b82f6";
-            }}
-            onBlur={(e) => (e.target.style.borderColor = "#d1d5db")}
             onChange={(e) => setEmail(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "10px 12px",
-              borderRadius: "8px",
-              border: "1px solid #d1d5db",
-              boxSizing: "border-box",
-              fontSize: "14px",
-              outline: "none",
-              backgroundColor: isCoolingDown ? "#f3f4f6" : "#ffffff",
-            }}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15 transition disabled:opacity-50"
           />
         </div>
 
         <Button type="submit" full disabled={isLoading || isCoolingDown}>
           {isCoolingDown ? (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "8px",
-              }}
-            >
-              <FiClock size={16} />{" "}
-              {t("forgot_password.wait_btn", `Wait ${cooldown}s`)}
-            </div>
+            <>
+              <FiClock size={16} />
+              {t("forgot_password.wait_btn", `Wait ${cooldown}s`)} ({cooldown}s)
+            </>
           ) : isLoading ? (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "8px",
-              }}
-            >
-              <FiLoader className="animate-spin" />{" "}
+            <>
+              <FiLoader className="animate-spin" size={16} />
               {t("forgot_password.sending", "Sending...")}
-            </div>
+            </>
           ) : (
             t("forgot_password.send_link", "Send reset link")
           )}
         </Button>
 
-        <p
-          style={{
-            textAlign: "center",
-            marginTop: 16,
-            fontSize: 13,
-            color: "#6b7280",
-          }}
-        >
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
           {t("forgot_password.remember", "Remember your password?")}{" "}
-          <span
+          <button
+            type="button"
             onClick={handleSwitchLogin}
-            style={{ color: "#0066FF", cursor: "pointer", fontWeight: 600 }}
+            className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
           >
             {t("forgot_password.sign_in", "Sign In")}
-          </span>
+          </button>
         </p>
       </form>
     </Modal>
