@@ -255,7 +255,7 @@ export default function BarcodeLabelPrinter({ open, onClose, products = [] }) {
                 {isKm ? "ក្រដាស 58mm (Thermal Roll)" : "58mm Continuous Thermal Roll"}
               </option>
               <option value="shelf">
-                {isKm ? "3 ជួរឈរ (ស្លាកធ្នើ A4)" : "3 Columns (A4 / Shelf Grid)"}
+                {isKm ? "3 ជួរឈរ (ស្លាកធ្នើរ A4)" : "3 Columns (A4 / Shelf Grid)"}
               </option>
               <option value="compact">
                 {isKm ? "4 ជួរឈរ (ស្ទីគ័រតូច A4)" : "4 Columns (A4 Compact)"}

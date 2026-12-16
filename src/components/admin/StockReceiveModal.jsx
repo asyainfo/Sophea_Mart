@@ -322,7 +322,7 @@ export default function StockReceiveModal({
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                    {isKm ? "ចំនួនកេស / ប៉ាក" : "Cases / Packs"}
+                    {isKm ? "ចំនួនកេស / យួរ" : "Cases / Packs"}
                   </label>
                   <input
                     required

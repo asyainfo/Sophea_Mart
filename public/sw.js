@@ -1,8 +1,9 @@
 // Sophea Mart V1.0.0 — Offline Shell Service Worker (Production Only)
-const CACHE_NAME = "sophea-mart-shell-v5";
+const CACHE_NAME = "sophea-mart-shell-v6";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
+  "/manifest-dark.json",
   "/theme-init.js",
   "/Logo%20Light.png",
   "/Logo%20Dark.jpeg",

@@ -112,7 +112,7 @@ export default function StorageAuditModal({ open, onClose, triggerToast }) {
         }
         subtitle={
           isKm
-            ? "ពិនិត្យធុង product-images, gifts, credit_images ដើម្បីសន្សំទំហំ Free-Tier 1GB"
+            ? "ពិនិត្យថត Storage (product-images, gifts, credit_images) ដើម្បីសន្សំទំហំ Free-Tier 1GB"
             : "Scans product-images, gifts, and credit_images buckets for files no longer referenced in DB"
         }
         size="lg"

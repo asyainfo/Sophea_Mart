@@ -75,37 +75,20 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
           ),
         ];
 
-        const hasGifts = mergedItems.some((i) => !i.product_id && i.product_name);
-
-        const [missingProdsRes, giftsRes] = await Promise.all([
-          missingProductIds.length > 0
-            ? supabase.from("products").select("id, image").in("id", missingProductIds)
-            : Promise.resolve({ data: [] }),
-          hasGifts
-            ? supabase.from("free_gifts").select("name, image_url")
-            : Promise.resolve({ data: [] }),
-        ]);
-
-        if (missingProdsRes.data) {
-          missingProdsRes.data.forEach((p) => {
+        if (missingProductIds.length > 0) {
+          const { data: missingProds } = await supabase
+            .from("products")
+            .select("id, image")
+            .in("id", missingProductIds);
+          (missingProds || []).forEach((p) => {
             if (p.id && p.image) localProductMap.set(p.id, p.image);
           });
         }
 
-        const allGifts = giftsRes.data || [];
         mergedItems = mergedItems.map((item) => {
-          let matchedImage = null;
-          if (item.product_id) {
-            matchedImage = localProductMap.get(item.product_id) || null;
-          } else if (item.product_name) {
-            const cleanItemName = item.product_name.trim().toLowerCase();
-            const matchedGift = allGifts.find((g) => {
-              const gName = (g.name || "").trim().toLowerCase();
-              return gName && (gName === cleanItemName || cleanItemName.includes(gName));
-            });
-            if (matchedGift) matchedImage = matchedGift.image_url;
-          }
-
+          const matchedImage = item.product_id
+            ? localProductMap.get(item.product_id) || null
+            : null;
           return {
             ...item,
             image: normalizeImageUrl(matchedImage || item.image || item.product_image),

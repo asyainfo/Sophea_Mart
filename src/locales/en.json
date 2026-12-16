@@ -314,10 +314,7 @@
     "confirm_delete": {
       "product_title": "Delete Product",
       "product_message": "Permanently remove \"{{name}}\" from your Supabase catalog? This action cannot be undone.",
-      "gift_title": "Remove Free Gift",
-      "gift_message": "Remove \"{{name}}\" from free promotional gifts?",
-      "confirm": "Delete",
-      "remove": "Remove"
+      "confirm": "Delete"
     },
     "tabs": {
       "overview": "Overview",
@@ -452,31 +449,13 @@
         "visibility": "Visibility",
         "bulk": "Bulk Edit",
         "pos": "POS Sale",
-        "gift": "Gift",
         "setting": "Settings",
         "activity": "Activity"
       },
       "title": "Store Configuration",
       "exchange_rate_title": "USD → KHR Exchange Rate",
       "exchange_rate_desc": "Saved in store_settings and applied across POS Cashier, receipts, and closing reports.",
-      "khqr_title": "Dynamic Bakong / ABA KHQR",
-      "enable_promotions": "Enable Free Gift Promotions",
-      "enable_desc": "Turn this ON to enable free gift promotions in store_settings.",
-      "inventory_title": "Free Gifts Inventory",
-      "inventory_desc": "Manage promotional gift items stored in Supabase.",
-      "add_gift": "Add Gift",
-      "image": "Image",
-      "gift_name": "Gift Name",
-      "action": "Action",
-      "remove": "Remove",
-      "no_gifts": "No gifts added yet.",
-      "modal_title": "Add New Free Gift",
-      "modal_image": "Gift Image",
-      "choose_photo": "Choose Gift Photo",
-      "modal_name": "Gift Name",
-      "placeholder_name": "e.g. Free Snacks",
-      "save_gift": "Save Gift",
-      "saving": "Saving..."
+      "khqr_title": "Dynamic Bakong / ABA KHQR"
     },
     "toasts": {
       "access_denied": "Access Denied: Staff only.",
@@ -488,7 +467,6 @@
       "product_added": "Product added successfully!",
       "product_updated": "Product updated successfully!",
       "failed_delete_product": "Failed to delete product",
-      "failed_delete_gift": "Failed to delete gift",
       "deleted": "deleted!",
       "failed_stock": "Failed to update stock status",
       "failed_status": "Failed to update status"

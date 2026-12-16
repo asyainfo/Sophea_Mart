@@ -12,7 +12,6 @@ import { validateImageFile, recordAdminActivity } from "../utils/security";
 
 const cache = {
   products: { data: null, timestamp: 0 },
-  gifts: { data: null, timestamp: 0 },
   settings: new Map(),
 };
 
@@ -226,7 +225,6 @@ async function ensurePosCreditRecord(orderId, creditPayload) {
 export const adminApi = {
   clearCache: () => {
     cache.products = { data: null, timestamp: 0 };
-    cache.gifts = { data: null, timestamp: 0 };
     cache.settings.clear();
     clearLocalCatalogCache().catch(() => {});
   },
@@ -864,7 +862,7 @@ export const adminApi = {
   },
 
   // ==========================================
-  // SETTINGS & IMAGES & GIFTS
+  // SETTINGS & IMAGES
   // ==========================================
   getSetting: async (settingKey, forceRefresh = false) => {
     try {
@@ -885,7 +883,7 @@ export const adminApi = {
 
       if (error) throw error;
 
-      let value = settingKey === "enable_promotions" ? false : null;
+      let value = null;
       if (data) {
         jsonSettingSupported = Object.prototype.hasOwnProperty.call(
           data,
@@ -894,19 +892,14 @@ export const adminApi = {
         value =
           data.setting_json !== null && data.setting_json !== undefined
             ? data.setting_json
-            : settingKey === "enable_promotions"
-              ? Boolean(data.setting_value)
-              : null;
+            : (data.setting_value ?? null);
       }
 
       cache.settings.set(settingKey, { value, timestamp: Date.now() });
       return { value, error: null };
     } catch (error) {
       console.error("API Error (getSetting):", error.message);
-      return {
-        value: settingKey === "enable_promotions" ? false : null,
-        error,
-      };
+      return { value: null, error };
     }
   },
 
@@ -994,76 +987,6 @@ export const adminApi = {
     }
   },
 
-  uploadGiftImage: (file, bucketName = "gifts") =>
-    adminApi.uploadImage(file, bucketName),
-
   uploadProductImage: (file, bucketName = "product-images") =>
     adminApi.uploadImage(file, bucketName),
-
-  fetchGifts: async (forceRefresh = false) => {
-    try {
-      if (
-        !forceRefresh &&
-        cache.gifts.data &&
-        Date.now() - cache.gifts.timestamp < CACHE_TTL
-      ) {
-        return { data: cache.gifts.data, error: null };
-      }
-
-      const { data, error } = await supabase.from("free_gifts").select("*");
-      if (error) throw error;
-
-      cache.gifts = { data: data || [], timestamp: Date.now() };
-      return { data: data || [], error: null };
-    } catch (error) {
-      console.error("API Error (fetchGifts):", error.message);
-      return { data: [], error };
-    }
-  },
-
-  addGift: async (giftData, actorEmail = "") => {
-    try {
-      const { data, error } = await supabase
-        .from("free_gifts")
-        .insert([giftData])
-        .select();
-
-      if (error) throw error;
-      if (cache.gifts.data && data?.[0]) {
-        cache.gifts = {
-          data: [...cache.gifts.data, data[0]],
-          timestamp: Date.now(),
-        };
-      } else {
-        cache.gifts = { data: null, timestamp: 0 };
-      }
-      recordAdminActivity("gift.create", `Added gift "${giftData.name}"`, actorEmail);
-      return { data, error: null };
-    } catch (error) {
-      console.error("API Error (addGift):", error.message);
-      return { data: null, error };
-    }
-  },
-
-  deleteGift: async (id, actorEmail = "", imageUrl = "") => {
-    try {
-      const { error } = await supabase.from("free_gifts").delete().eq("id", id);
-      if (error) throw error;
-      if (cache.gifts.data) {
-        cache.gifts = {
-          data: cache.gifts.data.filter((g) => g.id !== id),
-          timestamp: Date.now(),
-        };
-      }
-      const filePath = extractStorageFileName(imageUrl, "gifts");
-      if (filePath) {
-        supabase.storage.from("gifts").remove([filePath]).catch(() => {});
-      }
-      recordAdminActivity("gift.delete", `Removed gift #${id}`, actorEmail);
-      return { success: true, error: null };
-    } catch (error) {
-      console.error("API Error (deleteGift):", error.message);
-      return { success: false, error };
-    }
-  },
 };

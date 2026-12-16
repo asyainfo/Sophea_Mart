@@ -1249,9 +1249,8 @@ export const analyticsApi = {
       from += 1000;
     }
 
-    const [{ data: gifts }, { data: credits }, { data: ordersWithReceipts }] =
+    const [{ data: credits }, { data: ordersWithReceipts }] =
       await Promise.all([
-        supabase.from("free_gifts").select("image_url").limit(500),
         supabase.from("customer_credits").select("image_url").limit(2000),
         supabase
           .from("Orders")
@@ -1260,7 +1259,6 @@ export const analyticsApi = {
           .limit(2000),
       ]);
 
-    for (const g of gifts || []) if (g?.image_url) referencedUrls.push(g.image_url);
     for (const c of credits || []) if (c?.image_url) referencedUrls.push(c.image_url);
     for (const o of ordersWithReceipts || []) {
       if (o?.receipt_url) referencedUrls.push(o.receipt_url);

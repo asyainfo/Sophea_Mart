@@ -32,16 +32,31 @@ export function ThemeProvider({ children }) {
     }
     root.style.colorScheme = theme;
 
+    const isDark = theme === "dark";
+    const iconHref = isDark ? "/Logo Dark.jpeg" : "/Logo Light.png";
+    const iconType = isDark ? "image/jpeg" : "image/png";
+
     const icon = document.querySelector('link[rel="icon"]');
     if (icon) {
-      icon.setAttribute(
+      icon.setAttribute("href", iconHref);
+      icon.setAttribute("type", iconType);
+    }
+    const appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
+    if (appleIcon) {
+      appleIcon.setAttribute("href", iconHref);
+    }
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    if (manifestLink) {
+      manifestLink.setAttribute(
         "href",
-        theme === "dark" ? "/Logo Dark.jpeg" : "/Logo Light.png",
+        isDark ? "/manifest-dark.json" : "/manifest.json",
       );
-      icon.setAttribute(
-        "type",
-        theme === "dark" ? "image/jpeg" : "image/png",
-      );
+    }
+    const appleBar = document.querySelector(
+      'meta[name="apple-mobile-web-app-status-bar-style"]',
+    );
+    if (appleBar) {
+      appleBar.setAttribute("content", isDark ? "black" : "default");
     }
     let metaTheme = document.querySelector('meta[name="theme-color"]');
     if (!metaTheme) {
@@ -49,7 +64,7 @@ export function ThemeProvider({ children }) {
       metaTheme.name = "theme-color";
       document.head.appendChild(metaTheme);
     }
-    metaTheme.setAttribute("content", theme === "dark" ? "#0f172a" : "#f8fafc");
+    metaTheme.setAttribute("content", isDark ? "#0f172a" : "#f8fafc");
 
     try {
       localStorage.setItem(STORAGE_KEY, theme);

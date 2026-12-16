@@ -94,22 +94,33 @@ export default function SupplierRestockModal({
 
   const telegramHtml = useMemo(() => {
     if (!filteredGroups.length) return "";
+    const esc = (v) =>
+      String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
     const lines = [
-      `📦 <b>SOPHEA MART — Purchase Order (${poNumber})</b>`,
+      `📦 <b>SOPHEA MART — បញ្ជីកុម្ម៉ង់ទិញស្តុក (${poNumber})</b>`,
     ];
     for (const [supplier, items] of filteredGroups) {
+      const khSupplier =
+        supplier === "Unassigned Supplier"
+          ? "មិនទាន់កំណត់អ្នកផ្គត់ផ្គង់"
+          : supplier;
       lines.push("");
-      lines.push(`🏢 <b>${supplier}</b> (${items.length})`);
+      lines.push(`🏢 <b>${esc(khSupplier)}</b> (${items.length} មុខ)`);
       for (const item of items.slice(0, 15)) {
         lines.push(
-          `  • ${item.name} (Left: ${item.stock}) → Order <b>×${item.orderQty}</b> (${fmt(item.lineTotal)})`,
+          `  • ${esc(item.name)} (នៅសល់៖ ${item.stock}) → កុម្ម៉ង់ <b>×${item.orderQty}</b> (${fmt(item.lineTotal)})`,
         );
       }
-      if (items.length > 15) lines.push(`  • ...+${items.length - 15} more`);
+      if (items.length > 15) {
+        lines.push(`  • ...និង ${items.length - 15} មុខទៀត`);
+      }
     }
     lines.push("");
     lines.push(
-      `💵 Est. Order Total: <b>${fmt(grandEstimatedCost)}</b> (${fmtKHR(grandEstimatedCost)})`,
+      `💵 សរុបប៉ាន់ស្មាន៖ <b>${fmt(grandEstimatedCost)}</b> (${fmtKHR(grandEstimatedCost)})`,
     );
     return lines.join("\n");
   }, [filteredGroups, poNumber, grandEstimatedCost]);
@@ -137,9 +148,11 @@ export default function SupplierRestockModal({
       triggerToast?.(
         res.ok
           ? isKm
-            ? "បានផ្ញើបញ្ជីកម្ម៉ង់ស្តុកទៅ Telegram!"
+            ? "បានផ្ញើបញ្ជីកុម្ម៉ង់ស្តុកទៅ Telegram!"
             : "Purchase order sent to Telegram!"
-          : `Telegram failed: ${res.error || "Check Vercel env config"}`,
+          : isKm
+            ? `មិនអាចផ្ញើ Telegram៖ ${res.error || "សូមពិនិត្យ Vercel Env"}`
+            : `Telegram failed: ${res.error || "Check Vercel env config"}`,
         res.ok ? "success" : "error",
       );
     } finally {
@@ -252,7 +265,7 @@ export default function SupplierRestockModal({
         onClose={onClose}
         title={
           isKm
-            ? "បញ្ជីកម្ម៉ង់ទំនិញជិតអស់ស្តុកតាមអ្នកផ្គត់ផ្គង់ (Purchase Order)"
+            ? "បញ្ជីកុម្ម៉ង់ទំនិញជិតអស់ស្តុកតាមអ្នកផ្គត់ផ្គង់ (Purchase Order)"
             : "Supplier Purchase Order & Restock List"
         }
         subtitle={
@@ -378,10 +391,10 @@ export default function SupplierRestockModal({
                                   : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
                               }`}
                             >
-                              {it.stock} left
+                              {isKm ? `នៅសល់ ${it.stock}` : `${it.stock} left`}
                             </span>
                             <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
-                              <span>{isKm ? "កម្ម៉ង់:" : "Order:"}</span>
+                              <span>{isKm ? "កុម្ម៉ង់:" : "Order:"}</span>
                               <input
                                 type="number"
                                 min="1"

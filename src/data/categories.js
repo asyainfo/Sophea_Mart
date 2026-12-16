@@ -27,7 +27,7 @@ export const PRODUCT_CATEGORIES = [
   { dbValue: "មី និង គុយទាវ", en: "Noodles & Pasta", km: "មី និង គុយទាវ", tone: "orange" },
   { dbValue: "ស្បែកជើង", en: "Footwear", km: "ស្បែកជើង", tone: "slate" },
   { dbValue: "ប្រេងឆា", en: "Cooking Oil", km: "ប្រេងឆា", tone: "amber" },
-  { dbValue: "សាប៊ូដុះខ្លួន", en: "Body Wash", km: "សាប៊ូដុះខ្លួន", tone: "teal" },
+  { dbValue: "សាប៊ូដុះខ្លួន", en: "Body Wash", km: "សាប៊ូដុសខ្លួន", tone: "teal" },
   { dbValue: "អាហារកំប៉ុង", en: "Canned Food", km: "អាហារកំប៉ុង", tone: "orange" },
   { dbValue: "សម្ភារៈទូទៅ", en: "General Items", km: "សម្ភារៈទូទៅ", tone: "slate" },
 ];

@@ -1,13 +1,13 @@
 import { useState, useMemo, useEffect, useRef, useCallback, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { FiUploadCloud, FiX, FiLoader, FiDollarSign, FiSmartphone } from "react-icons/fi";
+import { FiX, FiLoader, FiDollarSign, FiSmartphone } from "react-icons/fi";
 import { supabase } from "../services/supabase";
 import { adminApi } from "../services/adminApi";
 import { analyticsApi } from "../services/analyticsApi";
 import { useAuth } from "../hooks/useAuth";
 import { useStore } from "../hooks/useStore";
 import { getStockHealth, normalizeImageUrl } from "../utils/product";
-import { validateImageFile, sanitizeCsvCell } from "../utils/security";
+import { sanitizeCsvCell } from "../utils/security";
 import {
   loadLocalExchangeRate,
   saveLocalExchangeRate,
@@ -70,7 +70,6 @@ export default function AdminDashboard() {
 
   const [processingId, setProcessingId] = useState(null);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
-  const [isLoadingSettings, setIsLoadingSettings] = useState(false);
 
   // Modals & Inspector
   const [showAddModal, setShowAddModal] = useState(false);
@@ -129,24 +128,6 @@ export default function AdminDashboard() {
   const [ordersPaymentFilter, setOrdersPaymentFilter] = useState("all");
   const [ordersDateFilter, setOrdersDateFilter] = useState("all");
   const ORDERS_PAGE_SIZE = 25;
-
-  // Store Settings & Gifts (loaded lazily when Settings tab opens)
-  const [promotionsEnabled, setPromotionsEnabled] = useState(false);
-  const [dbGifts, setDbGifts] = useState([]);
-  const settingsLoadedRef = useRef(false);
-  const [showGiftModal, setShowGiftModal] = useState(false);
-  const [newGift, setNewGift] = useState({ name: "" });
-  const [giftImageFile, setGiftImageFile] = useState(null);
-  const [giftImagePreview, setGiftImagePreview] = useState(null);
-  const previewRef = useRef(null);
-  const [isSavingGift, setIsSavingGift] = useState(false);
-  const [processingGiftId, setProcessingGiftId] = useState(null);
-
-  useEffect(() => {
-    return () => {
-      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
-    };
-  }, []);
 
   // Global Cmd+K / Ctrl+K shortcut for instant product lookup
   useEffect(() => {
@@ -271,18 +252,6 @@ export default function AdminDashboard() {
     debouncedOrdersSearch,
   ]);
 
-  const fetchSettings = useCallback(async () => {
-    if (!user || !isStaff) return;
-    const { value } = await adminApi.getSetting("enable_promotions");
-    setPromotionsEnabled(value);
-  }, [user, isStaff]);
-
-  const fetchGifts = useCallback(async () => {
-    if (!user || !isStaff) return;
-    const { data, error } = await adminApi.fetchGifts();
-    if (!error) setDbGifts(data || []);
-  }, [user, isStaff]);
-
   // Tiny ~150-byte head query on boot + open shift + store preferences sync
   useEffect(() => {
     if (!user || !isStaff) return;
@@ -355,12 +324,8 @@ export default function AdminDashboard() {
       loadSummaryData();
     } else if (tab === "orders") {
       loadOrdersPage();
-    } else if (tab === "settings" && isAdmin && !settingsLoadedRef.current) {
-      settingsLoadedRef.current = true;
-      fetchSettings();
-      fetchGifts();
     }
-  }, [tab, user, isStaff, isAdmin, loadSummaryData, loadOrdersPage, fetchSettings, fetchGifts]);
+  }, [tab, user, isStaff, loadSummaryData, loadOrdersPage]);
 
   useEffect(() => {
     ordersFilterRef.current = {
@@ -448,9 +413,6 @@ export default function AdminDashboard() {
       const tasks = [refreshProducts?.()];
       if (tab === "overview") tasks.push(loadSummaryData(true));
       else if (tab === "orders") tasks.push(loadOrdersPage());
-      else if (tab === "settings" && isAdmin) {
-        tasks.push(fetchSettings(), fetchGifts());
-      }
       await Promise.all(tasks);
       triggerGlobalToast(
         t("admin.toasts.data_refreshed", "Data refreshed"),
@@ -1031,98 +993,6 @@ export default function AdminDashboard() {
     });
   };
 
-  // --- SETTINGS & GIFTS ---
-  const handleTogglePromotions = async () => {
-    setIsLoadingSettings(true);
-    const newValue = !promotionsEnabled;
-    const { success } = await adminApi.updateSetting(
-      "enable_promotions",
-      newValue,
-      user?.email || "",
-    );
-    setIsLoadingSettings(false);
-
-    if (success) {
-      setPromotionsEnabled(newValue);
-      triggerGlobalToast(
-        `Promotions ${newValue ? "enabled" : "disabled"}`,
-        "success",
-      );
-    } else {
-      triggerGlobalToast("Failed to update settings", "error");
-    }
-  };
-
-  const handleAddGift = async () => {
-    if (!newGift.name.trim()) {
-      return triggerGlobalToast("Gift name is required", "error");
-    }
-    setIsSavingGift(true);
-
-    let finalImageUrl = "";
-    if (giftImageFile) {
-      const { url, error } = await adminApi.uploadGiftImage(giftImageFile);
-      if (error) {
-        triggerGlobalToast(`Upload failed: ${error.message}`, "error");
-        setIsSavingGift(false);
-        return;
-      }
-      finalImageUrl = url;
-    }
-
-    const { error } = await adminApi.addGift(
-      { name: newGift.name.trim(), image_url: finalImageUrl },
-      user?.email || "",
-    );
-    setIsSavingGift(false);
-
-    if (error) {
-      triggerGlobalToast("Failed to add gift", "error");
-    } else {
-      triggerGlobalToast("Gift added successfully!", "success");
-      setShowGiftModal(false);
-      setNewGift({ name: "" });
-      setGiftImageFile(null);
-      setGiftImagePreview(null);
-      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
-      fetchGifts();
-    }
-  };
-
-  const handleDeleteGift = (id, name, imageUrl = "") => {
-    setConfirmDialog({
-      title: t("admin.confirm_delete.gift_title", "Remove Free Gift"),
-      subtitle: name || `#${id}`,
-      message: t(
-        "admin.confirm_delete.gift_message",
-        `Remove "${name}" from free promotional gifts?`,
-        { name },
-      ),
-      confirmLabel: t("admin.confirm_delete.remove", "Remove"),
-      cancelLabel: t("admin.logout_modal.cancel", "Cancel"),
-      variant: "danger",
-      iconType: "danger",
-      onConfirm: async () => {
-        setProcessingGiftId(id);
-        const { error } = await adminApi.deleteGift(
-          id,
-          user?.email || "",
-          imageUrl,
-        );
-        setProcessingGiftId(null);
-        if (error) {
-          triggerGlobalToast(
-            t("admin.toasts.failed_delete_gift", "Failed to delete gift"),
-            "error",
-          );
-        } else {
-          triggerGlobalToast(`${name} ${t("admin.toasts.deleted", "removed!")}`, "success");
-          fetchGifts();
-        }
-      },
-    });
-  };
-
   const lowStockCount = useMemo(
     () =>
       dbProducts.filter((p) => {
@@ -1334,13 +1204,6 @@ export default function AdminDashboard() {
 
         {tab === "settings" && isAdmin && (
           <SettingsTab
-            promotionsEnabled={promotionsEnabled}
-            isLoadingSettings={isLoadingSettings}
-            onTogglePromotions={handleTogglePromotions}
-            gifts={dbGifts}
-            processingGiftId={processingGiftId}
-            onOpenGiftModal={() => setShowGiftModal(true)}
-            onDeleteGift={handleDeleteGift}
             userEmail={user?.email}
             userRole={profile?.role}
             syncMode={syncMode}
@@ -1510,76 +1373,6 @@ export default function AdminDashboard() {
           />
         </Suspense>
       )}
-
-      {/* Add Gift Modal */}
-      <Modal
-        open={showGiftModal}
-        onClose={() => {
-          setShowGiftModal(false);
-          setGiftImageFile(null);
-          setGiftImagePreview(null);
-        }}
-        title={t("admin.settings_tab.modal_title", "Add New Free Gift")}
-        size="sm"
-      >
-        <div className="space-y-4">
-          <div className="relative h-40 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center overflow-hidden cursor-pointer">
-            <input
-              type="file"
-              accept="image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  const check = validateImageFile(file);
-                  if (!check.valid) {
-                    triggerGlobalToast(check.error, "error");
-                    return;
-                  }
-                  setGiftImageFile(file);
-                  if (previewRef.current) URL.revokeObjectURL(previewRef.current);
-                  const newUrl = URL.createObjectURL(file);
-                  previewRef.current = newUrl;
-                  setGiftImagePreview(newUrl);
-                }
-              }}
-              className="absolute inset-0 opacity-0 cursor-pointer z-10"
-            />
-            {giftImagePreview ? (
-              <img
-                src={giftImagePreview}
-                alt="Preview"
-                className="w-full h-full object-contain p-2"
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-2 text-slate-400">
-                <FiUploadCloud size={32} />
-                <span className="px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 text-xs font-bold">
-                  {t("admin.settings_tab.choose_photo", "Choose Gift Photo")}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1.5">
-              {t("admin.settings_tab.modal_name", "Gift Name")} *
-            </label>
-            <input
-              type="text"
-              value={newGift.name}
-              onChange={(e) => setNewGift({ ...newGift, name: e.target.value })}
-              placeholder={t("admin.settings_tab.placeholder_name", "e.g. Free Snacks")}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
-            />
-          </div>
-
-          <Button full onClick={handleAddGift} disabled={isSavingGift}>
-            {isSavingGift
-              ? t("admin.settings_tab.saving", "Saving...")
-              : t("admin.settings_tab.save_gift", "Save Gift")}
-          </Button>
-        </div>
-      </Modal>
 
       {/* Receipt Lightbox */}
       {receiptImage && (

@@ -13,7 +13,7 @@ const stripHtml = (str) => String(str ?? "").replace(/<[^>]*>/g, "");
 
 export function formatOrderTelegramMessage({
   orderId,
-  customerName = "Walk-in Customer",
+  customerName = "អតិថិជនទូទៅ",
   dateFormatted,
   totalUsd = 0,
   totalKhr = 0,
@@ -35,48 +35,50 @@ export function formatOrderTelegramMessage({
     });
 
   const lines = [
-    "🧾 <b>SOPHEA MART — Order Update</b>",
+    "🧾 <b>SOPHEA MART — បច្ចុប្បន្នភាពការបញ្ជាទិញ</b>",
     "----------------------------------------",
-    `🆔 Order ID: <b>${escapeHtml(orderId || "N/A")}</b>`,
-    `👤 Staff/Customer: ${escapeHtml(customerName)}`,
-    `📅 Date: ${escapeHtml(dateStr)}`,
+    `🆔 លេខកូដវិក្កយបត្រ៖ <b>${escapeHtml(orderId || "N/A")}</b>`,
+    `👤 បុគ្គលិក / អតិថិជន៖ ${escapeHtml(customerName)}`,
+    `📅 កាលបរិច្ឆេទ៖ ${escapeHtml(dateStr)}`,
   ];
 
   if (paymentMethod) {
     const methodLabel =
       paymentMethod === "bank"
-        ? `Bank Transfer${bankName ? ` (${escapeHtml(bankName)})` : ""}`
-        : "Cash";
-    lines.push(`💳 Payment: <b>${methodLabel}</b>`);
+        ? `ធនាគារ / KHQR${bankName ? ` (${escapeHtml(bankName)})` : ""}`
+        : paymentMethod === "credit"
+          ? "កត់ជំពាក់"
+          : "សាច់ប្រាក់";
+    lines.push(`💳 វិធីទូទាត់៖ <b>${methodLabel}</b>`);
   }
 
   if (phoneNumber) {
-    lines.push(`📞 Phone: <b>${escapeHtml(phoneNumber)}</b>`);
+    lines.push(`📞 លេខទូរស័ព្ទ៖ <b>${escapeHtml(phoneNumber)}</b>`);
   }
 
   lines.push("");
-  lines.push(`💵 Total: <b>$${usdFormatted} (${khrFormatted}៛)</b>`);
-  lines.push(`📦 Items: ${Number(itemCount || 1)}`);
+  lines.push(`💵 សរុបទឹកប្រាក់៖ <b>$${usdFormatted} (៛${khrFormatted})</b>`);
+  lines.push(`📦 ចំនួនទំនិញ៖ ${Number(itemCount || 1)} មុខ`);
 
   if (Array.isArray(items) && items.length > 0) {
     lines.push("");
-    lines.push("📋 <b>Items:</b>");
+    lines.push("📋 <b>បញ្ជីទំនិញ៖</b>");
     items.slice(0, 20).forEach((item) => {
       const qty = Number(item?.quantity ?? item?.qty ?? 1);
       const price = Number(item?.price || 0);
       const lineTotal = (price * qty).toFixed(2);
-      const itemName = escapeHtml(item?.name || item?.product_name || "Item");
+      const itemName = escapeHtml(item?.name || item?.product_name || "ទំនិញ");
       lines.push(`  • ${itemName} ×${qty} ($${lineTotal})`);
     });
     if (items.length > 20) {
-      lines.push(`  • ...+${items.length - 20} more`);
+      lines.push(`  • ...និង ${items.length - 20} មុខទៀត`);
     }
   }
 
   if (receiptUrl) {
     const safeUrl = String(receiptUrl).trim().replace(/"/g, "%22");
     lines.push("");
-    lines.push(`🖼 <a href="${safeUrl}">View Receipt</a>`);
+    lines.push(`🖼 <a href="${safeUrl}">មើលរូបភាពវិក្កយបត្រ</a>`);
   }
 
   return lines.join("\n");

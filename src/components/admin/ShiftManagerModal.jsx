@@ -27,26 +27,26 @@ function buildShiftReportHtml({ shift, stats, expectedCash, countedCash, notes }
   const diff = Math.round((countedCash - expectedCash) * 100) / 100;
   const diffText =
     Math.abs(diff) < 0.01
-      ? "Balanced ($0.00)"
-      : `${diff > 0 ? "+" : "-"}$${Math.abs(diff).toFixed(2)} (${diff > 0 ? "Over" : "Short"})`;
+      ? "ត្រូវគ្នា ($0.00)"
+      : `${diff > 0 ? "+" : "-"}$${Math.abs(diff).toFixed(2)} (${diff > 0 ? "លើសប្រាក់" : "ខ្វះប្រាក់"})`;
 
   const lines = [
-    `⏱ <b>SOPHEA MART — Shift Handover Report</b>`,
-    `👤 Staff: <b>${escapeHtml(shift?.cashier_name || shift?.cashier_email || "Staff")}</b>`,
-    `🟢 Opened: ${escapeHtml(formatCambodiaDateTime(shift?.opened_at))}`,
-    `🔴 Closed: ${escapeHtml(formatCambodiaDateTime(new Date().toISOString()))}`,
+    `⏱ <b>SOPHEA MART — របាយការណ៍បិទវេនគិតលុយ</b>`,
+    `👤 បុគ្គលិក៖ <b>${escapeHtml(shift?.cashier_name || shift?.cashier_email || "បុគ្គលិក")}</b>`,
+    `🟢 ម៉ោងបើកវេន៖ ${escapeHtml(formatCambodiaDateTime(shift?.opened_at))}`,
+    `🔴 ម៉ោងបិទវេន៖ ${escapeHtml(formatCambodiaDateTime(new Date().toISOString()))}`,
     `----------------------------------------`,
-    `💵 Opening Float: $${Number(shift?.opening_float || 0).toFixed(2)}`,
-    `🧾 Orders Processed: <b>${stats.ordersCount}</b>`,
-    `  • Cash Sales: $${Number(stats.cashSales || 0).toFixed(2)}`,
-    `  • Bank / KHQR Sales: $${Number(stats.bankSales || 0).toFixed(2)}`,
-    `  • Credit Recorded: $${Number(stats.creditSales || 0).toFixed(2)}`,
+    `💵 ប្រាក់បម្រុងបើកថត៖ $${Number(shift?.opening_float || 0).toFixed(2)}`,
+    `🧾 វិក្កយបត្រសរុប៖ <b>${stats.ordersCount}</b>`,
+    `  • លក់សាច់ប្រាក់៖ $${Number(stats.cashSales || 0).toFixed(2)}`,
+    `  • លក់តាមធនាគារ / KHQR៖ $${Number(stats.bankSales || 0).toFixed(2)}`,
+    `  • កត់ជំពាក់៖ $${Number(stats.creditSales || 0).toFixed(2)}`,
     `----------------------------------------`,
-    `💰 Expected Drawer Cash: <b>$${expectedCash.toFixed(2)}</b>`,
-    `🧮 Actual Counted Cash: <b>$${Number(countedCash || 0).toFixed(2)}</b>`,
-    `⚖️ Variance: <b>${diffText}</b>`,
+    `💰 សាច់ប្រាក់ត្រូវមានក្នុងថត៖ <b>$${expectedCash.toFixed(2)}</b>`,
+    `🧮 សាច់ប្រាក់រាប់ជាក់ស្តែង៖ <b>$${Number(countedCash || 0).toFixed(2)}</b>`,
+    `⚖️ ភាពខុសគ្នា៖ <b>${diffText}</b>`,
   ];
-  if (notes) lines.push(`📝 Notes: ${escapeHtml(notes)}`);
+  if (notes) lines.push(`📝 កំណត់ចំណាំ៖ ${escapeHtml(notes)}`);
   return lines.join("\n");
 }
 

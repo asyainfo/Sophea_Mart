@@ -603,7 +603,7 @@ export async function printTestBluetoothReceipt(paperWidth = "80mm") {
       paymentMethod: "cash",
       items: [
         { name: "Angkor Beer 330ml / ស្រាបៀរអង្គរ", qty: 2, price: 0.75 },
-        { name: "ម្សៅស៊ុប គ្រីក្រហម 145g", qty: 1, price: 0.75 },
+        { name: "ម្សៅស៊ុប ត្រីក្រហម 145g", qty: 1, price: 0.75 },
       ],
       totalUsd: 2.25,
       totalKhr: 9000,
@@ -882,7 +882,7 @@ export function printReceiptSystem(receipt, paperWidth = "80mm") {
 
       <div class="center thanks">
         Thank you for shopping with us!<br />
-        &#6047;&#6076;&#6040;&#6050;&#6042;&#6018;&#6075;&#6035;!
+        សូមអរគុណ!
       </div>
     </div>
   `;

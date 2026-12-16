@@ -2,8 +2,6 @@ import { useState, useEffect, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiSettings,
-  FiPlus,
-  FiGift,
   FiTrash2,
   FiShield,
   FiActivity,
@@ -98,12 +96,6 @@ function getFriendlyActivityMeta(action = "", t) {
       tone: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
     };
   }
-  if (action.startsWith("gift.")) {
-    return {
-      label: t("admin.settings_tab.audit_labels.gift", "Gift"),
-      tone: "bg-pink-50 text-pink-700 dark:bg-pink-500/15 dark:text-pink-300",
-    };
-  }
   if (action.startsWith("settings.")) {
     return {
       label: t("admin.settings_tab.audit_labels.setting", "Settings"),
@@ -117,13 +109,6 @@ function getFriendlyActivityMeta(action = "", t) {
 }
 
 export default function SettingsTab({
-  promotionsEnabled,
-  isLoadingSettings,
-  onTogglePromotions,
-  gifts = [],
-  processingGiftId,
-  onOpenGiftModal,
-  onDeleteGift,
   userEmail,
   userRole,
   syncMode = "synced",
@@ -165,8 +150,15 @@ export default function SettingsTab({
     if (testingTelegram) return;
     setTestingTelegram(true);
     try {
+      const safeEmail = String(userEmail || "Admin")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      const nowIct = new Date().toLocaleString("en-US", {
+        timeZone: "Asia/Phnom_Penh",
+      });
       const res = await sendTelegramDetailed(
-        `✅ <b>SOPHEA MART — Telegram Connection Test</b>\n👤 Tested by: ${userEmail || "Admin"}\n🕒 ${new Date().toLocaleString("en-US", { timeZone: "Asia/Phnom_Penh" })} (ICT)`,
+        `✅ <b>SOPHEA MART — សាកល្បងការភ្ជាប់ Telegram</b>\n👤 សាកល្បងដោយ៖ <b>${safeEmail}</b>\n🕒 ម៉ោង៖ ${nowIct} (ភ្នំពេញ)`,
         "HTML",
       );
       triggerToast?.(
@@ -645,7 +637,7 @@ export default function SettingsTab({
         )}
       </div>
 
-      {/* Store Settings + Free Gifts */}
+      {/* Store Configuration */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-sm space-y-6">
         <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
           <FiSettings className="text-blue-600 dark:text-blue-400" />
@@ -963,7 +955,7 @@ export default function SettingsTab({
                     paymentMethod: "cash",
                     items: [
                       { name: "Angkor Beer 330ml / ស្រាបៀរអង្គរ", qty: 2, price: 0.75 },
-                      { name: "ម្សៅស៊ុប គ្រីក្រហម 145g", qty: 1, price: 0.75 },
+                      { name: "ម្សៅស៊ុប ត្រីក្រហម 145g", qty: 1, price: 0.75 },
                     ],
                     totalUsd: 2.25,
                   },
@@ -983,116 +975,6 @@ export default function SettingsTab({
               ? "ជំនួយ៖ Bluetooth (BLE/Serial) បោះពុម្ពអក្សរខ្មែរ និង Riel (៛) ជារូបភាព 203 DPI ភ្លាមៗដោយគ្មានផ្ទាំង Print Dialog។ សម្រាប់ម៉ាស៊ីន Xprinter / USB ដែលភ្ជាប់ក្នុង macOS/Windows System Printers ត្រូវប្រើ 'Print' — ប្រព័ន្ធកំណត់ទំហំ 58mm / 80mm / 40×30mm ស្វ័យប្រវត្តិ (គ្មានទំព័រទទេទី ២ ទេ)។"
               : "Tip: Bluetooth/Serial direct printing sends crisp 203 DPI Khmer + English bitmap receipts with zero Print dialog. For USB/OS-paired Xprinter or Barcode printers (40×30mm, 50×30mm, 58mm, 80mm), standard Print uses an isolated exact-size page (no blank page 2 or localhost URL footer)."}
           </p>
-        </div>
-
-        <div className="flex items-center justify-between gap-4 py-4 border-y border-slate-100 dark:border-slate-800">
-          <div>
-            <h4 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white">
-              {t("admin.settings_tab.enable_promotions", "Enable Free Gift Promotions")}
-            </h4>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {t(
-                "admin.settings_tab.enable_desc",
-                "Toggle free gift promotion setting in store_settings.",
-              )}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={isLoadingSettings}
-            onClick={onTogglePromotions}
-            className={`w-13 h-7 rounded-full p-0.5 transition-colors shrink-0 cursor-pointer ${
-              promotionsEnabled ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-700"
-            } ${isLoadingSettings ? "opacity-50" : ""}`}
-          >
-            <div
-              className={`w-6 h-6 rounded-full bg-white shadow transition-transform ${
-                promotionsEnabled ? "translate-x-6" : "translate-x-0"
-              }`}
-            />
-          </button>
-        </div>
-
-        {/* Free Gifts Table */}
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {t("admin.settings_tab.inventory_title", "Free Gifts Inventory")}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t(
-                  "admin.settings_tab.inventory_desc",
-                  "Manage promotional gift items stored in Supabase.",
-                )}
-              </p>
-            </div>
-            <Button onClick={onOpenGiftModal}>
-              <FiPlus size={15} /> {t("admin.settings_tab.add_gift", "Add Gift")}
-            </Button>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-4">
-                    {t("admin.settings_tab.image", "Image")}
-                  </th>
-                  <th className="py-3 px-4">
-                    {t("admin.settings_tab.gift_name", "Gift Name")}
-                  </th>
-                  <th className="py-3 px-4 text-right">
-                    {t("admin.settings_tab.action", "Action")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {gifts.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-10 text-center text-slate-400">
-                      {t("admin.settings_tab.no_gifts", "No gifts added yet.")}
-                    </td>
-                  </tr>
-                ) : (
-                  gifts.map((gift) => (
-                    <tr key={gift.id}>
-                      <td className="py-3 px-4">
-                        {gift.image_url ? (
-                          <img
-                            src={gift.image_url}
-                            alt={gift.name}
-                            className="w-11 h-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-                            <FiGift />
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
-                        {gift.name}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          disabled={processingGiftId === gift.id}
-                          onClick={() => onDeleteGift?.(gift.id, gift.name, gift.image_url)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-bold cursor-pointer"
-                        >
-                          <FiTrash2 size={13} />
-                          {processingGiftId === gift.id
-                            ? "..."
-                            : t("admin.settings_tab.remove", "Remove")}
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
         </div>
       </div>
 

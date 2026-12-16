@@ -212,21 +212,21 @@ async function handler(req, res) {
     const khr = Math.round((totalUsd * exchangeRate) / 100) * 100;
 
     const lines = [
-      `📊 <b>SOPHEA MART — Daily Closing Report</b>`,
-      `📅 Date: <b>${summary.date}</b> (Phnom Penh)`,
+      `📊 <b>SOPHEA MART — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
+      `📅 កាលបរិច្ឆេទ៖ <b>${summary.date}</b> (ភ្នំពេញ)`,
       `----------------------------------------`,
-      `💵 Total Revenue: <b>$${totalUsd.toFixed(2)}</b> (${khr.toLocaleString("en-US")} ៛)`,
-      `  • Cash: $${Number(summary.cash_revenue || 0).toFixed(2)}`,
-      `  • Bank / KHQR: $${Number(summary.bank_revenue || 0).toFixed(2)}`,
-      `🧾 Completed Orders: <b>${summary.completed_orders ?? 0}</b>`,
-      `⏳ Pending Orders: ${summary.pending_orders ?? 0}`,
-      `📦 Items Sold: ${summary.items_sold ?? 0}`,
-      `💳 Unpaid Credits: $${Number(summary.unpaid_credits_total || 0).toFixed(2)}`,
+      `💵 ចំណូលសរុប៖ <b>$${totalUsd.toFixed(2)}</b> (៛${khr.toLocaleString("en-US")})`,
+      `  • សាច់ប្រាក់៖ $${Number(summary.cash_revenue || 0).toFixed(2)}`,
+      `  • ធនាគារ / KHQR៖ $${Number(summary.bank_revenue || 0).toFixed(2)}`,
+      `🧾 វិក្កយបត្របានបញ្ចប់៖ <b>${summary.completed_orders ?? 0}</b>`,
+      `⏳ វិក្កយបត្រកំពុងរង់ចាំ៖ ${summary.pending_orders ?? 0}`,
+      `📦 ចំនួនទំនិញលក់បាន៖ ${summary.items_sold ?? 0}`,
+      `💳 ប្រាក់ជំពាក់មិនទាន់សង៖ $${Number(summary.unpaid_credits_total || 0).toFixed(2)}`,
     ];
 
     if (summary.estimated_profit != null && Number(summary.estimated_cost || 0) > 0) {
       lines.push(
-        `📈 Est. Gross Profit: <b>$${Number(summary.estimated_profit || 0).toFixed(2)}</b>`,
+        `📈 ប្រាក់ចំណេញប៉ាន់ស្មាន៖ <b>$${Number(summary.estimated_profit || 0).toFixed(2)}</b>`,
       );
     }
 

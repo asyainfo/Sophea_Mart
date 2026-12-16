@@ -31,42 +31,42 @@ function buildDailyReportHtml({ summary, inventoryStats, reconciliation }) {
   const khrLabel = fmtKHR(totalUsd);
 
   const lines = [
-    `📊 <b>SOPHEA MART — Daily Closing Report</b>`,
-    `📅 Date: <b>${summary.date}</b> (Phnom Penh)`,
+    `📊 <b>SOPHEA MART — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
+    `📅 កាលបរិច្ឆេទ៖ <b>${summary.date}</b> (ភ្នំពេញ)`,
     `----------------------------------------`,
-    `💵 Total Revenue: <b>$${totalUsd.toFixed(2)}</b> (${khrLabel})`,
-    `  • Cash: $${cashUsd.toFixed(2)}`,
-    `  • Bank / KHQR: $${bankUsd.toFixed(2)}`,
-    `🧾 Completed Orders: <b>${summary.completed_orders ?? 0}</b>`,
-    `⏳ Pending Orders: ${summary.pending_orders ?? 0}`,
-    `📦 Items Sold: ${summary.items_sold ?? 0}`,
-    `💳 Unpaid Customer Credits: $${Number(summary.unpaid_credits_total || 0).toFixed(2)}`,
+    `💵 ចំណូលសរុប៖ <b>$${totalUsd.toFixed(2)}</b> (${khrLabel})`,
+    `  • សាច់ប្រាក់៖ $${cashUsd.toFixed(2)}`,
+    `  • ធនាគារ / KHQR៖ $${bankUsd.toFixed(2)}`,
+    `🧾 វិក្កយបត្របានបញ្ចប់៖ <b>${summary.completed_orders ?? 0}</b>`,
+    `⏳ វិក្កយបត្រកំពុងរង់ចាំ៖ ${summary.pending_orders ?? 0}`,
+    `📦 ចំនួនទំនិញលក់បាន៖ ${summary.items_sold ?? 0}`,
+    `💳 ប្រាក់ជំពាក់មិនទាន់សង៖ $${Number(summary.unpaid_credits_total || 0).toFixed(2)}`,
   ];
 
   if (reconciliation?.hasCounted) {
     const sign = reconciliation.diff > 0.005 ? "+" : reconciliation.diff < -0.005 ? "-" : "";
     const diffLabel =
       Math.abs(reconciliation.diff) < 0.01
-        ? "Balanced ($0.00)"
-        : `${sign}$${Math.abs(reconciliation.diff).toFixed(2)} (${reconciliation.diff > 0 ? "Over" : "Short"})`;
+        ? "ត្រូវគ្នា ($0.00)"
+        : `${sign}$${Math.abs(reconciliation.diff).toFixed(2)} (${reconciliation.diff > 0 ? "លើសប្រាក់" : "ខ្វះប្រាក់"})`;
     lines.push(
-      `💰 Drawer Cash Check: Float $${reconciliation.floatUsd.toFixed(2)} + Cash $${cashUsd.toFixed(2)} = Expected $${reconciliation.expectedCash.toFixed(2)} | Counted $${reconciliation.countedUsd.toFixed(2)} (${diffLabel})`,
+      `💰 ផ្ទៀងផ្ទាត់ថតលុយ៖ បើកថត $${reconciliation.floatUsd.toFixed(2)} + លក់សាច់ប្រាក់ $${cashUsd.toFixed(2)} = ត្រូវមាន $${reconciliation.expectedCash.toFixed(2)} | រាប់ជាក់ស្តែង $${reconciliation.countedUsd.toFixed(2)} (${diffLabel})`,
     );
   }
 
   if (summary.estimated_profit != null && Number(summary.estimated_cost || 0) > 0) {
     lines.push(
-      `📈 Est. Gross Profit: <b>$${Number(summary.estimated_profit || 0).toFixed(2)}</b>`,
+      `📈 ប្រាក់ចំណេញប៉ាន់ស្មាន៖ <b>$${Number(summary.estimated_profit || 0).toFixed(2)}</b>`,
     );
   }
 
   lines.push(`----------------------------------------`);
   lines.push(
-    `⚠️ Low/Out Stock: ${inventoryStats.lowStockCount + inventoryStats.outOfStockCount} items (${inventoryStats.outOfStockCount} out)`,
+    `⚠️ ស្តុកទាប / អស់ស្តុក៖ ${inventoryStats.lowStockCount + inventoryStats.outOfStockCount} មុខ (អស់ស្តុក ${inventoryStats.outOfStockCount} មុខ)`,
   );
   if (inventoryStats.expiringSoonCount + inventoryStats.expiredCount > 0) {
     lines.push(
-      `⏰ Expiring ≤30d / Expired: ${inventoryStats.expiringSoonCount} soon, ${inventoryStats.expiredCount} expired`,
+      `⏰ ផុតកំណត់ / ជិតផុត ≤30ថ្ងៃ៖ ជិតផុត ${inventoryStats.expiringSoonCount} មុខ, ផុតកំណត់ ${inventoryStats.expiredCount} មុខ`,
     );
   }
 
@@ -288,7 +288,7 @@ export default function DailyClosingModal({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25">
                 <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                  <FiDollarSign size={12} /> Cash
+                  <FiDollarSign size={12} /> {isKm ? "សាច់ប្រាក់" : "Cash"}
                 </div>
                 <div className="text-base font-extrabold text-slate-900 dark:text-white mt-1">
                   {fmt(summary.cash_revenue || 0)}
@@ -297,7 +297,7 @@ export default function DailyClosingModal({
 
               <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/25">
                 <div className="flex items-center gap-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
-                  <FiCreditCard size={12} /> Bank / KHQR
+                  <FiCreditCard size={12} /> {isKm ? "ធនាគារ / KHQR" : "Bank / KHQR"}
                 </div>
                 <div className="text-base font-extrabold text-slate-900 dark:text-white mt-1">
                   {fmt(summary.bank_revenue || 0)}
@@ -426,19 +426,21 @@ export default function DailyClosingModal({
                 <div className="text-slate-600 dark:text-slate-300">
                   • {isKm ? "អស់ស្តុក / ស្តុកទាប" : "Out / Low Stock"}:{" "}
                   <strong className="text-rose-600 dark:text-rose-400">
-                    {inventoryStats.outOfStockCount} out
+                    {inventoryStats.outOfStockCount} {isKm ? "អស់ស្តុក" : "out"}
                   </strong>
                   ,{" "}
                   <strong className="text-amber-600 dark:text-amber-400">
-                    {inventoryStats.lowStockCount} low
+                    {inventoryStats.lowStockCount} {isKm ? "ស្តុកទាប" : "low"}
                   </strong>
                 </div>
                 <div className="text-slate-600 dark:text-slate-300 flex items-center gap-1">
                   <FiClock size={12} className="text-amber-500 shrink-0" />
                   <span>
                     {isKm ? "ផុតកំណត់" : "Expiry"}:{" "}
-                    <strong>{inventoryStats.expiredCount}</strong> expired,{" "}
-                    <strong>{inventoryStats.expiringSoonCount}</strong> ≤30d
+                    <strong>{inventoryStats.expiredCount}</strong>{" "}
+                    {isKm ? "ផុតកំណត់" : "expired"},{" "}
+                    <strong>{inventoryStats.expiringSoonCount}</strong>{" "}
+                    {isKm ? "≤30ថ្ងៃ" : "≤30d"}
                   </span>
                 </div>
               </div>

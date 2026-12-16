@@ -193,6 +193,7 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
   const logoFilesToCheck = [
     "index.html",
     "public/manifest.json",
+    "public/manifest-dark.json",
     "public/sw.js",
     "public/theme-init.js",
     "src/context/ThemeContext.jsx",
@@ -204,6 +205,20 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     assert.equal(txt.includes("Sophea Mart.png"), false, `Deleted logo referenced in ${rel}`);
     assert.equal(txt.includes("Sophea Mart no1.png"), false, `Deleted logo referenced in ${rel}`);
     assert.equal(txt.includes("Dark Mart.jpeg"), false, `Deleted logo referenced in ${rel}`);
+  }
+
+  // Verify dark/light PWA icon sync (apple-touch-icon + manifest-dark.json)
+  const manifestDark = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "public/manifest-dark.json"), "utf8"),
+  );
+  assert.ok(
+    manifestDark.icons.every((ic) => ic.src === "/Logo Dark.jpeg"),
+    "manifest-dark.json must reference /Logo Dark.jpeg",
+  );
+  for (const themeFile of ["public/theme-init.js", "src/context/ThemeContext.jsx"]) {
+    const txt = fs.readFileSync(path.join(ROOT, themeFile), "utf8");
+    assert.ok(txt.includes("apple-touch-icon"), `${themeFile} must sync apple-touch-icon`);
+    assert.ok(txt.includes("manifest-dark.json"), `${themeFile} must sync dark manifest`);
   }
 
   // Ensure mobile anti-zoom 16px input guard is present in base CSS
@@ -495,4 +510,50 @@ test("thermalPrinter escapes HTML safely and encodes 1-bit ESC/POS GS v 0 raster
   assert.equal(esc[10], 0b10101010);
   assert.equal(esc[11], 0);
   assert.deepEqual(Array.from(esc.slice(12)), [0x1b, 0x64, 3, 0x1d, 0x56, 0x42, 0x00]);
+});
+
+test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", () => {
+  const printerSrc = fs.readFileSync(
+    path.join(ROOT, "src/utils/thermalPrinter.js"),
+    "utf8",
+  );
+  assert.ok(printerSrc.includes("សូមអរគុណ!"), "Receipt footer must spell សូមអរគុណ!");
+  assert.equal(printerSrc.includes("សូមអរគុន"), false);
+  assert.equal(printerSrc.includes("&#6035;"), false);
+  assert.equal(printerSrc.includes("គ្រីក្រហម"), false);
+
+  const kmRaw = fs.readFileSync(path.join(ROOT, "src/locales/km.json"), "utf8");
+  assert.equal(kmRaw.includes("សូមអរគុន"), false);
+  assert.equal(kmRaw.includes("ស្កែន"), false);
+  assert.equal(kmRaw.includes("ត្រលប់"), false);
+  assert.equal(kmRaw.includes("ទាញសាជាថ្មី"), false);
+  assert.equal(kmRaw.includes("enable_promotions"), false);
+
+  // Category DB value stays compatible while Khmer display label is properly spelled
+  assert.equal(getCategoryLabel("សាប៊ូដុះខ្លួន", "km"), "សាប៊ូដុសខ្លួន");
+  assert.equal(getCategoryLabel("សាប៊ូដុះខ្លួន", "en"), "Body Wash");
+
+  // Promotions & free gifts feature removed from Settings & Dashboard
+  for (const rel of [
+    "src/components/admin/SettingsTab.jsx",
+    "src/pages/AdminDashboard.jsx",
+    "src/services/adminApi.js",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(src.includes("enable_promotions"), false, `Leftover promo in ${rel}`);
+    assert.equal(src.includes("free_gifts"), false, `Leftover free_gifts in ${rel}`);
+  }
+
+  // Telegram messages use Khmer across manual + scheduled reports
+  for (const [rel, expectedKhmer] of [
+    ["src/components/admin/DailyClosingModal.jsx", "របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ"],
+    ["api/daily-report.js", "របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ"],
+    ["src/components/admin/SupplierRestockModal.jsx", "បញ្ជីកុម្ម៉ង់ទិញស្តុក"],
+    ["src/components/admin/ShiftManagerModal.jsx", "របាយការណ៍បិទវេនគិតលុយ"],
+    ["src/components/admin/SettingsTab.jsx", "សាកល្បងការភ្ជាប់ Telegram"],
+    ["src/services/telegram.js", "បច្ចុប្បន្នភាពការបញ្ជាទិញ"],
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes(expectedKhmer), `Missing Khmer Telegram text in ${rel}`);
+  }
 });
