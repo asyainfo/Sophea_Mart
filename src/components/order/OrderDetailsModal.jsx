@@ -141,7 +141,9 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
 
   if (!order) return null;
 
-  const receiptImageUrl = order.receipt_url || order.payment_proof_url || null;
+  const receiptImageUrl = normalizeImageUrl(
+    order.receipt_url || order.payment_proof_url || "",
+  );
   const totalQuantitiesCount = items.reduce(
     (sum, i) => sum + Number(i.quantity || 1),
     0,
@@ -301,9 +303,11 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
                   <span className="text-slate-500 dark:text-slate-400">Status</span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
-                      order.status === "completed"
-                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
-                        : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                      order.status === "voided"
+                        ? "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                        : order.status === "completed"
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                          : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
                     }`}
                   >
                     {order.status === "completed" ? <FiCheckCircle size={12} /> : <FiClock size={12} />}

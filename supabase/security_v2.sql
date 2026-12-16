@@ -107,24 +107,63 @@ CREATE POLICY "products_admin_delete"
   ON public.products FOR DELETE
   USING (public.is_admin());
 
--- 6. Orders, Order Items & Customer Credits (Staff Only)
+-- 6. Orders, Order Items & Customer Credits (Staff Read/Create/Update, Admin-Only Delete)
 DROP POLICY IF EXISTS "orders_staff_all" ON public."Orders";
-CREATE POLICY "orders_staff_all"
-  ON public."Orders" FOR ALL
+DROP POLICY IF EXISTS "orders_staff_select" ON public."Orders";
+DROP POLICY IF EXISTS "orders_staff_insert" ON public."Orders";
+DROP POLICY IF EXISTS "orders_staff_update" ON public."Orders";
+DROP POLICY IF EXISTS "orders_admin_delete" ON public."Orders";
+CREATE POLICY "orders_staff_select"
+  ON public."Orders" FOR SELECT
+  USING (public.is_staff());
+CREATE POLICY "orders_staff_insert"
+  ON public."Orders" FOR INSERT
+  WITH CHECK (public.is_staff());
+CREATE POLICY "orders_staff_update"
+  ON public."Orders" FOR UPDATE
   USING (public.is_staff())
   WITH CHECK (public.is_staff());
+CREATE POLICY "orders_admin_delete"
+  ON public."Orders" FOR DELETE
+  USING (public.is_admin());
 
 DROP POLICY IF EXISTS "order_items_staff_all" ON public.order_items;
-CREATE POLICY "order_items_staff_all"
-  ON public.order_items FOR ALL
+DROP POLICY IF EXISTS "order_items_staff_select" ON public.order_items;
+DROP POLICY IF EXISTS "order_items_staff_insert" ON public.order_items;
+DROP POLICY IF EXISTS "order_items_staff_update" ON public.order_items;
+DROP POLICY IF EXISTS "order_items_admin_delete" ON public.order_items;
+CREATE POLICY "order_items_staff_select"
+  ON public.order_items FOR SELECT
+  USING (public.is_staff());
+CREATE POLICY "order_items_staff_insert"
+  ON public.order_items FOR INSERT
+  WITH CHECK (public.is_staff());
+CREATE POLICY "order_items_staff_update"
+  ON public.order_items FOR UPDATE
   USING (public.is_staff())
   WITH CHECK (public.is_staff());
+CREATE POLICY "order_items_admin_delete"
+  ON public.order_items FOR DELETE
+  USING (public.is_admin());
 
 DROP POLICY IF EXISTS "credits_staff_all" ON public.customer_credits;
-CREATE POLICY "credits_staff_all"
-  ON public.customer_credits FOR ALL
+DROP POLICY IF EXISTS "credits_staff_select" ON public.customer_credits;
+DROP POLICY IF EXISTS "credits_staff_insert" ON public.customer_credits;
+DROP POLICY IF EXISTS "credits_staff_update" ON public.customer_credits;
+DROP POLICY IF EXISTS "credits_admin_delete" ON public.customer_credits;
+CREATE POLICY "credits_staff_select"
+  ON public.customer_credits FOR SELECT
+  USING (public.is_staff());
+CREATE POLICY "credits_staff_insert"
+  ON public.customer_credits FOR INSERT
+  WITH CHECK (public.is_staff());
+CREATE POLICY "credits_staff_update"
+  ON public.customer_credits FOR UPDATE
   USING (public.is_staff())
   WITH CHECK (public.is_staff());
+CREATE POLICY "credits_admin_delete"
+  ON public.customer_credits FOR DELETE
+  USING (public.is_admin());
 
 -- 7. Free Gifts & Store Settings (Staff Read, Admin Write)
 DROP POLICY IF EXISTS "gifts_staff_select" ON public.free_gifts;
@@ -418,10 +457,13 @@ BEGIN
   END IF;
 
   SELECT
-    COUNT(*)::integer,
+    COUNT(*) FILTER (WHERE COALESCE(status, '') <> 'voided')::integer,
     COUNT(*) FILTER (WHERE status = 'pending')::integer,
     COALESCE(SUM(total_usd) FILTER (WHERE status = 'completed'), 0),
-    COUNT(*) FILTER (WHERE (created_at AT TIME ZONE 'Asia/Phnom_Penh')::date = v_today)::integer,
+    COUNT(*) FILTER (
+      WHERE COALESCE(status, '') <> 'voided'
+        AND (created_at AT TIME ZONE 'Asia/Phnom_Penh')::date = v_today
+    )::integer,
     COALESCE(
       SUM(total_usd) FILTER (
         WHERE status = 'completed'
@@ -1077,6 +1119,8 @@ CREATE POLICY "shifts_staff_update" ON public.cashier_shifts
 
 CREATE INDEX IF NOT EXISTS idx_cashier_shifts_open ON public.cashier_shifts (status, opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_customer_credits_status ON public.customer_credits (status);
+CREATE INDEX IF NOT EXISTS idx_customer_credits_created_at ON public.customer_credits (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.admin_audit_logs (created_at DESC);
 
 -- 23. Upgraded Atomic POS Sale RPC (supports Cash/KHQR/Credit + Wholesale Case Pack Verification)
 DROP FUNCTION IF EXISTS public.complete_pos_sale(text, text, numeric, integer, jsonb);
@@ -1113,6 +1157,7 @@ DECLARE
   v_final_total numeric := 0;
   v_computed_items integer := 0;
   v_safe_status text := CASE WHEN p_status = 'pending' OR p_payment_method = 'credit' THEN 'pending' ELSE 'completed' END;
+  v_existing record;
 BEGIN
   IF NOT public.is_staff() THEN
     RAISE EXCEPTION 'Unauthorized: staff role required';
@@ -1120,6 +1165,28 @@ BEGIN
 
   IF p_payment_method NOT IN ('cash', 'bank', 'credit') THEN
     RAISE EXCEPTION 'Invalid payment method';
+  END IF;
+
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'Order must contain at least one item';
+  END IF;
+
+  -- Idempotency guard for offline POS sync retries (prevents double stock deduction!)
+  SELECT id, total_usd, discount_usd, total_items, status
+  INTO v_existing
+  FROM public."Orders"
+  WHERE id = p_order_id
+  LIMIT 1;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'id', v_existing.id,
+      'total_usd', COALESCE(v_existing.total_usd, 0),
+      'discount_usd', COALESCE(v_existing.discount_usd, 0),
+      'total_items', COALESCE(v_existing.total_items, 0),
+      'status', COALESCE(v_existing.status, v_safe_status),
+      'already_exists', true
+    );
   END IF;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)

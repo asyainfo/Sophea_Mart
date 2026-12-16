@@ -175,6 +175,46 @@ export default function AdminLayout({
         )}
       </div>
 
+        {/* Mobile quick shift & daily report actions inside drawer */}
+        {!collapsed && (onOpenShift || onOpenDailyClosing) && (
+          <div className="sm:hidden px-3 pt-3 grid grid-cols-2 gap-2 shrink-0">
+            {onOpenShift && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenShift();
+                }}
+                className={`px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer ${
+                  hasActiveShift
+                    ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                    : "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                }`}
+              >
+                <FiClock size={14} />
+                <span className="truncate">
+                  {hasActiveShift
+                    ? t("shift.open_badge", "Shift Open")
+                    : t("shift.start_btn", "Shift")}
+                </span>
+              </button>
+            )}
+            {onOpenDailyClosing && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenDailyClosing();
+                }}
+                className="px-2.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FiFileText size={14} />
+                <span className="truncate">{t("nav.daily_report", "Daily Report")}</span>
+              </button>
+            )}
+          </div>
+        )}
+
       {/* Nav Items */}
       <nav
         className={`flex-1 space-y-1.5 overflow-y-auto custom-scroll ${
@@ -291,8 +331,41 @@ export default function AdminLayout({
     </div>
   );
 
+  const mobileBottomItems = [
+    {
+      id: "products",
+      label: isEnglish ? "Products" : "ផលិតផល",
+      icon: <FiBox size={19} />,
+      badge: lowStockCount > 0 ? lowStockCount : null,
+      badgeTone: "bg-amber-500 text-white",
+    },
+    {
+      id: "pos",
+      label: isEnglish ? "POS" : "គិតលុយ",
+      icon: <FiZap size={19} />,
+      badge: offlineCount > 0 ? offlineCount : null,
+      badgeTone: "bg-amber-500 text-white",
+    },
+    {
+      id: "orders",
+      label: isEnglish ? "Orders" : "ការបញ្ជាទិញ",
+      icon: <FiShoppingCart size={19} />,
+      badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
+      badgeTone: "bg-blue-600 text-white",
+    },
+    {
+      id: "credits",
+      label: isEnglish ? "Credits" : "បញ្ជីជំពាក់",
+      icon: <FiUsers size={19} />,
+    },
+  ];
+  const isMoreTabActive =
+    activeTab === "overview" ||
+    activeTab === "reports" ||
+    activeTab === "settings";
+
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-dvh flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${
@@ -308,7 +381,7 @@ export default function AdminLayout({
           onClick={() => setMobileMenuOpen(false)}
           className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex"
         >
-          <div onClick={(e) => e.stopPropagation()} className="w-68 h-full">
+          <div onClick={(e) => e.stopPropagation()} className="w-72 max-w-[85vw] h-full">
             <SidebarContent collapsed={false} />
           </div>
         </div>
@@ -317,12 +390,12 @@ export default function AdminLayout({
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 h-15 sm:h-16 px-3 sm:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="lg:hidden h-9 w-9 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
               aria-label="Open menu"
             >
               <FiMenu size={18} />
@@ -350,21 +423,21 @@ export default function AdminLayout({
             <button
               type="button"
               onClick={onOpenCommandPalette}
-              className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer w-44 sm:w-72 md:w-80 justify-between"
+              className="flex items-center gap-2 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer flex-1 min-w-0 max-w-80 justify-between"
             >
-              <span className="flex items-center gap-2 truncate">
+              <span className="flex items-center gap-2 min-w-0 truncate">
                 <FiSearch size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
                 <span className="truncate">
                   {t("nav.quick_find", "Quick find product...")}
                 </span>
               </span>
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400">
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 shrink-0">
                 ⌘K
               </kbd>
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {offlineCount > 0 && (
               <button
                 type="button"
@@ -448,9 +521,68 @@ export default function AdminLayout({
         </header>
 
         {/* Workspace Content */}
-        <main className="flex-1 p-4 sm:p-6 max-w-360 w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 pb-24 lg:pb-6 max-w-360 w-full mx-auto">
           {children}
         </main>
+
+        {/* Native-Style Mobile App Bottom Tab Bar */}
+        <nav
+          aria-label="Mobile Navigation"
+          className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
+        >
+          <div className="grid grid-cols-5 h-15">
+            {mobileBottomItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelect(item.id)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
+                    active
+                      ? "text-blue-600 dark:text-blue-400"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  <span className="relative">
+                    {item.icon}
+                    {item.badge !== null && item.badge !== undefined && (
+                      <span
+                        className={`absolute -top-1.5 -right-2.5 min-w-4 h-4 px-1 rounded-full text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 ${item.badgeTone}`}
+                      >
+                        {item.badge > 99 ? "99+" : item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] font-bold leading-none truncate max-w-full px-1">
+                    {item.label}
+                  </span>
+                  {active && (
+                    <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                  )}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className={`relative flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
+                isMoreTabActive
+                  ? "text-blue-600 dark:text-blue-400"
+                  : "text-slate-500 dark:text-slate-400"
+              }`}
+            >
+              <FiMenu size={19} />
+              <span className="text-[10px] font-bold leading-none">
+                {isEnglish ? "More" : "ផ្សេងៗ"}
+              </span>
+              {isMoreTabActive && (
+                <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+              )}
+            </button>
+          </div>
+        </nav>
       </div>
     </div>
   );

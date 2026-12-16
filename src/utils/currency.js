@@ -67,15 +67,16 @@ export function computeBillTotals({
   const givenUsd = Math.max(0, parseFloat(tenderedUsd) || 0);
   const givenKhr = Math.max(0, parseFloat(tenderedKhr) || 0);
   const totalGivenInUsd = givenUsd + givenKhr / safeRate;
+  const totalGivenKhr = Math.round(givenUsd * safeRate + givenKhr);
   const exactKhrMatch =
-    givenUsd === 0 && totalKhr > 0 && Math.round(givenKhr) >= totalKhr;
+    givenKhr > 0 && totalKhr > 0 && totalGivenKhr >= totalKhr;
 
   const diff = exactKhrMatch
-    ? (Math.round(givenKhr) - totalKhr) / safeRate
+    ? (totalGivenKhr - totalKhr) / safeRate
     : totalGivenInUsd - totalUsd;
   const changeUsd = diff > 0.004 ? Math.round(diff * 100) / 100 : 0;
   const changeKhr = exactKhrMatch
-    ? Math.max(0, Math.round((Math.round(givenKhr) - totalKhr) / 100) * 100)
+    ? Math.max(0, Math.round((totalGivenKhr - totalKhr) / 100) * 100)
     : diff > 0.004
       ? Math.round((diff * safeRate) / 100) * 100
       : 0;

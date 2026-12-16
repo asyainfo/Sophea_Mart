@@ -171,8 +171,24 @@ function releaseCameraHardware() {
 }
 
 function createPosOrderId() {
-  const timePart = Date.now().toString().slice(-5);
-  const randPart = Math.floor(10 + Math.random() * 90);
+  const timePart = Date.now().toString(36).toUpperCase().slice(-5);
+  let randPart = "";
+  try {
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+      const bytes = new Uint8Array(2);
+      crypto.getRandomValues(bytes);
+      randPart = ((bytes[0] << 8) | bytes[1])
+        .toString(36)
+        .toUpperCase()
+        .padStart(3, "0")
+        .slice(-3);
+    }
+  } catch {
+    // Fallback below
+  }
+  if (!randPart) {
+    randPart = Math.floor(100 + Math.random() * 900).toString();
+  }
   return `POS-${timePart}${randPart}`;
 }
 
@@ -1139,28 +1155,35 @@ export default function PosCashierTab({
         pack_qty: Number(i.packQty || 1),
       }));
 
-      const { queuedOffline, error: saleErr } = await adminApi.completePosSale({
-        orderPayload,
-        orderItemsPayload,
-        actorEmail: user?.email || "",
-      });
+      const creditPayload =
+        safePayment === "credit"
+          ? {
+              customerName: creditCustomerName.trim(),
+              itemsDesc: `${cart
+                .slice(0, 6)
+                .map((i) => `${i.qty}× ${i.name}`)
+                .join(", ")}${cart.length > 6 ? ` (+${cart.length - 6})` : ""} [${orderId}]`,
+              totalUsd: totals.totalUsd,
+              dueDate:
+                creditDueDate ||
+                toCambodiaDateKey(new Date(Date.now() + 7 * 86400000)),
+            }
+          : null;
+
+      const { queuedOffline, creditError, error: saleErr } =
+        await adminApi.completePosSale({
+          orderPayload,
+          orderItemsPayload,
+          creditPayload,
+          actorEmail: user?.email || "",
+        });
 
       if (saleErr) throw saleErr;
 
-      if (safePayment === "credit") {
-        const itemsSummary = `${cart
-          .slice(0, 6)
-          .map((i) => `${i.qty}× ${i.name}`)
-          .join(", ")}${cart.length > 6 ? ` (+${cart.length - 6})` : ""} [${orderId}]`;
-        const { error: credErr } = await analyticsApi.createCustomerCreditFromPos({
-          customerName: creditCustomerName.trim(),
-          itemsDesc: itemsSummary,
-          totalUsd: totals.totalUsd,
-          dueDate: creditDueDate,
-        });
-        if (credErr) {
+      if (safePayment === "credit" && !queuedOffline) {
+        if (creditError) {
           triggerToast?.(
-            `Order saved (${orderId}), but credit record warning: ${credErr.message}`,
+            `Order saved (${orderId}), but credit record warning: ${creditError.message}`,
             "info",
           );
         } else {
@@ -1270,7 +1293,7 @@ export default function PosCashierTab({
   }, [completedReceipt, showFullQr, holdCurrentBill]);
 
   return (
-    <div className="space-y-4 pb-16 lg:pb-0">
+    <div className="space-y-4 pb-28 lg:pb-0">
       {/* Top Toolbar */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
         <div className="flex items-center gap-3 min-w-0">
@@ -2205,7 +2228,7 @@ export default function PosCashierTab({
       {cart.length > 0 && !isBillVisible && (
         <div
           onClick={() => billSectionRef.current?.scrollIntoView({ behavior: "smooth" })}
-          className="lg:hidden fixed bottom-3 left-3 right-3 bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 rounded-2xl flex items-center justify-between shadow-2xl z-40 cursor-pointer border border-slate-700"
+          className="lg:hidden fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 rounded-2xl flex items-center justify-between shadow-2xl z-40 cursor-pointer border border-slate-700"
         >
           <div>
             <div className="font-extrabold text-sm">

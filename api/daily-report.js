@@ -4,11 +4,20 @@
 //   1. Vercel Cron / Scheduled webhook: Authorization: Bearer <CRON_SECRET>
 //   2. Authenticated Staff (admin/cashier) session JWT
 
+const crypto = require("crypto");
+
 const cleanEnvVar = (val) =>
   (val || "")
     .toString()
     .trim()
     .replace(/^["']|["']$/g, "");
+
+function safeTimingEqual(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 function toCambodiaDateKey(dateInput) {
   return new Date(dateInput || Date.now()).toLocaleDateString("en-CA", {
@@ -25,7 +34,7 @@ async function authorizeRequest(req, supabaseUrl, supabaseAnonKey) {
   const token = authHeader.slice(7).trim();
   const cronSecret = cleanEnvVar(process.env.CRON_SECRET);
 
-  if (cronSecret && token === cronSecret) {
+  if (cronSecret && safeTimingEqual(token, cronSecret)) {
     const serviceKey = cleanEnvVar(process.env.SUPABASE_SERVICE_ROLE_KEY);
     if (!serviceKey) {
       return {
@@ -86,11 +95,12 @@ async function fetchSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }
     if (data) return data;
   }
 
-  // Fallback: fetch last 48h orders + unpaid credits + low stock count
-  const since = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+  // Fallback: fetch exact Cambodia date bounds + unpaid credits
+  const dayStart = `${dateKey}T00:00:00+07:00`;
+  const dayEnd = `${dateKey}T23:59:59.999+07:00`;
   const [ordersRes, creditsRes] = await Promise.all([
     fetch(
-      `${supabaseUrl}/rest/v1/Orders?select=id,created_at,total_usd,total_items,status,payment_method&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=500`,
+      `${supabaseUrl}/rest/v1/Orders?select=id,created_at,total_usd,total_items,status,payment_method&created_at=gte.${encodeURIComponent(dayStart)}&created_at=lte.${encodeURIComponent(dayEnd)}&order=created_at.desc&limit=500`,
       { headers },
     ),
     fetch(

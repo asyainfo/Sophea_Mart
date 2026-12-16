@@ -36,7 +36,11 @@ export function ThemeProvider({ children }) {
     if (icon) {
       icon.setAttribute(
         "href",
-        theme === "dark" ? "/Logo Dark.jpeg" : "/Sophea Mart.png",
+        theme === "dark" ? "/Logo Dark.jpeg" : "/Logo Light.png",
+      );
+      icon.setAttribute(
+        "type",
+        theme === "dark" ? "image/jpeg" : "image/png",
       );
     }
     let metaTheme = document.querySelector('meta[name="theme-color"]');

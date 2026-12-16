@@ -16,6 +16,13 @@ import { sendTelegramDetailed } from "../../services/telegram";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { formatCambodiaDateTime } from "../../utils/product";
 
+const escapeHtml = (val) =>
+  String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
 function buildShiftReportHtml({ shift, stats, expectedCash, countedCash, notes }) {
   const diff = Math.round((countedCash - expectedCash) * 100) / 100;
   const diffText =
@@ -25,9 +32,9 @@ function buildShiftReportHtml({ shift, stats, expectedCash, countedCash, notes }
 
   const lines = [
     `⏱ <b>SOPHEA MART — Shift Handover Report</b>`,
-    `👤 Staff: <b>${shift?.cashier_name || shift?.cashier_email || "Staff"}</b>`,
-    `🟢 Opened: ${formatCambodiaDateTime(shift?.opened_at)}`,
-    `🔴 Closed: ${formatCambodiaDateTime(new Date().toISOString())}`,
+    `👤 Staff: <b>${escapeHtml(shift?.cashier_name || shift?.cashier_email || "Staff")}</b>`,
+    `🟢 Opened: ${escapeHtml(formatCambodiaDateTime(shift?.opened_at))}`,
+    `🔴 Closed: ${escapeHtml(formatCambodiaDateTime(new Date().toISOString()))}`,
     `----------------------------------------`,
     `💵 Opening Float: $${Number(shift?.opening_float || 0).toFixed(2)}`,
     `🧾 Orders Processed: <b>${stats.ordersCount}</b>`,
@@ -39,7 +46,7 @@ function buildShiftReportHtml({ shift, stats, expectedCash, countedCash, notes }
     `🧮 Actual Counted Cash: <b>$${Number(countedCash || 0).toFixed(2)}</b>`,
     `⚖️ Variance: <b>${diffText}</b>`,
   ];
-  if (notes) lines.push(`📝 Notes: ${notes}`);
+  if (notes) lines.push(`📝 Notes: ${escapeHtml(notes)}`);
   return lines.join("\n");
 }
 

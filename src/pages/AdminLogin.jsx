@@ -250,7 +250,7 @@ export default function AdminLogin() {
   const isLocked = lockoutRemaining > 0;
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-8 bg-gradient-to-br from-slate-100 via-blue-50/40 to-indigo-50/50 dark:from-[#070b14] dark:via-[#0b1222] dark:to-[#070b14] relative overflow-hidden">
+    <div className="min-h-dvh flex flex-col items-center justify-center px-4 py-8 bg-gradient-to-br from-slate-100 via-blue-50/40 to-indigo-50/50 dark:from-[#070b14] dark:via-[#0b1222] dark:to-[#070b14] relative overflow-hidden">
       {/* Subtle Ambient Background Orbs */}
       <div className="pointer-events-none absolute -top-32 -left-32 w-80 h-80 rounded-full bg-blue-500/10 dark:bg-blue-500/10 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-32 -right-32 w-80 h-80 rounded-full bg-indigo-500/10 dark:bg-indigo-500/10 blur-3xl" />
@@ -281,7 +281,6 @@ export default function AdminLogin() {
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-18 h-18 rounded-2xl p-1.5 mb-3.5 bg-white dark:bg-[#0f141f] border border-slate-200/80 dark:border-slate-800 shadow-sm flex items-center justify-center">
             <BrandLogo
-              variant="full"
               alt="Sophea Mart"
               className="w-full h-full rounded-xl object-contain"
             />

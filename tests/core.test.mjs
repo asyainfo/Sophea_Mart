@@ -176,12 +176,7 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
   assert.equal(cspHeader?.value.includes("script-src 'self' 'unsafe-inline'"), false);
   assert.ok(Array.isArray(vercel.crons) && vercel.crons[0]?.path === "/api/daily-report");
 
-  for (const logo of [
-    "Sophea Mart.png",
-    "Sophea Mart no1.png",
-    "Dark Mart.jpeg",
-    "Logo Dark.jpeg",
-  ]) {
+  for (const logo of ["Logo Light.png", "Logo Dark.jpeg"]) {
     assert.equal(
       fs.existsSync(path.join(ROOT, "public", logo)),
       true,
@@ -192,6 +187,30 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     fs.existsSync(path.join(ROOT, "public/sw.js")),
     true,
     "Missing public/sw.js",
+  );
+
+  // Guard against broken /public/ prefixes or deleted legacy text-logo filenames
+  const logoFilesToCheck = [
+    "index.html",
+    "public/manifest.json",
+    "public/sw.js",
+    "public/theme-init.js",
+    "src/context/ThemeContext.jsx",
+    "src/components/ui/BrandLogo.jsx",
+  ];
+  for (const rel of logoFilesToCheck) {
+    const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(txt.includes("/public/"), false, `Invalid /public/ URL in ${rel}`);
+    assert.equal(txt.includes("Sophea Mart.png"), false, `Deleted logo referenced in ${rel}`);
+    assert.equal(txt.includes("Sophea Mart no1.png"), false, `Deleted logo referenced in ${rel}`);
+    assert.equal(txt.includes("Dark Mart.jpeg"), false, `Deleted logo referenced in ${rel}`);
+  }
+
+  // Ensure mobile anti-zoom 16px input guard is present in base CSS
+  const baseCss = fs.readFileSync(path.join(ROOT, "src/style.css"), "utf8");
+  assert.ok(
+    baseCss.includes("font-size: 16px !important"),
+    "Missing mobile 16px input anti-zoom rule in src/style.css",
   );
 });
 
@@ -350,6 +369,18 @@ test("computeBillTotals calculates retail, discounts, KHR rounding & exact Riel 
   });
   assert.equal(shortBill.isEnoughCash, false);
 
+  // Mixed USD + KHR tender matching rounded Riel total ($1.26 -> 5,000៛ paid with $1 + 1,000៛)
+  const mixedTenderBill = computeBillTotals({
+    items: [{ price: 1.26, qty: 1 }],
+    exchangeRate: 4000,
+    tenderedUsd: 1,
+    tenderedKhr: 1000,
+  });
+  assert.equal(mixedTenderBill.totalKhr, 5000);
+  assert.equal(mixedTenderBill.isEnoughCash, true);
+  assert.equal(mixedTenderBill.changeUsd, 0);
+  assert.equal(mixedTenderBill.changeKhr, 0);
+
   // Riel remainder rollover prevents "$1.00 + 4,000៛" display when rounding hits $1.00
   const rolloverBill = computeBillTotals({
     items: [{ price: 3.01, qty: 1 }],
@@ -365,6 +396,10 @@ test("extractLinkedOrderId finds linked POS order codes in customer credit descr
   assert.equal(
     extractLinkedOrderId("2× Angkor Beer 330ml, 1× Water [POS-1234567]"),
     "POS-1234567",
+  );
+  assert.equal(
+    extractLinkedOrderId("1× Milk [POS-K9X4M2A8]"),
+    "POS-K9X4M2A8",
   );
   assert.equal(
     extractLinkedOrderId("[Partial Pay] (KHQR) 1× Rice 5kg [POS-998811]"),

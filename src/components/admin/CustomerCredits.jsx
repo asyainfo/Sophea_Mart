@@ -16,7 +16,11 @@ import { supabase } from "../../services/supabase";
 import { adminApi, extractStorageFileName } from "../../services/adminApi";
 import { analyticsApi } from "../../services/analyticsApi";
 import { fmt, fmtKHR } from "../../utils/currency";
-import { extractLinkedOrderId } from "../../utils/product";
+import {
+  extractLinkedOrderId,
+  normalizeImageUrl,
+  toCambodiaDateKey,
+} from "../../utils/product";
 import { validateImageFile } from "../../utils/security";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -28,7 +32,7 @@ const triggerGlobalToast = (message, type = "success") => {
   );
 };
 
-export default function CustomerCredits({ onCreditSynced }) {
+export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
   const { t } = useTranslation();
   const [credits, setCredits] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -42,6 +46,7 @@ export default function CustomerCredits({ onCreditSynced }) {
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const [editingOriginalImage, setEditingOriginalImage] = useState(null);
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef(null);
 
@@ -90,10 +95,12 @@ export default function CustomerCredits({ onCreditSynced }) {
   }, []);
 
   const filteredCredits = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
     return credits.filter((c) => {
-      const matchesSearch = c.customer_name
-        ?.toLowerCase()
-        .includes(searchTerm.toLowerCase());
+      const matchesSearch =
+        !q ||
+        c.customer_name?.toLowerCase().includes(q) ||
+        c.items_desc?.toLowerCase().includes(q);
       const matchesStatus = statusFilter === "All" || c.status === statusFilter;
       return matchesSearch && matchesStatus;
     });
@@ -135,6 +142,7 @@ export default function CustomerCredits({ onCreditSynced }) {
     }
     setShowModal(false);
     setEditingId(null);
+    setEditingOriginalImage(null);
     setFormData({
       customer_name: "",
       items_desc: "",
@@ -148,6 +156,17 @@ export default function CustomerCredits({ onCreditSynced }) {
   const handleSaveCredit = async (e) => {
     e.preventDefault();
     if (isSaving) return;
+
+    const cleanName = formData.customer_name.trim();
+    const parsedTotal = Number((parseFloat(formData.total_usd) || 0).toFixed(2));
+    if (!cleanName || !Number.isFinite(parsedTotal) || parsedTotal <= 0) {
+      triggerGlobalToast(
+        t("credits.prompt.invalid_amount", "Please enter a valid customer name and amount > $0.00"),
+        "error",
+      );
+      return;
+    }
+
     setIsSaving(true);
 
     try {
@@ -160,9 +179,9 @@ export default function CustomerCredits({ onCreditSynced }) {
       }
 
       const payload = {
-        customer_name: formData.customer_name.trim(),
+        customer_name: cleanName,
         items_desc: formData.items_desc.trim(),
-        total_usd: Number((parseFloat(formData.total_usd) || 0).toFixed(2)),
+        total_usd: parsedTotal,
         due_date: formData.due_date ? formData.due_date : null,
         image_url: uploadedImageUrl,
       };
@@ -175,6 +194,22 @@ export default function CustomerCredits({ onCreditSynced }) {
           .select();
 
         if (error) throw error;
+
+        if (editingOriginalImage && editingOriginalImage !== uploadedImageUrl) {
+          const isShared = credits.some(
+            (c) => c.id !== editingId && c.image_url === editingOriginalImage,
+          );
+          if (!isShared) {
+            const oldPath = extractStorageFileName(
+              editingOriginalImage,
+              "credit_images",
+            );
+            if (oldPath) {
+              supabase.storage.from("credit_images").remove([oldPath]).catch(() => {});
+            }
+          }
+        }
+
         if (updated?.[0]) {
           setCredits((prev) =>
             prev.map((c) => (c.id === editingId ? updated[0] : c)),
@@ -214,6 +249,7 @@ export default function CustomerCredits({ onCreditSynced }) {
       previewUrlRef.current = null;
     }
     setEditingId(credit.id);
+    setEditingOriginalImage(credit.image_url || null);
     setFormData({
       customer_name: credit.customer_name || "",
       items_desc: credit.items_desc || "",
@@ -416,11 +452,11 @@ export default function CustomerCredits({ onCreditSynced }) {
                     </td>
                     <td className="py-3.5 px-3">
                       <div className="flex items-center gap-3">
-                        {c.image_url ? (
+                        {normalizeImageUrl(c.image_url) ? (
                           <img
-                            src={c.image_url}
+                            src={normalizeImageUrl(c.image_url)}
                             alt="Credit"
-                            onClick={() => setViewImage(c.image_url)}
+                            onClick={() => setViewImage(normalizeImageUrl(c.image_url))}
                             className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 cursor-zoom-in shrink-0"
                           />
                         ) : (
@@ -448,7 +484,7 @@ export default function CustomerCredits({ onCreditSynced }) {
                     </td>
                     <td className="py-3.5 px-3 text-xs">
                       <div className="text-slate-500 dark:text-slate-400">
-                        Bought: {c.created_at ? new Date(c.created_at).toISOString().split("T")[0] : "-"}
+                        Bought: {c.created_at ? toCambodiaDateKey(c.created_at) : "-"}
                       </div>
                       <div className={`font-semibold ${c.status === "Unpaid" ? "text-rose-500" : "text-slate-500"}`}>
                         Due: {c.due_date || "-"}
@@ -497,14 +533,16 @@ export default function CustomerCredits({ onCreditSynced }) {
                         >
                           <FiEdit2 size={14} />
                         </button>
-                        <button
-                          type="button"
-                          disabled={processingId === c.id}
-                          onClick={() => handleDeleteCredit(c.id, c.customer_name, c.image_url)}
-                          className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
-                        >
-                          <FiTrash2 size={14} />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={processingId === c.id}
+                            onClick={() => handleDeleteCredit(c.id, c.customer_name, c.image_url)}
+                            className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
+                          >
+                            <FiTrash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -720,7 +758,7 @@ export default function CustomerCredits({ onCreditSynced }) {
             <FiX size={20} />
           </button>
           <img
-            src={viewImage}
+            src={normalizeImageUrl(viewImage)}
             alt="Credit Receipt"
             onClick={(e) => e.stopPropagation()}
             className="max-w-full max-h-[85vh] rounded-2xl object-contain"

@@ -29,7 +29,7 @@ export default function Modal({
     window.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow || "unset";
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [open, onClose]);
@@ -53,7 +53,7 @@ export default function Modal({
         aria-modal="true"
         className={`w-full ${widthClass} max-h-[90dvh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100`}
       >
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
               {title}
@@ -74,7 +74,7 @@ export default function Modal({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto custom-scroll flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto custom-scroll flex-1">
           {children}
         </div>
       </div>

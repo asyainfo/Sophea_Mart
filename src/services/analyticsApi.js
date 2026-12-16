@@ -6,6 +6,9 @@ import { toCambodiaDateKey, extractLinkedOrderId } from "../utils/product";
 import { findOrphanedStorageFiles } from "../utils/storageAudit";
 
 let dailyRpcUnsupported = false;
+let dashboardRpcUnsupported = false;
+let dashboardSummaryCache = { data: null, timestamp: 0 };
+const DASHBOARD_CACHE_TTL_MS = 45 * 1000;
 
 function buildLast7DaysKeys() {
   return [...Array(7)].map((_, i) => {
@@ -26,8 +29,54 @@ function isMissingRpcError(error) {
 }
 
 export const analyticsApi = {
-  // 1. Lightweight Dashboard Summary (Bounded queries — zero 404s, Free-Tier safe)
-  async fetchDashboardSummary() {
+  invalidateDashboardCache() {
+    dashboardSummaryCache = { data: null, timestamp: 0 };
+  },
+
+  // 1. Lightweight Dashboard Summary (Server RPC first -> ~600B payload, 45s TTL, Free-Tier safe)
+  async fetchDashboardSummary({ forceRefresh = false } = {}) {
+    if (
+      !forceRefresh &&
+      dashboardSummaryCache.data &&
+      Date.now() - dashboardSummaryCache.timestamp < DASHBOARD_CACHE_TTL_MS
+    ) {
+      return { data: dashboardSummaryCache.data, error: null };
+    }
+
+    if (!dashboardRpcUnsupported) {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc(
+        "get_dashboard_summary",
+      );
+      if (!rpcErr && rpcData) {
+        const revByDay = new Map(
+          (Array.isArray(rpcData.last_7_days) ? rpcData.last_7_days : []).map(
+            (d) => [d.day, Number(d.revenue || 0)],
+          ),
+        );
+        const series = buildLast7DaysKeys().map(({ key, dateObj }) => ({
+          key,
+          dateObj,
+          total: Math.round((revByDay.get(key) || 0) * 100) / 100,
+        }));
+        const formatted = {
+          totalOrders: Number(rpcData.total_orders || 0),
+          pendingOrders: Number(rpcData.pending_orders || 0),
+          totalRevenue: Math.round(Number(rpcData.total_revenue || 0) * 100) / 100,
+          totalUsers: Number(rpcData.total_users || 0),
+          todayRevenue: Math.round(Number(rpcData.today_revenue || 0) * 100) / 100,
+          todayOrders: Number(rpcData.today_orders || 0),
+          rawChartSeries: series,
+          topItems: Array.isArray(rpcData.top_items) ? rpcData.top_items : [],
+          source: "rpc",
+        };
+        dashboardSummaryCache = { data: formatted, timestamp: Date.now() };
+        return { data: formatted, error: null };
+      }
+      if (rpcErr && isMissingRpcError(rpcErr)) {
+        dashboardRpcUnsupported = true;
+      }
+    }
+
     const todayKey = toCambodiaDateKey(new Date());
 
     const [
@@ -104,18 +153,21 @@ export const analyticsApi = {
       total: Math.round((revByDay.get(key) || 0) * 100) / 100,
     }));
 
+    const fallbackResult = {
+      totalOrders: totalOrders ?? safeOrders.filter((o) => o.status !== "voided").length,
+      pendingOrders: pendingOrders ?? 0,
+      totalRevenue: Math.round(totalRevenue * 100) / 100,
+      totalUsers: totalUsers ?? 0,
+      todayRevenue: Math.round(todayRevenue * 100) / 100,
+      todayOrders,
+      rawChartSeries: series,
+      topItems,
+      source: "bounded-live",
+    };
+    dashboardSummaryCache = { data: fallbackResult, timestamp: Date.now() };
+
     return {
-      data: {
-        totalOrders: totalOrders ?? safeOrders.filter((o) => o.status !== "voided").length,
-        pendingOrders: pendingOrders ?? 0,
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
-        totalUsers: totalUsers ?? 0,
-        todayRevenue: Math.round(todayRevenue * 100) / 100,
-        todayOrders,
-        rawChartSeries: series,
-        topItems,
-        source: "bounded-live",
-      },
+      data: fallbackResult,
       error: null,
     };
   },
@@ -220,13 +272,15 @@ export const analyticsApi = {
       );
     }
 
-    // Fallback: query recent 48h orders and filter accurately in Asia/Phnom_Penh
-    const since = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    // Fallback: query exact Asia/Phnom_Penh date bounds so past dates work accurately too
+    const dayStart = `${dateKey}T00:00:00+07:00`;
+    const dayEnd = `${dateKey}T23:59:59.999+07:00`;
     const [{ data: orders }, { data: unpaidCredits }] = await Promise.all([
       supabase
         .from("Orders")
         .select("id, created_at, total_usd, total_items, status, payment_method")
-        .gte("created_at", since)
+        .gte("created_at", dayStart)
+        .lte("created_at", dayEnd)
         .order("created_at", { ascending: false })
         .limit(500),
       supabase

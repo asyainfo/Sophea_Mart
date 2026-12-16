@@ -190,12 +190,72 @@ async function executePosSaleOnline({ orderPayload, orderItemsPayload }) {
   return { data: orderPayload, error: null, via: "fallback" };
 }
 
+function isDuplicateKeyError(error) {
+  if (!error) return false;
+  const msg = String(error?.message || "").toLowerCase();
+  return error.code === "23505" || msg.includes("duplicate key");
+}
+
+async function ensurePosCreditRecord(orderId, creditPayload) {
+  if (!creditPayload?.customerName || !orderId) return { error: null };
+  try {
+    const { data: existing } = await supabase
+      .from("customer_credits")
+      .select("id")
+      .ilike("items_desc", `%[${orderId}]%`)
+      .limit(1);
+    if (Array.isArray(existing) && existing.length > 0) {
+      return { error: null, alreadyExists: true };
+    }
+    const { error } = await supabase.from("customer_credits").insert([
+      {
+        customer_name: String(creditPayload.customerName || "").trim(),
+        items_desc: String(creditPayload.itemsDesc || "").trim(),
+        total_usd: Math.round(Math.max(0, Number(creditPayload.totalUsd || 0)) * 100) / 100,
+        due_date: creditPayload.dueDate || null,
+        status: "Unpaid",
+        image_url: null,
+      },
+    ]);
+    return { error: error || null };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
 export const adminApi = {
   clearCache: () => {
     cache.products = { data: null, timestamp: 0 };
     cache.gifts = { data: null, timestamp: 0 };
     cache.settings.clear();
     clearLocalCatalogCache().catch(() => {});
+  },
+
+  syncRealtimeProduct: (eventType, newRow, oldRow) => {
+    if (!Array.isArray(cache.products.data)) return;
+    if (eventType === "INSERT" && newRow) {
+      const exists = cache.products.data.some((p) => p.id === newRow.id);
+      cache.products = {
+        data: exists
+          ? cache.products.data.map((p) =>
+              p.id === newRow.id ? { ...p, ...newRow } : p,
+            )
+          : [...cache.products.data, newRow].sort((a, b) => a.id - b.id),
+        timestamp: Date.now(),
+      };
+    } else if (eventType === "UPDATE" && newRow) {
+      cache.products = {
+        data: cache.products.data.map((p) =>
+          p.id === newRow.id ? { ...p, ...newRow } : p,
+        ),
+        timestamp: Date.now(),
+      };
+    } else if (eventType === "DELETE" && oldRow?.id !== undefined) {
+      cache.products = {
+        data: cache.products.data.filter((p) => p.id !== oldRow.id),
+        timestamp: Date.now(),
+      };
+    }
   },
 
   getCachedProducts: () => cache.products.data,
@@ -311,15 +371,22 @@ export const adminApi = {
       if (error) throw error;
 
       await idbStorage.deleteProductsByIds([id]);
-      if (cache.products.data) {
+      const remainingProducts = Array.isArray(cache.products.data)
+        ? cache.products.data.filter((p) => p.id !== id)
+        : null;
+      if (remainingProducts) {
         cache.products = {
-          data: cache.products.data.filter((p) => p.id !== id),
+          data: remainingProducts,
           timestamp: Date.now(),
         };
       }
 
       const filePath = extractStorageFileName(imageUrl, "product-images");
-      if (filePath) {
+      const imageStillShared =
+        Boolean(filePath) &&
+        Array.isArray(remainingProducts) &&
+        remainingProducts.some((p) => p.image === imageUrl);
+      if (filePath && !imageStillShared) {
         supabase.storage.from("product-images").remove([filePath]).catch(() => {});
       }
 
@@ -480,7 +547,12 @@ export const adminApi = {
   // ==========================================
   // POS ATOMIC SALE + OFFLINE QUEUE
   // ==========================================
-  completePosSale: async ({ orderPayload, orderItemsPayload, actorEmail = "" }) => {
+  completePosSale: async ({
+    orderPayload,
+    orderItemsPayload,
+    creditPayload = null,
+    actorEmail = "",
+  }) => {
     const applyLocalStockDeduction = async () => {
       const currentList =
         cache.products.data || (await idbStorage.getAllProducts()) || [];
@@ -518,6 +590,7 @@ export const adminApi = {
         queuedAt: Date.now(),
         orderPayload,
         orderItemsPayload,
+        creditPayload,
       });
       await applyLocalStockDeduction();
       notifyOfflineQueueChanged();
@@ -526,7 +599,7 @@ export const adminApi = {
         `Queued offline POS ${orderPayload.id} ($${Number(orderPayload.total_usd || 0).toFixed(2)})`,
         actorEmail,
       );
-      return { data: orderPayload, queuedOffline: true, error: null };
+      return { data: orderPayload, queuedOffline: true, creditError: null, error: null };
     }
 
     try {
@@ -543,12 +616,19 @@ export const adminApi = {
             queuedAt: Date.now(),
             orderPayload,
             orderItemsPayload,
+            creditPayload,
           });
           await applyLocalStockDeduction();
           notifyOfflineQueueChanged();
-          return { data: orderPayload, queuedOffline: true, error: null };
+          return { data: orderPayload, queuedOffline: true, creditError: null, error: null };
         }
         throw res.error;
+      }
+
+      let creditError = null;
+      if (creditPayload) {
+        const credRes = await ensurePosCreditRecord(orderPayload.id, creditPayload);
+        creditError = credRes.error || null;
       }
 
       await applyLocalStockDeduction();
@@ -557,10 +637,10 @@ export const adminApi = {
         `POS ${orderPayload.id} ($${Number(orderPayload.total_usd || 0).toFixed(2)})`,
         actorEmail,
       );
-      return { data: res.data, queuedOffline: false, error: null };
+      return { data: res.data, queuedOffline: false, creditError, error: null };
     } catch (error) {
       console.error("API Error (completePosSale):", error.message);
-      return { data: null, queuedOffline: false, error };
+      return { data: null, queuedOffline: false, creditError: null, error };
     }
   },
 
@@ -576,7 +656,10 @@ export const adminApi = {
         orderPayload: sale.orderPayload,
         orderItemsPayload: sale.orderItemsPayload,
       });
-      if (!error) {
+      if (!error || isDuplicateKeyError(error)) {
+        if (sale.creditPayload) {
+          await ensurePosCreditRecord(sale.orderPayload?.id || sale.id, sale.creditPayload);
+        }
         await idbStorage.removeQueuedSale(sale.id);
         synced += 1;
       } else {

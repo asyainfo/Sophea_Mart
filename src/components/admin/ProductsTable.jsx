@@ -110,7 +110,9 @@ export default function ProductsTable({
         setSearchQuery(code);
         setCurrentPage(1);
         const exact = products.find(
-          (p) => String(p.barcode || "").trim().toLowerCase() === code.toLowerCase(),
+          (p) =>
+            String(p.barcode || "").trim().toLowerCase() === code.toLowerCase() ||
+            String(p.case_barcode || "").trim().toLowerCase() === code.toLowerCase(),
         );
         if (exact) onInspect?.(exact);
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -212,6 +214,7 @@ export default function ProductsTable({
       return (
         String(p.name || "").toLowerCase().includes(q) ||
         String(p.barcode || "").toLowerCase().includes(q) ||
+        String(p.case_barcode || "").toLowerCase().includes(q) ||
         String(p.id || "").toLowerCase().includes(q) ||
         String(p.supplier_name || "").toLowerCase().includes(q) ||
         String(p.description || "").toLowerCase().includes(q) ||
@@ -550,14 +553,14 @@ export default function ProductsTable({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <select
                 value={selectedCategory}
                 onChange={(e) => {
                   setSelectedCategory(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500 max-w-[200px]"
+                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500 w-full sm:w-auto sm:max-w-[200px] min-w-0 col-span-2 sm:col-span-1"
               >
                 <option value="All">
                   {t("products_table.all_categories", "All Categories")} ({products.length})
@@ -579,7 +582,7 @@ export default function ProductsTable({
                     setSelectedSize(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500 w-full sm:w-auto min-w-0"
                 >
                   <option value="All">
                     {t("products_table.all_sizes", "All Sizes")}
@@ -595,7 +598,9 @@ export default function ProductsTable({
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
-                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+                className={`h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500 w-full sm:w-auto min-w-0 ${
+                  sizeList.length === 0 ? "col-span-1" : ""
+                }`}
               >
                 <option value="id_asc">{t("products_table.sort_default", "Sort: Default (#)")}</option>
                 <option value="id_desc">{t("products_table.sort_newest", "Sort: Newest First")}</option>
@@ -606,7 +611,7 @@ export default function ProductsTable({
                 <option value="stock_desc">{t("products_table.sort_stock_desc", "Stock: High → Low")}</option>
               </select>
 
-              <div className="flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <div className="flex items-center justify-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 justify-self-end sm:justify-self-auto">
                 <button
                   type="button"
                   onClick={() => setViewMode("table")}
@@ -1376,7 +1381,9 @@ export default function ProductsTable({
               setSearchQuery(code);
               setCurrentPage(1);
               const exact = products.find(
-                (p) => String(p.barcode || "").trim().toLowerCase() === code.toLowerCase(),
+                (p) =>
+                  String(p.barcode || "").trim().toLowerCase() === code.toLowerCase() ||
+                  String(p.case_barcode || "").trim().toLowerCase() === code.toLowerCase(),
               );
               if (exact) onInspect?.(exact);
             }}

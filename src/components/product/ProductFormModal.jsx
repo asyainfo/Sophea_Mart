@@ -269,7 +269,12 @@ export default function ProductFormModal({
         case_price: parsedCasePrice,
       };
 
-      await onSave(payload, isEditMode && imageFile ? oldImageUrl : "");
+      await onSave(
+        payload,
+        isEditMode && oldImageUrl && finalImageUrl !== oldImageUrl
+          ? oldImageUrl
+          : "",
+      );
     } catch (error) {
       console.error("Save Error:", error.message);
       notifyUser(

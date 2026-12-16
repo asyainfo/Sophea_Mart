@@ -61,6 +61,7 @@ export default function QuickCommandPalette({
         return (
           String(p.name || "").toLowerCase().includes(q) ||
           String(p.barcode || "").toLowerCase().includes(q) ||
+          String(p.case_barcode || "").toLowerCase().includes(q) ||
           String(p.id || "").toLowerCase().includes(q) ||
           catText.includes(q) ||
           sizeText.includes(q) ||
@@ -124,7 +125,7 @@ export default function QuickCommandPalette({
                 ? "ស្វែងរករហ័ស៖ ឈ្មោះ បាកូដ ប្រភេទ ឬទំហំ (ឧ. 330ml, ភេសជ្ជៈ)..."
                 : "Quick lookup: name, barcode, category (EN/KM), or size (e.g. 330ml)..."
             }
-            className="flex-1 bg-transparent text-sm sm:text-base outline-none text-slate-900 dark:text-white placeholder:text-slate-400"
+            className="flex-1 bg-transparent text-base outline-none text-slate-900 dark:text-white placeholder:text-slate-400 min-w-0"
           />
           {query && (
             <button
@@ -141,7 +142,7 @@ export default function QuickCommandPalette({
         </div>
 
         {/* Results */}
-        <div className="max-h-[60vh] overflow-y-auto custom-scroll divide-y divide-slate-100 dark:divide-slate-800/80">
+        <div className="max-h-[60dvh] overflow-y-auto custom-scroll divide-y divide-slate-100 dark:divide-slate-800/80">
           {matches.length === 0 ? (
             <div className="py-12 text-center text-slate-400 dark:text-slate-500">
               <FiBox size={32} className="mx-auto mb-2 opacity-40" />

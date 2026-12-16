@@ -22,7 +22,11 @@
     if (icon) {
       icon.setAttribute(
         "href",
-        theme === "dark" ? "/Logo Dark.jpeg" : "/Sophea Mart.png",
+        theme === "dark" ? "/Logo Dark.jpeg" : "/Logo Light.png",
+      );
+      icon.setAttribute(
+        "type",
+        theme === "dark" ? "image/jpeg" : "image/png",
       );
     }
     var metaTheme = document.querySelector('meta[name="theme-color"]');

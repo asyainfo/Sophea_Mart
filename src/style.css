@@ -4,10 +4,19 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  html {
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   html,
   body {
     font-family: "Plus Jakarta Sans", "Kantumruy Pro", ui-sans-serif, system-ui, -apple-system, sans-serif;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
+    touch-action: manipulation;
   }
 
   input,
@@ -15,7 +24,21 @@
   textarea,
   button {
     font-family: inherit;
+    touch-action: manipulation;
   }
+
+  /* Prevent iOS Safari & mobile browsers from auto-zooming on inputs/selects (<16px) */
+  @media screen and (max-width: 767px), (hover: none) and (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Custom subtle scrollbars */

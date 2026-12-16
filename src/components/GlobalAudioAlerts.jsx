@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { supabase } from "../services/supabase";
 import { useAuth } from "../hooks/useAuth";
 
 const adminSound =
@@ -65,32 +64,27 @@ export default function GlobalAudioAlerts() {
     };
   }, [isProfileReady, isStaff]);
 
+  // Share the single Orders Realtime subscription from AdminDashboard (saves Free-Tier connections)
   useEffect(() => {
     notifiedOrders.current.clear();
     if (!userId || !isProfileReady || !isStaff) return;
 
-    const channel = supabase
-      .channel(`admin-staff-alerts-${userId}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "Orders" },
-        (payload) => {
-          const orderId = payload.new?.id;
-          if (
-            orderId &&
-            !String(orderId).startsWith("POS-") &&
-            !notifiedOrders.current.has(orderId)
-          ) {
-            notifiedOrders.current.add(orderId);
-            triggerGlobalToast(`New Order Received: ${orderId}`, "info");
-            playSound(adminSound);
-          }
-        },
-      )
-      .subscribe();
+    const handleExternalOrder = (e) => {
+      const orderId = e?.detail?.id;
+      if (
+        orderId &&
+        !String(orderId).startsWith("POS-") &&
+        !notifiedOrders.current.has(orderId)
+      ) {
+        notifiedOrders.current.add(orderId);
+        triggerGlobalToast(`New Order Received: ${orderId}`, "info");
+        playSound(adminSound);
+      }
+    };
 
+    window.addEventListener("sophea-new-external-order", handleExternalOrder);
     return () => {
-      supabase.removeChannel(channel);
+      window.removeEventListener("sophea-new-external-order", handleExternalOrder);
     };
   }, [userId, isProfileReady, isStaff]);
 

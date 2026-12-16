@@ -68,6 +68,11 @@ export function StoreProvider({ children }) {
     [fetchProducts],
   );
 
+  const syncProductsDelta = useCallback(
+    () => fetchProducts(false),
+    [fetchProducts],
+  );
+
   useEffect(() => {
     if (authLoading) return;
     if (!user || !isStaff) {
@@ -104,6 +109,7 @@ export function StoreProvider({ children }) {
         { event: "*", schema: "public", table: "products" },
         (payload) => {
           const { eventType, new: newRow, old: oldRow } = payload;
+          adminApi.syncRealtimeProduct(eventType, newRow, oldRow);
           setProducts((prev) => {
             if (eventType === "INSERT" && newRow) {
               idbStorage.upsertProducts([newRow]).catch(() => {});
@@ -143,8 +149,9 @@ export function StoreProvider({ children }) {
       syncMode,
       error,
       refreshProducts,
+      syncProductsDelta,
     }),
-    [products, loading, syncMode, error, refreshProducts],
+    [products, loading, syncMode, error, refreshProducts, syncProductsDelta],
   );
 
   return (

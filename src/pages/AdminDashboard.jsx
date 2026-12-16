@@ -6,7 +6,7 @@ import { adminApi } from "../services/adminApi";
 import { analyticsApi } from "../services/analyticsApi";
 import { useAuth } from "../hooks/useAuth";
 import { useStore } from "../hooks/useStore";
-import { getStockHealth } from "../utils/product";
+import { getStockHealth, normalizeImageUrl } from "../utils/product";
 import { validateImageFile, sanitizeCsvCell } from "../utils/security";
 import {
   loadLocalExchangeRate,
@@ -57,8 +57,12 @@ const TabFallback = () => (
 export default function AdminDashboard() {
   const { t } = useTranslation();
   const { user, profile, logout, isAdmin, isStaff } = useAuth();
-  const { products: dbProducts = [], syncMode = "synced", refreshProducts } =
-    useStore() || {};
+  const {
+    products: dbProducts = [],
+    syncMode = "synced",
+    refreshProducts,
+    syncProductsDelta,
+  } = useStore() || {};
 
   // Default to Products & Fast Lookup as requested
   const [tab, setTab] = useState("products");
@@ -107,6 +111,12 @@ export default function AdminDashboard() {
     topItems: [],
   });
   const summaryLoadedRef = useRef(false);
+  const localPosOrderIdsRef = useRef(new Set());
+  const ordersFilterRef = useRef({
+    page: 1,
+    statusFilter: "all",
+    search: "",
+  });
 
   // Server-Paginated Orders State (loaded only when Orders tab is active)
   const [ordersPageRows, setOrdersPageRows] = useState([]);
@@ -200,14 +210,14 @@ export default function AdminDashboard() {
       window.removeEventListener("pos-offline-queue-changed", updateQueueCount);
   }, []);
 
-  // Lazy Summary Fetch (1 tiny RPC call or bounded 30d fallback; never on startup unless Overview opened)
-  const loadSummaryData = useCallback(async () => {
+  // Lazy Summary Fetch (Server RPC ~600B + 45s TTL; never on startup unless Overview opened)
+  const loadSummaryData = useCallback(async (forceRefresh = false) => {
     if (!user || !isStaff) return;
     setSummaryLoading(true);
     try {
       const [{ data: sumData, error: sumErr }, { rows: recentRows }] =
         await Promise.all([
-          analyticsApi.fetchDashboardSummary(),
+          analyticsApi.fetchDashboardSummary({ forceRefresh }),
           analyticsApi.fetchOrdersPage({ page: 1, pageSize: 6 }),
         ]);
 
@@ -352,7 +362,15 @@ export default function AdminDashboard() {
     }
   }, [tab, user, isStaff, isAdmin, loadSummaryData, loadOrdersPage, fetchSettings, fetchGifts]);
 
-  // Realtime Orders listener: patch state in-memory without heavy re-fetches!
+  useEffect(() => {
+    ordersFilterRef.current = {
+      page: ordersPage,
+      statusFilter: ordersStatusFilter,
+      search: debouncedOrdersSearch,
+    };
+  }, [ordersPage, ordersStatusFilter, debouncedOrdersSearch]);
+
+  // Single persistent Realtime Orders listener (never churns on page/search changes!)
   useEffect(() => {
     if (!user || !isStaff) return;
 
@@ -364,24 +382,35 @@ export default function AdminDashboard() {
         (payload) => {
           const { eventType, new: nextRow, old: oldRow } = payload || {};
           if (eventType === "INSERT" && nextRow) {
-            if (String(nextRow.id || "").startsWith("POS-")) return;
-            if (nextRow.status === "pending") {
+            const isLocalPos = localPosOrderIdsRef.current.has(nextRow.id);
+            if (!String(nextRow.id || "").startsWith("POS-")) {
+              window.dispatchEvent(
+                new CustomEvent("sophea-new-external-order", { detail: nextRow }),
+              );
+            }
+            if (!isLocalPos && nextRow.status === "pending") {
               setPendingOrdersBadge((c) => c + 1);
             }
+            analyticsApi.invalidateDashboardCache();
             setOverviewOrders((prev) =>
               prev.some((o) => o.id === nextRow.id)
                 ? prev
                 : [nextRow, ...prev].slice(0, 6),
             );
-            if (ordersPage === 1 && ordersStatusFilter === "all" && !debouncedOrdersSearch) {
+            const { page: curPage, statusFilter: curStatus, search: curSearch } =
+              ordersFilterRef.current;
+            if (curPage === 1 && curStatus === "all" && !curSearch) {
               setOrdersPageRows((prev) =>
                 prev.some((o) => o.id === nextRow.id)
                   ? prev
                   : [nextRow, ...prev].slice(0, ORDERS_PAGE_SIZE),
               );
-              setOrdersTotalCount((c) => c + 1);
+              if (!isLocalPos) {
+                setOrdersTotalCount((c) => c + 1);
+              }
             }
           } else if (eventType === "UPDATE" && nextRow) {
+            analyticsApi.invalidateDashboardCache();
             const wasPending = oldRow?.status === "pending";
             const isPending = nextRow.status === "pending";
             if (wasPending !== isPending) {
@@ -396,6 +425,7 @@ export default function AdminDashboard() {
               prev.map((o) => (o.id === nextRow.id ? { ...o, ...nextRow } : o)),
             );
           } else if (eventType === "DELETE" && oldRow?.id) {
+            analyticsApi.invalidateDashboardCache();
             if (oldRow.status === "pending") {
               setPendingOrdersBadge((c) => Math.max(0, c - 1));
             }
@@ -409,13 +439,14 @@ export default function AdminDashboard() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user, isStaff, ordersPage, ordersStatusFilter, debouncedOrdersSearch]);
+  }, [user, isStaff]);
 
   const handleRefreshAll = async () => {
     setIsRefreshing(true);
     try {
+      analyticsApi.invalidateDashboardCache();
       const tasks = [refreshProducts?.()];
-      if (tab === "overview") tasks.push(loadSummaryData());
+      if (tab === "overview") tasks.push(loadSummaryData(true));
       else if (tab === "orders") tasks.push(loadOrdersPage());
       else if (tab === "settings" && isAdmin) {
         tasks.push(fetchSettings(), fetchGifts());
@@ -465,9 +496,14 @@ export default function AdminDashboard() {
         );
         if (error) throw error;
         if (replacedOldImageUrl && replacedOldImageUrl !== payload.image) {
-          const oldPath = replacedOldImageUrl.split("/product-images/")[1]?.split("?")[0];
-          if (oldPath) {
-            supabase.storage.from("product-images").remove([decodeURIComponent(oldPath)]).catch(() => {});
+          const isSharedWithOtherProduct = dbProducts.some(
+            (p) => p.id !== editingProduct.id && p.image === replacedOldImageUrl,
+          );
+          if (!isSharedWithOtherProduct) {
+            const oldPath = replacedOldImageUrl.split("/product-images/")[1]?.split("?")[0];
+            if (oldPath) {
+              supabase.storage.from("product-images").remove([decodeURIComponent(oldPath)]).catch(() => {});
+            }
           }
         }
         triggerGlobalToast(
@@ -702,7 +738,8 @@ export default function AdminDashboard() {
 
       triggerGlobalToast(`Order ${orderId} marked ${newStatus}`, "success");
       summaryLoadedRef.current = false;
-      if (tab === "overview") loadSummaryData();
+      analyticsApi.invalidateDashboardCache();
+      if (tab === "overview") loadSummaryData(true);
     } catch (error) {
       console.error("Error updating status:", error.message);
       setOverviewOrders((prev) => patchStatus(prev, currentStatus));
@@ -750,7 +787,8 @@ export default function AdminDashboard() {
       setOverviewOrders((prev) => patchCompleted(prev));
       setPendingOrdersBadge((c) => Math.max(0, c - 1));
       summaryLoadedRef.current = false;
-      if (tab === "overview") loadSummaryData();
+      analyticsApi.invalidateDashboardCache();
+      if (tab === "overview") loadSummaryData(true);
       setCreditSettleModal(null);
       triggerGlobalToast(
         `Order ${order.id} settled (${safeMethod === "bank" ? "ABA KHQR" : "Cash"})`,
@@ -871,6 +909,7 @@ export default function AdminDashboard() {
           setPendingOrdersBadge((c) => Math.max(0, c - 1));
         }
         summaryLoadedRef.current = false;
+        analyticsApi.invalidateDashboardCache();
         triggerGlobalToast(`Order #${order.id} deleted`, "success");
         loadOrdersPage();
       },
@@ -906,6 +945,7 @@ export default function AdminDashboard() {
         setOrdersPageRows((prev) => prev.filter((o) => !idSet.has(o.id)));
         setOverviewOrders((prev) => prev.filter((o) => !idSet.has(o.id)));
         summaryLoadedRef.current = false;
+        analyticsApi.invalidateDashboardCache();
         onDone?.();
         await Promise.all([loadOrdersPage(), refreshPendingCountBadge()]);
         triggerGlobalToast(
@@ -927,6 +967,7 @@ export default function AdminDashboard() {
       return false;
     }
     summaryLoadedRef.current = false;
+    analyticsApi.invalidateDashboardCache();
     setOrdersPage(1);
     await Promise.all([loadOrdersPage(), refreshPendingCountBadge()]);
     triggerGlobalToast(
@@ -980,7 +1021,8 @@ export default function AdminDashboard() {
           setPendingOrdersBadge((c) => Math.max(0, c - 1));
         }
         summaryLoadedRef.current = false;
-        refreshProducts?.();
+        analyticsApi.invalidateDashboardCache();
+        syncProductsDelta?.();
         triggerGlobalToast(
           `Order #${order.id} voided & stock returned`,
           "success",
@@ -1204,7 +1246,13 @@ export default function AdminDashboard() {
             onCreditRecorded={refreshPendingCountBadge}
             triggerToast={triggerGlobalToast}
             onSaleCompleted={(newOrder) => {
+              analyticsApi.invalidateDashboardCache();
               if (newOrder?.id) {
+                localPosOrderIdsRef.current.add(newOrder.id);
+                if (localPosOrderIdsRef.current.size > 200) {
+                  localPosOrderIdsRef.current.clear();
+                  localPosOrderIdsRef.current.add(newOrder.id);
+                }
                 const saleUsd = Number(newOrder.total_usd || 0);
                 const isPendingSale = newOrder.status === "pending";
                 setOverviewOrders((prev) =>
@@ -1230,7 +1278,7 @@ export default function AdminDashboard() {
                   }));
                 }
               } else if (tab === "overview") {
-                loadSummaryData();
+                loadSummaryData(true);
               } else if (tab === "orders") {
                 loadOrdersPage();
               }
@@ -1273,10 +1321,12 @@ export default function AdminDashboard() {
 
         {tab === "credits" && (
           <CustomerCredits
+            isAdmin={isAdmin}
             onCreditSynced={() => {
               refreshPendingCountBadge();
               summaryLoadedRef.current = false;
-              if (tab === "overview") loadSummaryData();
+              analyticsApi.invalidateDashboardCache();
+              if (tab === "overview") loadSummaryData(true);
               if (ordersPageRows.length > 0) loadOrdersPage();
             }}
           />
@@ -1414,7 +1464,6 @@ export default function AdminDashboard() {
             onClose={() => setReceiveOpen(false)}
             products={dbProducts}
             user={user}
-            onReceived={() => refreshProducts?.()}
             triggerToast={triggerGlobalToast}
           />
         </Suspense>
@@ -1428,7 +1477,6 @@ export default function AdminDashboard() {
             onClose={() => setStocktakeOpen(false)}
             products={dbProducts}
             user={user}
-            onApplied={() => refreshProducts?.()}
             triggerToast={triggerGlobalToast}
           />
         </Suspense>
@@ -1547,7 +1595,7 @@ export default function AdminDashboard() {
             <FiX size={20} />
           </button>
           <img
-            src={receiptImage}
+            src={normalizeImageUrl(receiptImage)}
             alt="Payment Receipt"
             onClick={(e) => e.stopPropagation()}
             className="max-w-full max-h-[85vh] rounded-2xl object-contain"
