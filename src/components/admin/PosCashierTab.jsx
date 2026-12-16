@@ -29,6 +29,7 @@ import {
   FiMaximize,
   FiClock,
   FiBluetooth,
+  FiShare2,
 } from "react-icons/fi";
 import { QRCodeSVG } from "qrcode.react";
 import { adminApi } from "../../services/adminApi";
@@ -44,6 +45,7 @@ import {
   savePrinterPrefs,
   printReceiptSystem,
   printReceiptBluetooth,
+  shareOrDownloadReceiptImage,
 } from "../../utils/thermalPrinter";
 import {
   DEFAULT_KHQR_CONFIG,
@@ -405,6 +407,31 @@ export default function PosCashierTab({
       );
     } finally {
       setPrintingBt(false);
+    }
+  };
+
+  const [sharingReceiptImg, setSharingReceiptImg] = useState(false);
+
+  const handleShareReceiptImage = async (receiptObj) => {
+    if (!receiptObj || sharingReceiptImg) return;
+    setSharingReceiptImg(true);
+    try {
+      const res = await shareOrDownloadReceiptImage(receiptObj, receiptWidth);
+      if (res?.mode === "downloaded") {
+        triggerToast?.(
+          isKm
+            ? "បានរក្សាទុករូបភាពវិក្កយបត្រ (PNG)!"
+            : "Receipt PNG image saved!",
+          "success",
+        );
+      }
+    } catch (err) {
+      triggerToast?.(
+        err?.message || "Could not export receipt image",
+        "error",
+      );
+    } finally {
+      setSharingReceiptImg(false);
     }
   };
 
@@ -2371,6 +2398,18 @@ export default function PosCashierTab({
                       className="flex-1"
                     >
                       <FiPrinter size={15} /> {t("pos.print_receipt", "Print Receipt")}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      loading={sharingReceiptImg}
+                      onClick={() => handleShareReceiptImage(completedReceipt)}
+                      title={
+                        isKm
+                          ? "ចែករំលែក ឬរក្សាទុកវិក្កយបត្រជា PNG"
+                          : "Share / Save Receipt PNG"
+                      }
+                    >
+                      <FiShare2 size={15} /> PNG
                     </Button>
                     {printerStatus.bleSupported && (
                       <Button

@@ -556,10 +556,14 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
 
   if (receipt?.paymentMethod) {
     drawDash();
+    const extraLabel = receipt.creditCustomer
+      ? ` (${receipt.creditCustomer})`
+      : receipt.bankName
+        ? ` (${receipt.bankName})`
+        : "";
     drawSummaryLine(
       "Payment:",
-      String(receipt.paymentMethod).toUpperCase() +
-        (receipt.creditCustomer ? ` (${receipt.creditCustomer})` : ""),
+      String(receipt.paymentMethod).toUpperCase() + extraLabel,
       false,
       smallFontSize,
     );
@@ -711,12 +715,198 @@ export async function printBarcodeLabelsBluetooth(
   }
 }
 
+export async function shareOrDownloadReceiptImage(receipt, paperWidth = "80mm") {
+  if (typeof document === "undefined") return { mode: "unsupported" };
+  if (document?.fonts?.ready) {
+    try {
+      await Promise.race([document.fonts.ready, sleep(500)]);
+    } catch {
+      // Proceed cleanly
+    }
+  }
+  const canvas = createReceiptCanvas(receipt, paperWidth);
+  const blob = await new Promise((resolve) =>
+    canvas.toBlob((b) => resolve(b), "image/png"),
+  );
+  if (!blob) throw new Error("Unable to render receipt PNG image.");
+
+  const safeId = String(receipt?.id || "receipt").replace(/[^a-zA-Z0-9_-]/g, "");
+  const fileName = `sophea-mart-${safeId || "receipt"}.png`;
+
+  try {
+    if (
+      typeof File !== "undefined" &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function"
+    ) {
+      const file = new File([blob], fileName, { type: "image/png" });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: `Sophea Mart #${receipt?.id || "POS"}`,
+          files: [file],
+        });
+        return { mode: "shared", fileName };
+      }
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      return { mode: "cancelled", fileName };
+    }
+    // Fall back to direct image download if Share API fails
+  }
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { mode: "downloaded", fileName };
+}
+
+export function isMobilePrintEnvironment() {
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return false;
+  }
+  const ua = navigator.userAgent || "";
+  const isMobileUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isIpadDesktopUa =
+    navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1;
+  const isStandalone =
+    Boolean(window.navigator?.standalone) ||
+    Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches);
+  return isMobileUa || isIpadDesktopUa || isStandalone;
+}
+
+let activeMobilePrintCleanup = null;
+
+function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
+  if (typeof activeMobilePrintCleanup === "function") {
+    activeMobilePrintCleanup();
+  }
+
+  const styleEl = document.createElement("style");
+  styleEl.id = "sophea-mobile-print-style";
+  styleEl.textContent = `
+    #sophea-mobile-print-root { display: none; }
+    @media print {
+      ${pageCss}
+      html, body {
+        margin: 0 !important;
+        padding: 0 !important;
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      body.sophea-printing-isolated > :not(#sophea-mobile-print-root) {
+        display: none !important;
+      }
+      body.sophea-printing-isolated #sophea-mobile-print-root {
+        display: block !important;
+        visibility: visible !important;
+        position: static !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        font-family: "Plus Jakarta Sans", "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif !important;
+      }
+      body.sophea-printing-isolated #sophea-mobile-print-root * {
+        visibility: visible !important;
+        box-sizing: border-box;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      ${bodyCss}
+    }
+  `;
+
+  const container = document.createElement("div");
+  container.id = "sophea-mobile-print-root";
+  container.setAttribute("aria-hidden", "true");
+  container.innerHTML = html;
+
+  document.head.appendChild(styleEl);
+  document.body.appendChild(container);
+  document.body.classList.add("sophea-printing-isolated");
+
+  let cleaned = false;
+  let fallbackTimer = null;
+  let armPointerTimer = null;
+  const printMql = window.matchMedia?.("print");
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (activeMobilePrintCleanup === cleanup) activeMobilePrintCleanup = null;
+    if (fallbackTimer) clearTimeout(fallbackTimer);
+    if (armPointerTimer) clearTimeout(armPointerTimer);
+    window.removeEventListener("afterprint", cleanup);
+    window.removeEventListener("pointerdown", cleanup);
+    if (printMql) {
+      if (typeof printMql.removeEventListener === "function") {
+        printMql.removeEventListener("change", onPrintMediaChange);
+      } else {
+        printMql.removeListener?.(onPrintMediaChange);
+      }
+    }
+    try {
+      document.body.classList.remove("sophea-printing-isolated");
+      container.remove();
+      styleEl.remove();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+
+  const onPrintMediaChange = (e) => {
+    if (!e.matches) cleanup();
+  };
+
+  activeMobilePrintCleanup = cleanup;
+  window.addEventListener("afterprint", cleanup, { once: true });
+  if (printMql) {
+    if (typeof printMql.addEventListener === "function") {
+      printMql.addEventListener("change", onPrintMediaChange);
+    } else {
+      printMql.addListener?.(onPrintMediaChange);
+    }
+  }
+  armPointerTimer = setTimeout(() => {
+    window.addEventListener("pointerdown", cleanup, { once: true });
+  }, 1200);
+  fallbackTimer = setTimeout(cleanup, 60000);
+
+  // Must invoke synchronously inside the user tap gesture for iOS Safari / Android Chrome!
+  try {
+    window.print();
+  } catch {
+    cleanup();
+  }
+}
+
 /**
- * Prints self-contained HTML inside a hidden iframe with exact @page dimensions.
- * Prevents extra blank pages, browser header/footer URLs, and background layout bleed.
+ * Prints self-contained HTML with exact @page dimensions.
+ * Uses synchronous top-level print on smartphones/PWAs (iOS Safari & Android Chrome
+ * ignore hidden iframe prints), and an isolated iframe on desktop browsers.
  */
 export function printHtmlIsolated({ pageCss = "@page { margin: 0; }", bodyCss = "", html = "" }) {
   if (typeof document === "undefined") return;
+
+  if (isMobilePrintEnvironment()) {
+    printHtmlSynchronousTopLevel({ pageCss, bodyCss, html });
+    return;
+  }
 
   const existing = document.getElementById("sophea-isolated-print-frame");
   if (existing) existing.remove();

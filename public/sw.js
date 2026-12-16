@@ -1,5 +1,5 @@
 // Sophea Mart V1.0.0 — Offline Shell Service Worker (Production Only)
-const CACHE_NAME = "sophea-mart-shell-v6";
+const CACHE_NAME = "sophea-mart-shell-v7";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -7,6 +7,10 @@ const PRECACHE_URLS = [
   "/theme-init.js",
   "/Logo%20Light.png",
   "/Logo%20Dark.jpeg",
+  "/icons/apple-touch-icon-light.png",
+  "/icons/apple-touch-icon-dark.png",
+  "/icons/icon-light-192.png",
+  "/icons/icon-dark-192.png",
 ];
 
 self.addEventListener("install", (event) => {

@@ -21,6 +21,7 @@ import {
   FiPrinter,
   FiBluetooth,
   FiSend,
+  FiShare2,
 } from "react-icons/fi";
 import { QRCodeSVG } from "qrcode.react";
 import Button from "../ui/Button";
@@ -38,6 +39,7 @@ import {
   savePrinterPrefs,
   printTestBluetoothReceipt,
   printReceiptSystem,
+  shareOrDownloadReceiptImage,
 } from "../../utils/thermalPrinter";
 import { supabase } from "../../services/supabase";
 import { analyticsApi } from "../../services/analyticsApi";
@@ -967,6 +969,40 @@ export default function SettingsTab({
               {isKm
                 ? `សាកល្បងបោះពុម្ព (${printerPrefs.paperWidth})`
                 : `Test System Print (${printerPrefs.paperWidth})`}
+            </Button>
+            <Button
+              small
+              variant="secondary"
+              onClick={() =>
+                shareOrDownloadReceiptImage(
+                  {
+                    id: "TEST-PNG",
+                    date: new Date().toLocaleString("en-US", {
+                      timeZone: "Asia/Phnom_Penh",
+                    }),
+                    cashier: userEmail || "Admin",
+                    paymentMethod: "cash",
+                    items: [
+                      { name: "Angkor Beer 330ml / ស្រាបៀរអង្គរ", qty: 2, price: 0.75 },
+                      { name: "ម្សៅស៊ុប ត្រីក្រហម 145g", qty: 1, price: 0.75 },
+                    ],
+                    totalUsd: 2.25,
+                  },
+                  printerPrefs.paperWidth,
+                ).then((res) => {
+                  if (res?.mode === "downloaded") {
+                    triggerToast?.(
+                      isKm
+                        ? "បានរក្សាទុករូបភាពវិក្កយបត្រសាកល្បង (PNG)!"
+                        : "Test receipt PNG saved!",
+                      "success",
+                    );
+                  }
+                })
+              }
+            >
+              <FiShare2 size={13} />{" "}
+              {isKm ? "ចែករំលែក / រក្សាទុក PNG" : "Share / Save PNG"}
             </Button>
           </div>
 

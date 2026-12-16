@@ -4,13 +4,7 @@ export const ThemeContext = createContext(null);
 
 const STORAGE_KEY = "sophea_admin_theme";
 
-function getInitialTheme() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch {
-    // Ignore storage restriction
-  }
+function getSystemTheme() {
   if (
     typeof window !== "undefined" &&
     window.matchMedia?.("(prefers-color-scheme: dark)").matches
@@ -20,8 +14,53 @@ function getInitialTheme() {
   return "light";
 }
 
+function getInitialTheme() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Ignore storage restriction
+  }
+  return getSystemTheme();
+}
+
+function persistThemePreference(nextTheme) {
+  try {
+    // If user returns to matching the device's OS theme, clear manual override
+    // so the app keeps following automatic device Dark/Light switches.
+    if (nextTheme === getSystemTheme()) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, nextTheme);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export function ThemeProvider({ children }) {
   const [theme, setThemeState] = useState(getInitialTheme);
+
+  // Live-follow device OS Dark/Light mode changes automatically
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleOsThemeChange = (e) => {
+      const nextSystemTheme = e.matches ? "dark" : "light";
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage error
+      }
+      setThemeState(nextSystemTheme);
+    };
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", handleOsThemeChange);
+      return () => media.removeEventListener("change", handleOsThemeChange);
+    }
+    media.addListener?.(handleOsThemeChange);
+    return () => media.removeListener?.(handleOsThemeChange);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -33,17 +72,19 @@ export function ThemeProvider({ children }) {
     root.style.colorScheme = theme;
 
     const isDark = theme === "dark";
-    const iconHref = isDark ? "/Logo Dark.jpeg" : "/Logo Light.png";
-    const iconType = isDark ? "image/jpeg" : "image/png";
+    const iconHref = isDark ? "/icons/icon-dark-192.png" : "/icons/icon-light-192.png";
+    const appleHref = isDark
+      ? "/icons/apple-touch-icon-dark.png"
+      : "/icons/apple-touch-icon-light.png";
 
     const icon = document.querySelector('link[rel="icon"]');
     if (icon) {
       icon.setAttribute("href", iconHref);
-      icon.setAttribute("type", iconType);
+      icon.setAttribute("type", "image/png");
     }
     const appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
     if (appleIcon) {
-      appleIcon.setAttribute("href", iconHref);
+      appleIcon.setAttribute("href", appleHref);
     }
     const manifestLink = document.querySelector('link[rel="manifest"]');
     if (manifestLink) {
@@ -65,20 +106,19 @@ export function ThemeProvider({ children }) {
       document.head.appendChild(metaTheme);
     }
     metaTheme.setAttribute("content", isDark ? "#0f172a" : "#f8fafc");
-
-    try {
-      localStorage.setItem(STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage error
-    }
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
-    setThemeState((prev) => (prev === "dark" ? "light" : "dark"));
+    setThemeState((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      persistThemePreference(next);
+      return next;
+    });
   }, []);
 
   const setTheme = useCallback((nextTheme) => {
     if (nextTheme === "light" || nextTheme === "dark") {
+      persistThemePreference(nextTheme);
       setThemeState(nextTheme);
     }
   }, []);

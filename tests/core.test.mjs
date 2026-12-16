@@ -207,25 +207,56 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     assert.equal(txt.includes("Dark Mart.jpeg"), false, `Deleted logo referenced in ${rel}`);
   }
 
-  // Verify dark/light PWA icon sync (apple-touch-icon + manifest-dark.json)
+  // Verify exact PNG PWA icons exist & dark/light manifests reference them cleanly
+  for (const iconRel of [
+    "public/icons/apple-touch-icon-light.png",
+    "public/icons/apple-touch-icon-dark.png",
+    "public/icons/icon-light-192.png",
+    "public/icons/icon-light-512.png",
+    "public/icons/icon-dark-192.png",
+    "public/icons/icon-dark-512.png",
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, iconRel)), true, `Missing ${iconRel}`);
+  }
   const manifestDark = JSON.parse(
     fs.readFileSync(path.join(ROOT, "public/manifest-dark.json"), "utf8"),
   );
   assert.ok(
-    manifestDark.icons.every((ic) => ic.src === "/Logo Dark.jpeg"),
-    "manifest-dark.json must reference /Logo Dark.jpeg",
+    manifestDark.icons.every((ic) => ic.src.startsWith("/icons/icon-dark-") && ic.type === "image/png"),
+    "manifest-dark.json must reference dark PNG icons in /icons/",
   );
   for (const themeFile of ["public/theme-init.js", "src/context/ThemeContext.jsx"]) {
     const txt = fs.readFileSync(path.join(ROOT, themeFile), "utf8");
     assert.ok(txt.includes("apple-touch-icon"), `${themeFile} must sync apple-touch-icon`);
     assert.ok(txt.includes("manifest-dark.json"), `${themeFile} must sync dark manifest`);
   }
+  const themeCtx = fs.readFileSync(
+    path.join(ROOT, "src/context/ThemeContext.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    themeCtx.includes("addEventListener") && themeCtx.includes("prefers-color-scheme: dark"),
+    "ThemeContext must listen to live OS prefers-color-scheme changes",
+  );
 
-  // Ensure mobile anti-zoom 16px input guard is present in base CSS
+  // Ensure mobile anti-zoom 16px input guard & isolated mobile print CSS are present
   const baseCss = fs.readFileSync(path.join(ROOT, "src/style.css"), "utf8");
   assert.ok(
     baseCss.includes("font-size: 16px !important"),
     "Missing mobile 16px input anti-zoom rule in src/style.css",
+  );
+  assert.ok(
+    baseCss.includes("sophea-printing-isolated"),
+    "Missing isolated mobile print rule in src/style.css",
+  );
+  const thermalSrc = fs.readFileSync(
+    path.join(ROOT, "src/utils/thermalPrinter.js"),
+    "utf8",
+  );
+  assert.ok(
+    thermalSrc.includes("printHtmlSynchronousTopLevel") &&
+      thermalSrc.includes("shareOrDownloadReceiptImage"),
+    "thermalPrinter must expose mobile synchronous print & PNG share helpers",
   );
 });
 

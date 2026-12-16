@@ -14,9 +14,13 @@ import {
 } from "../../utils/thermalPrinter";
 
 let bwipLoader = null;
+let bwipCached = null;
 function loadBwipJs() {
   if (!bwipLoader) {
-    bwipLoader = import("bwip-js").then((mod) => mod?.default || mod);
+    bwipLoader = import("bwip-js").then((mod) => {
+      bwipCached = mod?.default || mod;
+      return bwipCached;
+    });
   }
   return bwipLoader;
 }
@@ -82,6 +86,7 @@ export default function BarcodeLabelPrinter({ open, onClose, products = [] }) {
 
   useEffect(() => {
     if (!open) return;
+    loadBwipJs().catch(() => {});
     const init = {};
     products.forEach((p) => {
       init[p.id] = 1;
@@ -102,46 +107,52 @@ export default function BarcodeLabelPrinter({ open, onClose, products = [] }) {
     return list;
   }, [products, copiesMap]);
 
-  const handlePrintSystem = async () => {
-    if (!expandedLabels.length || printingSys) return;
-    setPrintingSys(true);
-    try {
-      const bwipjs = await loadBwipJs();
-      const uniqueCodes = Array.from(new Set(expandedLabels.map((l) => l.code)));
-      const renderedImages = new Map();
+  const renderAndPrintSystem = (bwipjs) => {
+    const uniqueCodes = Array.from(new Set(expandedLabels.map((l) => l.code)));
+    const renderedImages = new Map();
 
-      for (const code of uniqueCodes) {
-        const offscreen = document.createElement("canvas");
-        try {
-          bwipjs.toCanvas(offscreen, {
-            bcid: "code128",
-            text: String(code),
-            scale: 3,
-            height: 11,
-            includetext: true,
-            textxalign: "center",
-            textsize: 10,
-            paddingwidth: 6,
-            paddingheight: 2,
-            backgroundcolor: "ffffff",
-          });
-          renderedImages.set(code, offscreen.toDataURL("image/png"));
-        } catch {
-          // Leave text fallback if barcode encoding throws
-        }
+    for (const code of uniqueCodes) {
+      const offscreen = document.createElement("canvas");
+      try {
+        bwipjs.toCanvas(offscreen, {
+          bcid: "code128",
+          text: String(code),
+          scale: 3,
+          height: 11,
+          includetext: true,
+          textxalign: "center",
+          textsize: 10,
+          paddingwidth: 6,
+          paddingheight: 2,
+          backgroundcolor: "ffffff",
+        });
+        renderedImages.set(code, offscreen.toDataURL("image/png"));
+      } catch {
+        // Leave text fallback if barcode encoding throws
       }
-
-      printBarcodeSheetSystem({
-        labels: expandedLabels,
-        labelWidth,
-        showStoreName,
-        showSize,
-        showKhr,
-        renderedImages,
-      });
-    } finally {
-      setPrintingSys(false);
     }
+
+    printBarcodeSheetSystem({
+      labels: expandedLabels,
+      labelWidth,
+      showStoreName,
+      showSize,
+      showKhr,
+      renderedImages,
+    });
+  };
+
+  const handlePrintSystem = () => {
+    if (!expandedLabels.length || printingSys) return;
+    // Keep print 100% synchronous when bwip-js is already preloaded so iOS/Android tap gesture stays valid
+    if (bwipCached) {
+      renderAndPrintSystem(bwipCached);
+      return;
+    }
+    setPrintingSys(true);
+    loadBwipJs()
+      .then((bwipjs) => renderAndPrintSystem(bwipjs))
+      .finally(() => setPrintingSys(false));
   };
 
   const handlePrintBluetooth = async () => {

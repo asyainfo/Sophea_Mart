@@ -84,25 +84,34 @@
     min-height: 0 !important;
     overflow: visible !important;
     background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
   }
   .no-print {
     display: none !important;
   }
-  body * {
+  body.sophea-printing-isolated > :not(#sophea-mobile-print-root) {
+    display: none !important;
+  }
+  body.sophea-printing-isolated #sophea-mobile-print-root,
+  body.sophea-printing-isolated #sophea-mobile-print-root * {
+    visibility: visible !important;
+  }
+  body:not(.sophea-printing-isolated) * {
     visibility: hidden;
   }
-  #thermal-receipt,
-  #thermal-receipt *,
-  #pos-printable-receipt,
-  #pos-printable-receipt *,
-  #barcode-labels-print-sheet,
-  #barcode-labels-print-sheet *,
-  #financial-report-print,
-  #financial-report-print *,
-  #purchase-order-print-sheet,
-  #purchase-order-print-sheet *,
-  #stock-receive-print-sheet,
-  #stock-receive-print-sheet * {
+  body:not(.sophea-printing-isolated) #thermal-receipt,
+  body:not(.sophea-printing-isolated) #thermal-receipt *,
+  body:not(.sophea-printing-isolated) #pos-printable-receipt,
+  body:not(.sophea-printing-isolated) #pos-printable-receipt *,
+  body:not(.sophea-printing-isolated) #barcode-labels-print-sheet,
+  body:not(.sophea-printing-isolated) #barcode-labels-print-sheet *,
+  body:not(.sophea-printing-isolated) #financial-report-print,
+  body:not(.sophea-printing-isolated) #financial-report-print *,
+  body:not(.sophea-printing-isolated) #purchase-order-print-sheet,
+  body:not(.sophea-printing-isolated) #purchase-order-print-sheet *,
+  body:not(.sophea-printing-isolated) #stock-receive-print-sheet,
+  body:not(.sophea-printing-isolated) #stock-receive-print-sheet * {
     visibility: visible;
   }
   #financial-report-print,
@@ -114,5 +123,15 @@
     width: 100%;
     background: #ffffff !important;
     color: #0f172a !important;
+  }
+  .dark #financial-report-print,
+  .dark #financial-report-print > div,
+  .dark #financial-report-print section,
+  .dark #financial-report-print table,
+  .dark #financial-report-print th,
+  .dark #financial-report-print td {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
   }
 }

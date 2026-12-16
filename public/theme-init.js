@@ -19,17 +19,19 @@
     root.style.colorScheme = theme;
 
     var isDark = theme === "dark";
-    var iconHref = isDark ? "/Logo Dark.jpeg" : "/Logo Light.png";
-    var iconType = isDark ? "image/jpeg" : "image/png";
+    var iconHref = isDark ? "/icons/icon-dark-192.png" : "/icons/icon-light-192.png";
+    var appleHref = isDark
+      ? "/icons/apple-touch-icon-dark.png"
+      : "/icons/apple-touch-icon-light.png";
 
     var icon = document.querySelector('link[rel="icon"]');
     if (icon) {
       icon.setAttribute("href", iconHref);
-      icon.setAttribute("type", iconType);
+      icon.setAttribute("type", "image/png");
     }
     var appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
     if (appleIcon) {
-      appleIcon.setAttribute("href", iconHref);
+      appleIcon.setAttribute("href", appleHref);
     }
     var manifestLink = document.querySelector('link[rel="manifest"]');
     if (manifestLink) {

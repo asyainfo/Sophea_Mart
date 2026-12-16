@@ -6,6 +6,7 @@ import {
   FiClock,
   FiPrinter,
   FiBluetooth,
+  FiShare2,
 } from "react-icons/fi";
 import { supabase } from "../../services/supabase";
 import { useStore } from "../../hooks/useStore";
@@ -20,6 +21,7 @@ import {
   printReceiptSystem,
   printReceiptBluetooth,
   connectBluetoothPrinter,
+  shareOrDownloadReceiptImage,
 } from "../../utils/thermalPrinter";
 import { useTranslation } from "react-i18next";
 
@@ -35,6 +37,7 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
   const [printerPrefs, setPrinterPrefs] = useState(() => loadPrinterPrefs());
   const [printerStatus, setPrinterStatus] = useState(() => getPrinterStatus());
   const [printingBt, setPrintingBt] = useState(false);
+  const [sharingImg, setSharingImg] = useState(false);
 
   useEffect(() => {
     const syncPrinter = () => {
@@ -175,6 +178,37 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
     }
   };
 
+  const handleShareReceiptImage = async () => {
+    if (sharingImg) return;
+    setSharingImg(true);
+    try {
+      const res = await shareOrDownloadReceiptImage(receiptPayload, receiptWidth);
+      if (res?.mode === "downloaded") {
+        window.dispatchEvent(
+          new CustomEvent("global-toast", {
+            detail: {
+              message: isKm
+                ? "បានរក្សាទុករូបភាពវិក្កយបត្រ (PNG)!"
+                : "Receipt PNG image saved!",
+              type: "success",
+            },
+          }),
+        );
+      }
+    } catch (err) {
+      window.dispatchEvent(
+        new CustomEvent("global-toast", {
+          detail: {
+            message: err?.message || "Could not export receipt image",
+            type: "error",
+          },
+        }),
+      );
+    } finally {
+      setSharingImg(false);
+    }
+  };
+
   return (
     <>
 
@@ -193,7 +227,7 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
                 {t("order_modal.items_purchased", "Items Purchased")}
               </h3>
               <span className="ml-auto px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 text-xs font-bold">
-                {totalQuantitiesCount} items
+                {totalQuantitiesCount} {t("pos.items_unit", "items")}
               </span>
             </div>
 
@@ -276,14 +310,26 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
 
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-950/40 text-sm">
                 <div className="flex items-center justify-between px-4 py-3">
-                  <span className="text-slate-500 dark:text-slate-400">Method</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {t("order_modal.method", "Method").replace(/:$/, "")}
+                  </span>
                   <span className="font-semibold capitalize text-slate-900 dark:text-white">
-                    {order.payment_method || "Cash"}
+                    {order.payment_method === "bank"
+                      ? isKm
+                        ? "ធនាគារ / KHQR"
+                        : "Bank / KHQR"
+                      : order.payment_method === "credit"
+                        ? isKm
+                          ? "កត់ជំពាក់"
+                          : "Credit"
+                        : t("order_modal.cash", "Cash")}
                     {order.bank_name ? ` (${order.bank_name})` : ""}
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-4 py-3">
-                  <span className="text-slate-500 dark:text-slate-400">Status</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {t("order_modal.status", "Status").replace(/:$/, "")}
+                  </span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
                       order.status === "voided"
@@ -294,12 +340,18 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
                     }`}
                   >
                     {order.status === "completed" ? <FiCheckCircle size={12} /> : <FiClock size={12} />}
-                    {order.status}
+                    {order.status === "voided"
+                      ? t("admin.orders_tab.voided", "Voided")
+                      : order.status === "completed"
+                        ? t("order_modal.status_val.completed", "Completed")
+                        : t("order_modal.status_val.pending", "Pending")}
                   </span>
                 </div>
                 {order.phone_number && (
                   <div className="flex items-center justify-between px-4 py-3">
-                    <span className="text-slate-500 dark:text-slate-400">Phone</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {t("order_modal.phone", "Phone").replace(/:$/, "")}
+                    </span>
                     <span className="font-semibold text-slate-900 dark:text-white">
                       {order.phone_number}
                     </span>
@@ -310,7 +362,7 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
               {order.payment_method === "bank" && receiptImageUrl ? (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-slate-950">
                   <div className="px-3 py-2 text-xs font-bold text-center border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
-                    Customer Receipt Upload
+                    {t("order_modal.receipt_upload", "Customer Receipt Upload")}
                   </div>
                   <a href={receiptImageUrl} target="_blank" rel="noreferrer" className="block p-2">
                     <img
@@ -322,7 +374,7 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
                 </div>
               ) : order.payment_method === "bank" ? (
                 <div className="p-6 text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-400">
-                  No receipt uploaded.
+                  {t("order_modal.no_receipt", "No receipt uploaded.")}
                 </div>
               ) : null}
             </div>
@@ -360,6 +412,15 @@ export default function OrderDetailsModal({ open, onClose, orderId }) {
                 >
                   <FiPrinter size={16} />
                   {t("order_modal.print", "Print Receipt")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={sharingImg}
+                  onClick={handleShareReceiptImage}
+                  title={isKm ? "ចែករំលែក ឬរក្សាទុកជារូបភាព PNG" : "Share / Save Receipt PNG"}
+                >
+                  <FiShare2 size={15} />
+                  PNG
                 </Button>
                 {printerStatus.bleSupported && (
                   <Button
