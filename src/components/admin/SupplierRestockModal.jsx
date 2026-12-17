@@ -100,7 +100,7 @@ export default function SupplierRestockModal({
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
     const lines = [
-      `📦 <b>SOPHEA MART — បញ្ជីកុម្ម៉ង់ទិញស្តុក (${poNumber})</b>`,
+      `🛒 <b>[SOPHEA MART] — បញ្ជីកុម្ម៉ង់ទិញស្តុក (${poNumber})</b>`,
     ];
     for (const [supplier, items] of filteredGroups) {
       const khSupplier =

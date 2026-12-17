@@ -616,5 +616,22 @@
   "shift": {
     "open_badge": "កំពុងបើកវេន",
     "start_btn": "បើកវេន"
+  },
+  "workspace": {
+    "mart": "ម៉ាត",
+    "depot": "ដេប៉ូ សុខលាង",
+    "depot_sub": "ដេប៉ូ សុខលាង • 012 239 140",
+    "depot_title": "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង",
+    "switch_to_mart": "ប្តូរទៅ Sophea Mart",
+    "switch_to_depot": "ប្តូរទៅដេប៉ូ សុខលាង"
+  },
+  "depot": {
+    "tabs": {
+      "materials": "សម្ភារៈ & តម្លៃ",
+      "invoices": "សម្រង់តម្លៃ & លក់",
+      "deliveries": "ដឹកជញ្ជូន & ផ្ញើទុក",
+      "contractors": "មេជាង & បញ្ជីជំពាក់",
+      "reports": "របាយការណ៍ដេប៉ូ"
+    }
   }
 }

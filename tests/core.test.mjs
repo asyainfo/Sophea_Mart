@@ -34,6 +34,22 @@ import {
   escapePrintHtml,
   rgbaToEscPosRaster,
 } from "../src/utils/thermalPrinter.js";
+import {
+  getDepotTierUnitPrice,
+  getMaterialSaleOptions,
+  computeDepotLineItem,
+  computeDepotOrderTotals,
+  applyDeliveryTripToOrderItems,
+  computeContractorAccountSummary,
+  lookupDeliveryZoneFee,
+  computeWeightedAverageCost,
+  generateDepotDocId,
+  DEFAULT_PREY_VENG_ZONE_FEES,
+} from "../src/utils/depot.js";
+import {
+  DEPOT_CATEGORIES,
+  getDepotCategoryLabel,
+} from "../src/data/depotCategories.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -587,4 +603,220 @@ test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", (
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.ok(src.includes(expectedKhmer), `Missing Khmer Telegram text in ${rel}`);
   }
+});
+
+test("Cambodian Construction Depot multi-unit pricing, partial deliveries & contractor credit logic", () => {
+  assert.equal(DEPOT_CATEGORIES.length, 12);
+  assert.equal(getDepotCategoryLabel("ស៊ីម៉ង់ត៍ & កំបោរ", "en"), "Cement & Mortar");
+  assert.equal(getDepotCategoryLabel("ស៊ីម៉ង់ត៍ & កំបោរ", "km"), "ស៊ីម៉ង់ត៍ & កំបោរ");
+
+  const cement = {
+    id: 101,
+    name: "Camel Cement 50kg",
+    base_unit: "បាវ",
+    bulk_unit: "តោន",
+    units_per_bulk: 20,
+    cost_usd: 4.35,
+    retail_price_usd: 4.85,
+    contractor_price_usd: 4.65,
+    wholesale_price_usd: 4.55,
+    bulk_price_usd: 91,
+  };
+
+  // Tier prices + bulk ton conversion (1 Ton = 20 Bags)
+  assert.equal(getDepotTierUnitPrice(cement, "retail", "base"), 4.85);
+  assert.equal(getDepotTierUnitPrice(cement, "contractor", "base"), 4.65);
+  assert.equal(getDepotTierUnitPrice(cement, "wholesale", "base"), 4.55);
+  assert.equal(getDepotTierUnitPrice(cement, "wholesale", "bulk"), 91);
+  assert.equal(getDepotTierUnitPrice(cement, "contractor", "bulk"), 93); // 4.65 * 20
+
+  // Line item with 5 Tons (= 100 Bags) + cost-floor warning check
+  const line = computeDepotLineItem({
+    material: cement,
+    unitMode: "bulk",
+    qty: 5,
+    priceTier: "contractor",
+  });
+  assert.equal(line.conversion, 20);
+  assert.equal(line.base_qty_ordered, 100);
+  assert.equal(line.line_total_usd, 465);
+  assert.equal(line.is_below_cost, false);
+
+  const lossLine = computeDepotLineItem({
+    material: cement,
+    unitMode: "base",
+    qty: 10,
+    priceTier: "contractor",
+    customUnitPrice: 4.0, // below cost 4.35
+  });
+  assert.equal(lossLine.is_below_cost, true);
+
+  // Order totals with delivery fee + 50% deposit + KHR rounding
+  const totals = computeDepotOrderTotals({
+    items: [line],
+    discountUsd: 5,
+    deliveryFeeUsd: 15,
+    paidUsd: 200,
+    exchangeRate: 4000,
+  });
+  assert.equal(totals.subtotalUsd, 465);
+  assert.equal(totals.totalUsd, 475);
+  assert.equal(totals.totalKhr, 1900000);
+  assert.equal(totals.balanceDueUsd, 275);
+  assert.equal(totals.grossProfitUsd, 25); // (465 - 5) - (100 * 4.35) = 25
+
+  // Multi-trip partial deliveries: 5 Tons ordered -> Trip #1 sends 1.5 Tons (30 bags) -> Trip #2 capped at remaining 3.5 Tons (70 bags)
+  const trip1 = applyDeliveryTripToOrderItems([line], { 0: 1.5 });
+  assert.equal(trip1.deliveryStatus, "partial");
+  assert.equal(trip1.tripItems[0].qty_sent, 1.5);
+  assert.equal(trip1.tripItems[0].base_qty_sent, 30);
+  assert.equal(trip1.stockDeductions[0].delta_base_qty, -30);
+  assert.equal(trip1.totalRemainingAfter, 3.5);
+
+  const trip2 = applyDeliveryTripToOrderItems(trip1.updatedItems, { 0: 10 }); // Over-request safely capped at 3.5
+  assert.equal(trip2.deliveryStatus, "delivered");
+  assert.equal(trip2.tripItems[0].qty_sent, 3.5);
+  assert.equal(trip2.stockDeductions[0].delta_base_qty, -70);
+  assert.equal(trip2.totalRemainingAfter, 0);
+
+  // Contractor credit limit warning
+  const custSummary = computeContractorAccountSummary(
+    { id: 7, name: "Contractor Sok", credit_limit_usd: 250 },
+    [
+      {
+        id: "DP-1",
+        doc_type: "invoice",
+        status: "confirmed",
+        customer_id: 7,
+        total_usd: 475,
+        paid_usd: 200,
+        delivery_status: "partial",
+      },
+    ],
+  );
+  assert.equal(custSummary.balanceDueUsd, 275);
+  assert.equal(custSummary.isOverLimit, true);
+  assert.equal(custSummary.heldDeliveryCount, 1);
+
+  // Verify standalone Supabase migration SQL exists with RLS & atomic stock RPC
+  const depotSql = fs.readFileSync(path.join(ROOT, "supabase/depot_v1.sql"), "utf8");
+  assert.ok(depotSql.includes("CREATE TABLE IF NOT EXISTS public.depot_materials"));
+  assert.ok(depotSql.includes("CREATE TABLE IF NOT EXISTS public.depot_deliveries"));
+  assert.ok(depotSql.includes("price_sections"));
+  assert.ok(depotSql.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(depotSql.includes("depot_adjust_material_stock"));
+
+  // Custom measurement sections (e.g. Sand 1 m³, Small Truck 2.5 m³, Dump Truck 5 m³)
+  const sand = {
+    id: 202,
+    name: "ខ្សាច់ចាក់បេតុង",
+    base_unit: "ម៉ែត្រគូប",
+    cost_usd: 11,
+    retail_price_usd: 15,
+    price_sections: [
+      { id: "m3", label: "១ ម៉ែត្រគូប (1 m³)", factor: 1, retail_usd: 15, contractor_usd: 14, wholesale_usd: 13.5 },
+      { id: "truck-sm", label: "១ ឡានតូច (2.5 m³)", factor: 2.5, retail_usd: 35, contractor_usd: 33, wholesale_usd: 32 },
+      { id: "truck-lg", label: "១ ឡានបែន (5 m³)", factor: 5, retail_usd: 68, contractor_usd: 64, wholesale_usd: 62 },
+    ],
+  };
+  const opts = getMaterialSaleOptions(sand);
+  assert.equal(opts.length, 3);
+  const truckLine = computeDepotLineItem({
+    material: sand,
+    sectionId: "truck-sm",
+    qty: 2,
+    priceTier: "contractor",
+  });
+  assert.equal(truckLine.sale_unit, "១ ឡានតូច (2.5 m³)");
+  assert.equal(truckLine.unit_price_usd, 33);
+  assert.equal(truckLine.base_qty_ordered, 5); // 2 × 2.5 m³
+  assert.equal(truckLine.line_total_usd, 66);
+  assert.equal(truckLine.is_below_cost, false);
+
+  // Verify Sokleang Depot branding, phone 012 239 140, Mart/Depot Telegram tags & Prey Veng gazetteer
+  const depotPrinterSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.ok(depotPrinterSrc.includes("សុខលាង") && depotPrinterSrc.includes("012 239 140"));
+  assert.ok(depotPrinterSrc.includes("[ដេប៉ូ សុខលាង • SOKLEANG DEPOT]"));
+  assert.equal(depotPrinterSrc.includes("សុភា"), false);
+
+  const dailyApiSrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  assert.ok(dailyApiSrc.includes("[SOPHEA MART]"));
+  assert.ok(dailyApiSrc.includes("[ដេប៉ូ សុខលាង • SOKLEANG DEPOT]"));
+
+  const provinces = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "public/data/kh-geo/provinces.json"), "utf8"),
+  );
+  assert.equal(provinces.length, 25);
+  const pv = provinces.find((p) => p.id === "prey_veng");
+  assert.ok(pv && pv.d >= 12 && pv.cm >= 112 && pv.v >= 1100);
+  const pvDistricts = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "public/data/kh-geo/prey_veng.json"), "utf8"),
+  );
+  assert.equal(pvDistricts.length, pv.d);
+});
+
+test("Sokleang Depot zone delivery fees, weighted average cost & stock-in schema", () => {
+  // All 13 Prey Veng districts + other fallback exist
+  assert.equal(Object.keys(DEFAULT_PREY_VENG_ZONE_FEES).length, 14);
+
+  // Match by Prey Veng district code
+  const baPhnum = lookupDeliveryZoneFee({}, { districtCode: "1401" });
+  assert.equal(baPhnum.matchedKey, "1401");
+  assert.equal(baPhnum.feeUsd, 10);
+
+  // Custom store fee override takes precedence
+  const customKrong = lookupDeliveryZoneFee(
+    { "1410": { ...DEFAULT_PREY_VENG_ZONE_FEES["1410"], feeUsd: 7.5 } },
+    { districtCode: "1410" },
+  );
+  assert.equal(customKrong.feeUsd, 7.5);
+
+  // Match by Khmer address string (e.g., contractor saved address)
+  const peamRo = lookupDeliveryZoneFee(
+    {},
+    { addressText: "ភូមិ១, ឃុំព្រែកខ្សាយ, ស្រុកពាមរក៍, ខេត្តព្រៃវែង" },
+  );
+  assert.equal(peamRo.matchedKey, "1407");
+  assert.equal(peamRo.feeUsd, 12);
+
+  // Fallback for other provinces
+  const otherProv = lookupDeliveryZoneFee({}, { addressText: "រាជធានីភ្នំពេញ" });
+  assert.equal(otherProv.matchedKey, "other");
+  assert.equal(otherProv.feeUsd, 20);
+
+  // Moving Weighted Average Cost on truckload stock-in
+  assert.equal(
+    computeWeightedAverageCost({
+      currentStock: 100,
+      currentCostUsd: 4.0,
+      addedBaseQty: 100,
+      newBaseUnitCostUsd: 5.0,
+    }),
+    4.5,
+  );
+  assert.equal(
+    computeWeightedAverageCost({
+      currentStock: 0,
+      currentCostUsd: 3.5,
+      addedBaseQty: 400,
+      newBaseUnitCostUsd: 4.8,
+    }),
+    4.8,
+  );
+  assert.equal(
+    computeWeightedAverageCost({
+      currentStock: 50,
+      currentCostUsd: 6.25,
+      addedBaseQty: 0,
+      newBaseUnitCostUsd: 9.0,
+    }),
+    6.25,
+  );
+
+  // Receipt document ID & SQL schema verification
+  assert.ok(generateDepotDocId("receipt").startsWith("IN-"));
+  const depotSql = fs.readFileSync(path.join(ROOT, "supabase/depot_v1.sql"), "utf8");
+  assert.ok(depotSql.includes("CREATE TABLE IF NOT EXISTS public.depot_stock_receipts"));
+  assert.ok(depotSql.includes("depot_stock_receipts_staff_select"));
+  assert.ok(depotSql.includes("depot_stock_receipts_admin_delete"));
 });

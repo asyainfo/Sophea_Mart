@@ -1,0 +1,884 @@
+import { useState, useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  FiPlus,
+  FiSearch,
+  FiEdit2,
+  FiTrash2,
+  FiCopy,
+  FiDownload,
+  FiCheck,
+  FiX,
+  FiPackage,
+  FiLayers,
+  FiTruck,
+} from "react-icons/fi";
+import Button from "../ui/Button";
+import ConfirmModal from "../ui/ConfirmModal";
+import DepotMaterialFormModal from "./DepotMaterialFormModal";
+import DepotStockInModal from "./DepotStockInModal";
+import {
+  DEPOT_CATEGORIES,
+  getDepotCategoryLabel,
+  getDepotCategoryClasses,
+  getDepotCategorySearchString,
+} from "../../data/depotCategories";
+import { getDepotStockHealth, getMaterialSaleOptions, round2 } from "../../utils/depot";
+import { fmt, fmtKHR } from "../../utils/currency";
+import { normalizeImageUrl } from "../../utils/product";
+import { sanitizeCsvCell } from "../../utils/security";
+import { depotApi } from "../../services/depotApi";
+
+const STARTER_CAMBODIA_MATERIALS = [
+  {
+    name: "ស៊ីម៉ង់ត៍ អូដ្ឋ 50kg (Camel Cement)",
+    sku: "CM-CAMEL-50",
+    category: "ស៊ីម៉ង់ត៍ & កំបោរ",
+    spec: "50kg",
+    brand: "Camel",
+    base_unit: "បាវ",
+    bulk_unit: "តោន",
+    units_per_bulk: 20,
+    stock_qty: 200,
+    low_stock_threshold: 40,
+    cost_usd: 4.35,
+    retail_price_usd: 4.85,
+    contractor_price_usd: 4.65,
+    wholesale_price_usd: 4.55,
+    bulk_price_usd: 91,
+  },
+  {
+    name: "ដែកថ្នាំងអំពៅ 12mm (Rebar SD390)",
+    sku: "RB-12MM",
+    category: "ដែកសំណង់ & ដែកទីប",
+    spec: "12mm × 11.7m",
+    brand: "V-Steel",
+    base_unit: "ដើម",
+    bulk_unit: "តោន",
+    units_per_bulk: 96,
+    stock_qty: 350,
+    low_stock_threshold: 50,
+    cost_usd: 6.4,
+    retail_price_usd: 7.2,
+    contractor_price_usd: 6.9,
+    wholesale_price_usd: 6.75,
+    bulk_price_usd: 650,
+  },
+  {
+    name: "ខ្សាច់ចាក់បេតុង (Coarse Sand)",
+    sku: "SD-CONC",
+    category: "ខ្សាច់ & ថ្ម",
+    spec: "ខ្សាច់គ្រើម",
+    base_unit: "ម៉ែត្រគូប",
+    bulk_unit: "ឡានតូច",
+    units_per_bulk: 2.5,
+    stock_qty: 45,
+    low_stock_threshold: 10,
+    cost_usd: 11.5,
+    retail_price_usd: 15,
+    contractor_price_usd: 14,
+    wholesale_price_usd: 13.5,
+    bulk_price_usd: 35,
+  },
+  {
+    name: "ថ្ម 1×2 ចាក់បេតុង (Gravel 1×2)",
+    sku: "GR-1X2",
+    category: "ខ្សាច់ & ថ្ម",
+    spec: "1×2 cm",
+    base_unit: "ម៉ែត្រគូប",
+    bulk_unit: "ឡានធំ",
+    units_per_bulk: 6,
+    stock_qty: 36,
+    low_stock_threshold: 10,
+    cost_usd: 15,
+    retail_price_usd: 19,
+    contractor_price_usd: 18,
+    wholesale_price_usd: 17.5,
+    bulk_price_usd: 105,
+  },
+  {
+    name: "ឥដ្ឋប្រហោង 4 រន្ធ (Hollow Clay Brick)",
+    sku: "BR-4H",
+    category: "ឥដ្ឋ & ក្បឿង",
+    spec: "8×8×18 cm",
+    base_unit: "ដុំ",
+    bulk_unit: "១,០០០ ដុំ",
+    units_per_bulk: 1000,
+    stock_qty: 12000,
+    low_stock_threshold: 2000,
+    cost_usd: 0.055,
+    retail_price_usd: 0.075,
+    contractor_price_usd: 0.068,
+    wholesale_price_usd: 0.065,
+    bulk_price_usd: 65,
+  },
+  {
+    name: "ស័ង្កសីពណ៌ 0.35mm (Color Roofing Sheet)",
+    sku: "RF-035",
+    category: "ស័ង្កសី & ដំបូល",
+    spec: "0.35mm × 1.07m",
+    brand: "ISI",
+    base_unit: "ម៉ែត្រ",
+    bulk_unit: "",
+    units_per_bulk: 1,
+    stock_qty: 180,
+    low_stock_threshold: 30,
+    cost_usd: 2.9,
+    retail_price_usd: 3.6,
+    contractor_price_usd: 3.35,
+    wholesale_price_usd: 3.2,
+    bulk_price_usd: null,
+  },
+];
+
+export default function DepotMaterialsTab({
+  materials = [],
+  isAdmin = false,
+  actorEmail = "",
+  onReload,
+  triggerToast,
+}) {
+  const { i18n } = useTranslation();
+  const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
+
+  const [search, setSearch] = useState("");
+  const [catFilter, setCatFilter] = useState("all");
+  const [stockFilter, setStockFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("default");
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingMat, setEditingMat] = useState(null);
+  const [stockInOpen, setStockInOpen] = useState(false);
+  const [stockInMatId, setStockInMatId] = useState(null);
+  const [deletingMat, setDeletingMat] = useState(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+
+  // Fast Inline Price Editor (just like Sophea Mart!)
+  const [priceEditId, setPriceEditId] = useState(null);
+  const [priceDraft, setPriceDraft] = useState({
+    retail: "",
+    contractor: "",
+    wholesale: "",
+    cost: "",
+  });
+  const [savingRowId, setSavingRowId] = useState(null);
+
+  const counts = useMemo(() => {
+    let healthy = 0;
+    let low = 0;
+    let out = 0;
+    for (const m of materials) {
+      const h = getDepotStockHealth(m);
+      if (h.status === "out") out += 1;
+      else if (h.status === "low") low += 1;
+      else if (h.status === "healthy") healthy += 1;
+    }
+    return { all: materials.length, healthy, low, out };
+  }, [materials]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = materials.filter((m) => {
+      if (catFilter !== "all" && m.category !== catFilter) return false;
+      const h = getDepotStockHealth(m);
+      if (stockFilter === "low" && h.status !== "low") return false;
+      if (stockFilter === "out" && h.status !== "out") return false;
+      if (stockFilter === "healthy" && h.status !== "healthy") return false;
+      if (!q) return true;
+      const haystack = [
+        m.name,
+        m.sku,
+        m.brand,
+        m.spec,
+        m.supplier,
+        m.base_unit,
+        m.bulk_unit,
+        getDepotCategorySearchString(m.category),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+
+    if (sortBy === "name") {
+      return [...list].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    }
+    if (sortBy === "price_asc") {
+      return [...list].sort((a, b) => Number(a.retail_price_usd) - Number(b.retail_price_usd));
+    }
+    if (sortBy === "price_desc") {
+      return [...list].sort((a, b) => Number(b.retail_price_usd) - Number(a.retail_price_usd));
+    }
+    if (sortBy === "stock_asc") {
+      return [...list].sort((a, b) => Number(a.stock_qty) - Number(b.stock_qty));
+    }
+    return list;
+  }, [materials, search, catFilter, stockFilter, sortBy]);
+
+  const handleQuickStockDelta = async (mat, delta) => {
+    if (savingRowId) return;
+    const nextQty = Math.max(0, round2(Number(mat.stock_qty || 0) + delta));
+    setSavingRowId(mat.id);
+    const { error } = await depotApi.updateMaterial(
+      mat.id,
+      { stock_qty: nextQty },
+      actorEmail,
+    );
+    setSavingRowId(null);
+    if (error) {
+      triggerToast?.(error.message || "Stock update failed", "error");
+      return;
+    }
+    onReload?.(true);
+  };
+
+  const openInlinePriceEdit = (mat) => {
+    setPriceEditId(mat.id);
+    setPriceDraft({
+      retail: String(mat.retail_price_usd ?? 0),
+      contractor: String(mat.contractor_price_usd ?? mat.retail_price_usd ?? 0),
+      wholesale: String(mat.wholesale_price_usd ?? mat.contractor_price_usd ?? 0),
+      cost: String(mat.cost_usd ?? 0),
+    });
+  };
+
+  const saveInlinePriceEdit = async (mat) => {
+    if (savingRowId) return;
+    const retail = Math.max(0, Number(priceDraft.retail || 0));
+    const contractor = Math.max(0, Number(priceDraft.contractor || retail));
+    const wholesale = Math.max(0, Number(priceDraft.wholesale || contractor));
+    const cost = Math.max(0, Number(priceDraft.cost || 0));
+    setSavingRowId(mat.id);
+    const { error } = await depotApi.updateMaterial(
+      mat.id,
+      {
+        retail_price_usd: retail,
+        contractor_price_usd: contractor,
+        wholesale_price_usd: wholesale,
+        cost_usd: cost,
+      },
+      actorEmail,
+    );
+    setSavingRowId(null);
+    if (error) {
+      triggerToast?.(error.message || "Price update failed", "error");
+      return;
+    }
+    setPriceEditId(null);
+    triggerToast?.(
+      isKm ? `បានកែតម្លៃ "${mat.name}" រួចរាល់!` : `Updated prices for "${mat.name}"`,
+      "success",
+    );
+    onReload?.(true);
+  };
+
+  const handleSeedStarterItems = async () => {
+    if (seeding || !isAdmin) return;
+    setSeeding(true);
+    try {
+      for (const item of STARTER_CAMBODIA_MATERIALS) {
+        await depotApi.addMaterial(item, actorEmail);
+      }
+      triggerToast?.(
+        isKm
+          ? "បានបញ្ចូលទំនិញគំរូគ្រឿងសំណង់ ៦ មុខរួចរាល់!"
+          : "Added 6 starter Cambodian construction materials!",
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = [
+      "ID",
+      "SKU",
+      "Name",
+      "Category",
+      "Spec",
+      "Brand",
+      "Base Unit",
+      "Bulk Unit",
+      "Units/Bulk",
+      "Stock",
+      "Cost USD",
+      "Retail USD",
+      "Contractor USD",
+      "Wholesale USD",
+      "Bulk Price USD",
+    ];
+    const rows = filtered.map((m) =>
+      [
+        m.id,
+        m.sku || "",
+        m.name,
+        m.category,
+        m.spec || "",
+        m.brand || "",
+        m.base_unit,
+        m.bulk_unit || "",
+        m.units_per_bulk || 1,
+        m.stock_qty,
+        m.cost_usd,
+        m.retail_price_usd,
+        m.contractor_price_usd,
+        m.wholesale_price_usd,
+        m.bulk_price_usd ?? "",
+      ]
+        .map(sanitizeCsvCell)
+        .join(","),
+    );
+    const csv = "\uFEFF" + [header.join(","), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sokleang-depot-materials-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+            <FiLayers className="text-amber-600 dark:text-amber-400" />
+            {isKm
+              ? "សម្ភារៈសំណង់ & តម្លៃ — ដេប៉ូ សុខលាង"
+              : "Sokleang Depot — Materials & Pricing"}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {isKm
+              ? "គ្រប់គ្រងតម្លៃលក់រាយ មេជាង បោះដុំ ឯកតាដុំ (តោន/ឡាន) និងស្តុកក្នុងដេប៉ូ • ចុចលើតម្លៃដើម្បីកែភ្លាមៗ"
+              : "Manage Retail, Contractor & Wholesale tiers, multi-unit bulk conversions, and live yard stock • Click prices to edit inline"}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
+            <FiDownload size={14} /> CSV
+          </Button>
+          {materials.length > 0 && (
+            <Button
+              small
+              variant="success"
+              onClick={() => {
+                setStockInMatId(null);
+                setStockInOpen(true);
+              }}
+            >
+              <FiTruck size={14} /> {isKm ? "ទទួលស្តុកចូល (ឡាន)" : "Stock In (Truck)"}
+            </Button>
+          )}
+          {isAdmin && (
+            <Button
+              small
+              onClick={() => {
+                setEditingMat(null);
+                setFormOpen(true);
+              }}
+            >
+              <FiPlus size={15} /> {isKm ? "បន្ថែមសម្ភារៈថ្មី" : "Add Material"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Filter Chips & Search */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: "all", label: isKm ? "ទាំងអស់" : "All", count: counts.all },
+            { id: "healthy", label: isKm ? "មានស្តុក" : "In Stock", count: counts.healthy },
+            { id: "low", label: isKm ? "ស្តុកទាប" : "Low Stock", count: counts.low },
+            { id: "out", label: isKm ? "អស់ស្តុក" : "Out of Stock", count: counts.out },
+          ].map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setStockFilter(chip.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                stockFilter === chip.id
+                  ? "bg-amber-600 text-white shadow-sm"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              <span>{chip.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                  stockFilter === chip.id
+                    ? "bg-white/20 text-white"
+                    : "bg-white dark:bg-slate-900 text-slate-500"
+                }`}
+              >
+                {chip.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div className="sm:col-span-6 relative">
+            <FiSearch
+              size={15}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+            />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                isKm
+                  ? "ស្វែងរក ស៊ីម៉ង់ត៍ ដែក 12mm ខ្សាច់ SCG ឬកូដ SKU..."
+                  : "Search cement, rebar 12mm, sand, brand, SKU..."
+              }
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <select
+            value={catFilter}
+            onChange={(e) => setCatFilter(e.target.value)}
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold outline-none focus:border-amber-500"
+          >
+            <option value="all">{isKm ? "ប្រភេទសម្ភារៈទាំងអស់" : "All Categories"}</option>
+            {DEPOT_CATEGORIES.map((c) => (
+              <option key={c.dbValue} value={c.dbValue}>
+                {isKm ? c.km : c.en}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold outline-none focus:border-amber-500"
+          >
+            <option value="default">{isKm ? "តម្រៀប៖ ថ្មីបំផុត" : "Sort: Newest"}</option>
+            <option value="name">{isKm ? "ឈ្មោះ (A–Z)" : "Name (A–Z)"}</option>
+            <option value="price_asc">{isKm ? "តម្លៃ៖ ទាប → ខ្ពស់" : "Price: Low → High"}</option>
+            <option value="price_desc">{isKm ? "តម្លៃ៖ ខ្ពស់ → ទាប" : "Price: High → Low"}</option>
+            <option value="stock_asc">{isKm ? "ស្តុក៖ តិច → ច្រើន" : "Stock: Low → High"}</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Empty Starter State */}
+      {materials.length === 0 ? (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center space-y-4">
+          <FiPackage size={38} className="mx-auto text-amber-500/70" />
+          <div className="space-y-1">
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              {isKm
+                ? "មិនទាន់មានសម្ភារៈសំណង់ក្នុងដេប៉ូនៅឡើយទេ"
+                : "Your Construction Depot catalog is empty"}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              {isKm
+                ? "ចាប់ផ្តើមដោយបន្ថែមសម្ភារៈថ្មី ឬបញ្ចូលទំនិញគំរូ ៦ មុខ (ស៊ីម៉ង់ត៍ ដែក ខ្សាច់ ថ្ម ឥដ្ឋ ស័ង្កសី) ដើម្បីសាកល្បងលំហូរការងារ។"
+                : "Add your first material or load 6 authentic Cambodian construction items (Cement, Rebar, Sand, Gravel, Bricks, Roofing) to test right away."}
+            </p>
+          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <Button
+                onClick={() => {
+                  setEditingMat(null);
+                  setFormOpen(true);
+                }}
+              >
+                <FiPlus size={15} /> {isKm ? "បន្ថែមសម្ភារៈដំបូង" : "Add First Material"}
+              </Button>
+              <Button
+                variant="secondary"
+                loading={seeding}
+                onClick={handleSeedStarterItems}
+              >
+                {isKm ? "បញ្ចូលទំនិញគំរូ ៦ មុខ" : "Load 6 Sample Materials"}
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Responsive Materials Table */
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                  <th className="py-3 px-4">{isKm ? "សម្ភារៈ / Spec" : "Material & Spec"}</th>
+                  <th className="py-3 px-3">{isKm ? "ប្រភេទ" : "Category"}</th>
+                  <th className="py-3 px-3">{isKm ? "ឯកតា / ឯកតាដុំ" : "Unit / Bulk"}</th>
+                  <th className="py-3 px-3">
+                    {isKm ? "តម្លៃ (រាយ / មេជាង / បោះដុំ)" : "Pricing (Retail / Contr. / Whsl.)"}
+                  </th>
+                  <th className="py-3 px-3">{isKm ? "ស្តុកក្នុងដេប៉ូ" : "Depot Stock"}</th>
+                  <th className="py-3 px-4 text-right">{isKm ? "សកម្មភាព" : "Actions"}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filtered.map((mat) => {
+                  const health = getDepotStockHealth(mat);
+                  const imgUrl = normalizeImageUrl(mat.image || "");
+                  const isEditingPrice = priceEditId === mat.id;
+                  const bulkEquiv =
+                    mat.bulk_unit && Number(mat.units_per_bulk || 1) > 1
+                      ? round2(Number(mat.stock_qty || 0) / Number(mat.units_per_bulk))
+                      : null;
+
+                  return (
+                    <tr
+                      key={mat.id}
+                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
+                    >
+                      {/* Material Name + Photo + Spec */}
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3 min-w-52">
+                          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                            {imgUrl ? (
+                              <img
+                                src={imgUrl}
+                                alt={mat.name}
+                                className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
+                              />
+                            ) : (
+                              <FiLayers className="text-amber-500/70" size={18} />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white leading-snug">
+                              {mat.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 mt-0.5">
+                              {mat.spec && <span>{mat.spec}</span>}
+                              {mat.brand && <span>• {mat.brand}</span>}
+                              {mat.sku && <span className="font-mono">#{mat.sku}</span>}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Category */}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2.5 py-1 rounded-lg text-[11px] font-bold ring-1 ${getDepotCategoryClasses(
+                            mat.category,
+                          )}`}
+                        >
+                          {getDepotCategoryLabel(mat.category, i18n.language)}
+                        </span>
+                      </td>
+
+                      {/* Base & Bulk Unit / Price Sections */}
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {mat.base_unit}
+                        </div>
+                        {Array.isArray(mat.price_sections) && mat.price_sections.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 mt-1 max-w-52">
+                            {mat.price_sections.slice(0, 3).map((sec, sIdx) => (
+                              <span
+                                key={sec.id || sIdx}
+                                className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 text-[10px] font-bold whitespace-nowrap"
+                              >
+                                {sec.label}: {fmt(sec.retail_usd)}
+                              </span>
+                            ))}
+                            {mat.price_sections.length > 3 && (
+                              <span className="text-[10px] text-slate-400 font-bold">
+                                +{mat.price_sections.length - 3}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          mat.bulk_unit &&
+                          Number(mat.units_per_bulk || 1) > 1 && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold whitespace-nowrap">
+                              1 {mat.bulk_unit} = {mat.units_per_bulk} {mat.base_unit}
+                            </div>
+                          )
+                        )}
+                      </td>
+
+                      {/* 3-Tier Prices + Instant Inline Edit */}
+                      <td className="py-3 px-3">
+                        {isEditingPrice ? (
+                          <div className="p-2 rounded-xl bg-amber-50 dark:bg-slate-950 border border-amber-300 dark:border-amber-500/40 space-y-1.5 min-w-56">
+                            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                              <label className="space-y-0.5">
+                                <span className="text-slate-500">{isKm ? "លក់រាយ" : "Retail"}</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={priceDraft.retail}
+                                  onChange={(e) =>
+                                    setPriceDraft({ ...priceDraft, retail: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-slate-500">{isKm ? "មេជាង" : "Contractor"}</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={priceDraft.contractor}
+                                  onChange={(e) =>
+                                    setPriceDraft({ ...priceDraft, contractor: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-slate-500">{isKm ? "បោះដុំ" : "Wholesale"}</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={priceDraft.wholesale}
+                                  onChange={(e) =>
+                                    setPriceDraft({ ...priceDraft, wholesale: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-slate-500">{isKm ? "ថ្លៃដើម" : "Cost"}</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={priceDraft.cost}
+                                  onChange={(e) =>
+                                    setPriceDraft({ ...priceDraft, cost: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPriceEditId(null)}
+                                className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                              >
+                                <FiX size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingRowId === mat.id}
+                                onClick={() => saveInlinePriceEdit(mat)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <FiCheck size={12} /> {isKm ? "រក្សាទុក" : "Save"}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openInlinePriceEdit(mat)}
+                            title={isKm ? "ចុចដើម្បីកែតម្លៃភ្លាមៗ" : "Click to edit prices inline"}
+                            className="text-left group cursor-pointer rounded-xl p-1.5 -m-1.5 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition"
+                          >
+                            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{fmt(mat.retail_price_usd)}</span>
+                              <span className="text-[10.5px] font-semibold text-slate-400">
+                                ({fmtKHR(mat.retail_price_usd)})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2">
+                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                                {isKm ? "មេជាង" : "Contr"}: {fmt(mat.contractor_price_usd)}
+                              </span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                {isKm ? "ដុំ" : "Whsl"}: {fmt(mat.wholesale_price_usd)}
+                              </span>
+                            </div>
+                            {mat.bulk_unit && Number(mat.bulk_price_usd || 0) > 0 && (
+                              <div className="text-[10.5px] font-bold text-blue-600 dark:text-blue-400">
+                                1 {mat.bulk_unit}: {fmt(mat.bulk_price_usd)}
+                              </div>
+                            )}
+                          </button>
+                        )}
+                      </td>
+
+                      {/* Live Stock + Quick +/- */}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingRowId === mat.id}
+                            onClick={() => handleQuickStockDelta(mat, -1)}
+                            className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-xs font-extrabold ${
+                              health.status === "out"
+                                ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                                : health.status === "low"
+                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                                  : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                            }`}
+                          >
+                            {mat.stock_qty} {mat.base_unit}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={savingRowId === mat.id}
+                            onClick={() => handleQuickStockDelta(mat, 1)}
+                            className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                        {bulkEquiv !== null && (
+                          <div className="text-[10.5px] text-slate-400 mt-0.5">
+                            ≈ {bulkEquiv} {mat.bulk_unit}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Actions */}
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStockInMatId(mat.id);
+                              setStockInOpen(true);
+                            }}
+                            title={isKm ? "ទទួលស្តុកចូលឡានធំ" : "Receive Wholesale Stock"}
+                            className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400 cursor-pointer"
+                          >
+                            <FiTruck size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMat(mat);
+                              setFormOpen(true);
+                            }}
+                            title={isKm ? "កែប្រែ" : "Edit"}
+                            className="p-2 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                          >
+                            <FiEdit2 size={14} />
+                          </button>
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const { id: _id, created_at: _c, updated_at: _u, ...rest } = mat;
+                                  setEditingMat({
+                                    ...rest,
+                                    name: `${mat.name} (Copy)`,
+                                    sku: "",
+                                  });
+                                  setFormOpen(true);
+                                }}
+                                title={isKm ? "ចម្លងបន្ថែម" : "Duplicate"}
+                                className="p-2 rounded-xl bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                              >
+                                <FiCopy size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingMat(mat)}
+                                title={isKm ? "លុបចេញ" : "Delete"}
+                                className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                              >
+                                <FiTrash2 size={14} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                      {isKm ? "រកមិនឃើញសម្ភារៈទេ។" : "No matching materials found."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Material Add / Edit Modal */}
+      <DepotMaterialFormModal
+        open={formOpen}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingMat(null);
+        }}
+        material={editingMat}
+        actorEmail={actorEmail}
+        onSaved={() => onReload?.(true)}
+        triggerToast={triggerToast}
+      />
+
+      {/* Wholesale Truckload Stock-In Modal */}
+      <DepotStockInModal
+        open={stockInOpen}
+        onClose={() => {
+          setStockInOpen(false);
+          setStockInMatId(null);
+        }}
+        materials={materials}
+        initialMaterialId={stockInMatId}
+        actorEmail={actorEmail}
+        onSuccess={() => onReload?.(true)}
+        triggerToast={triggerToast}
+      />
+
+      {/* Confirm Delete Material */}
+      <ConfirmModal
+        open={Boolean(deletingMat)}
+        onClose={() => !deletingBusy && setDeletingMat(null)}
+        title={isKm ? "បញ្ជាក់ការលុបសម្ភារៈ" : "Delete Material"}
+        subtitle={deletingMat?.name || ""}
+        message={
+          isKm
+            ? `តើអ្នកចង់លុប "${deletingMat?.name || ""}" ចេញពីដេប៉ូជារៀងរហូតមែនទេ?`
+            : `Permanently delete "${deletingMat?.name || ""}" from the Depot catalog?`
+        }
+        confirmLabel={isKm ? "លុបចេញ" : "Delete"}
+        cancelLabel={isKm ? "បោះបង់" : "Cancel"}
+        loading={deletingBusy}
+        onConfirm={async () => {
+          if (!deletingMat) return;
+          setDeletingBusy(true);
+          const { error } = await depotApi.deleteMaterial(
+            deletingMat.id,
+            deletingMat.name,
+            actorEmail,
+          );
+          setDeletingBusy(false);
+          if (error) {
+            triggerToast?.(error.message || "Delete failed", "error");
+            return;
+          }
+          setDeletingMat(null);
+          triggerToast?.(
+            isKm ? "បានលុបសម្ភារៈរួចរាល់!" : "Material deleted!",
+            "success",
+          );
+          onReload?.(true);
+        }}
+      />
+    </div>
+  );
+}

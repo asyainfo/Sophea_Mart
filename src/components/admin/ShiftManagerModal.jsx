@@ -31,7 +31,7 @@ function buildShiftReportHtml({ shift, stats, expectedCash, countedCash, notes }
       : `${diff > 0 ? "+" : "-"}$${Math.abs(diff).toFixed(2)} (${diff > 0 ? "លើសប្រាក់" : "ខ្វះប្រាក់"})`;
 
   const lines = [
-    `⏱ <b>SOPHEA MART — របាយការណ៍បិទវេនគិតលុយ</b>`,
+    `🛒 <b>[SOPHEA MART] — របាយការណ៍បិទវេនគិតលុយ</b>`,
     `👤 បុគ្គលិក៖ <b>${escapeHtml(shift?.cashier_name || shift?.cashier_email || "បុគ្គលិក")}</b>`,
     `🟢 ម៉ោងបើកវេន៖ ${escapeHtml(formatCambodiaDateTime(shift?.opened_at))}`,
     `🔴 ម៉ោងបិទវេន៖ ${escapeHtml(formatCambodiaDateTime(new Date().toISOString()))}`,

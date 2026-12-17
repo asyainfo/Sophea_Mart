@@ -35,7 +35,7 @@ export function formatOrderTelegramMessage({
     });
 
   const lines = [
-    "🧾 <b>SOPHEA MART — បច្ចុប្បន្នភាពការបញ្ជាទិញ</b>",
+    "🛒 <b>[SOPHEA MART] — បច្ចុប្បន្នភាពការបញ្ជាទិញ</b>",
     "----------------------------------------",
     `🆔 លេខកូដវិក្កយបត្រ៖ <b>${escapeHtml(orderId || "N/A")}</b>`,
     `👤 បុគ្គលិក / អតិថិជន៖ ${escapeHtml(customerName)}`,
@@ -134,7 +134,7 @@ async function postTelegramPayload(payload) {
         error:
           data?.error ||
           (response.status === 404
-            ? "Telegram API route (/api/send-telegram) requires Vercel or vercel dev"
+            ? "Telegram API (/api/send-telegram) ដំណើរការលើ Vercel (sopheamart.store) មិនដំណើរការលើ localhost ទេ"
             : `HTTP ${response.status}`),
       };
     }

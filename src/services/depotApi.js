@@ -1,0 +1,947 @@
+// src/services/depotApi.js
+// Free-Tier friendly API service for Sophea Construction Materials Depot (ដេប៉ូលក់គ្រឿងសំណង់)
+import { supabase } from "./supabase";
+import { adminApi } from "./adminApi";
+import { recordAdminActivity } from "../utils/security";
+import {
+  applyDeliveryTripToOrderItems,
+  computeWeightedAverageCost,
+  DEFAULT_PREY_VENG_ZONE_FEES,
+  generateDepotDocId,
+  round2,
+} from "../utils/depot";
+
+const LOCAL_CACHE_KEY = "sophea_depot_snapshot_v1";
+const LOCAL_SECTIONS_KEY = "sokleang_depot_price_sections_v1";
+const LOCAL_ZONES_KEY = "sokleang_depot_delivery_zones_v1";
+const LOCAL_STOCK_RECEIPTS_KEY = "sokleang_depot_stock_receipts_v1";
+
+export function loadLocalDeliveryZones() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_ZONES_KEY) || "null");
+    if (raw && typeof raw === "object") {
+      return { ...DEFAULT_PREY_VENG_ZONE_FEES, ...raw };
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return { ...DEFAULT_PREY_VENG_ZONE_FEES };
+}
+
+function saveLocalDeliveryZones(zones) {
+  try {
+    localStorage.setItem(LOCAL_ZONES_KEY, JSON.stringify(zones));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function loadLocalStockReceipts() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_STOCK_RECEIPTS_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalStockReceipts(list) {
+  try {
+    localStorage.setItem(LOCAL_STOCK_RECEIPTS_KEY, JSON.stringify((list || []).slice(0, 200)));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function loadLocalSectionsMap() {
+  try {
+    return JSON.parse(localStorage.getItem(LOCAL_SECTIONS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalMaterialSections(materialId, sections) {
+  if (!materialId) return;
+  try {
+    const map = loadLocalSectionsMap();
+    if (Array.isArray(sections) && sections.length > 0) {
+      map[String(materialId)] = sections;
+    } else {
+      delete map[String(materialId)];
+    }
+    localStorage.setItem(LOCAL_SECTIONS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function mergeLocalSections(materials = []) {
+  const map = loadLocalSectionsMap();
+  return (materials || []).map((m) => {
+    const hasDbSections = Array.isArray(m.price_sections) && m.price_sections.length > 0;
+    if (hasDbSections) return m;
+    const localSec = map[String(m.id)];
+    return Array.isArray(localSec) && localSec.length > 0
+      ? { ...m, price_sections: localSec }
+      : m;
+  });
+}
+
+function isMissingPriceSectionsColumnError(error) {
+  const msg = String(error?.message || "").toLowerCase();
+  return msg.includes("price_sections") && (msg.includes("column") || msg.includes("schema cache"));
+}
+
+let memCache = {
+  materials: null,
+  customers: null,
+  orders: null,
+  deliveries: null,
+  payments: null,
+  stockReceipts: null,
+  deliveryZones: null,
+  timestamp: 0,
+};
+
+const CACHE_TTL_MS = 3 * 60 * 1000;
+
+function isMissingDepotTableError(error) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const msg = String(error.message || "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("depot_materials") ||
+    msg.includes("schema cache") ||
+    msg.includes("does not exist")
+  );
+}
+
+function saveLocalSnapshot(data) {
+  try {
+    localStorage.setItem(
+      LOCAL_CACHE_KEY,
+      JSON.stringify({ ...data, savedAt: Date.now() }),
+    );
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function loadLocalDepotSnapshot() {
+  try {
+    const raw = localStorage.getItem(LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function adjustMaterialStock(materialId, deltaBaseQty) {
+  if (!materialId || !deltaBaseQty) return;
+  const { error: rpcErr } = await supabase.rpc("depot_adjust_material_stock", {
+    p_material_id: materialId,
+    p_delta: round2(deltaBaseQty),
+  });
+  if (!rpcErr) return;
+
+  // Fallback if RPC not yet deployed
+  const { data: row } = await supabase
+    .from("depot_materials")
+    .select("stock_qty")
+    .eq("id", materialId)
+    .maybeSingle();
+  if (row) {
+    const next = Math.max(0, round2(Number(row.stock_qty || 0) + Number(deltaBaseQty)));
+    await supabase
+      .from("depot_materials")
+      .update({ stock_qty: next })
+      .eq("id", materialId);
+  }
+}
+
+export const depotApi = {
+  clearCache() {
+    memCache = {
+      materials: null,
+      customers: null,
+      orders: null,
+      deliveries: null,
+      payments: null,
+      stockReceipts: null,
+      deliveryZones: null,
+      timestamp: 0,
+    };
+  },
+
+  /**
+   * Fetches all active Depot workspace data in 1 parallel batch (minimizes Free-Tier roundtrips).
+   */
+  async fetchAll(forceRefresh = false) {
+    if (
+      !forceRefresh &&
+      memCache.materials &&
+      Date.now() - memCache.timestamp < CACHE_TTL_MS
+    ) {
+      return {
+        ...memCache,
+        missingSchema: false,
+        error: null,
+      };
+    }
+
+    try {
+      const [matRes, custRes, ordRes, delRes, payRes, recRes, zonesRes] = await Promise.all([
+        supabase
+          .from("depot_materials")
+          .select("*")
+          .order("id", { ascending: false })
+          .limit(1000),
+        supabase
+          .from("depot_customers")
+          .select("*")
+          .order("name", { ascending: true })
+          .limit(500),
+        supabase
+          .from("depot_orders")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(300),
+        supabase
+          .from("depot_deliveries")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(300),
+        supabase
+          .from("depot_payments")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(400),
+        supabase
+          .from("depot_stock_receipts")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(200)
+          .then((r) => r)
+          .catch(() => ({ data: null, error: true })),
+        adminApi
+          .getSetting("depot_delivery_zones")
+          .catch(() => ({ value: null })),
+      ]);
+
+      const firstErr =
+        matRes.error || custRes.error || ordRes.error || delRes.error || payRes.error;
+      if (firstErr) {
+        if (isMissingDepotTableError(firstErr)) {
+          return {
+            materials: [],
+            customers: [],
+            orders: [],
+            deliveries: [],
+            payments: [],
+            stockReceipts: [],
+            deliveryZones: loadLocalDeliveryZones(),
+            missingSchema: true,
+            error: firstErr,
+          };
+        }
+        throw firstErr;
+      }
+
+      const zonesMerged =
+        zonesRes?.value && typeof zonesRes.value === "object"
+          ? { ...DEFAULT_PREY_VENG_ZONE_FEES, ...zonesRes.value }
+          : loadLocalDeliveryZones();
+      saveLocalDeliveryZones(zonesMerged);
+
+      const stockReceiptsList =
+        !recRes?.error && Array.isArray(recRes?.data)
+          ? recRes.data
+          : loadLocalStockReceipts();
+
+      const payload = {
+        materials: mergeLocalSections(matRes.data || []),
+        customers: custRes.data || [],
+        orders: ordRes.data || [],
+        deliveries: delRes.data || [],
+        payments: payRes.data || [],
+        stockReceipts: stockReceiptsList,
+        deliveryZones: zonesMerged,
+        timestamp: Date.now(),
+      };
+      memCache = payload;
+      saveLocalSnapshot({
+        materials: payload.materials,
+        customers: payload.customers,
+        orders: payload.orders.slice(0, 100),
+      });
+
+      return { ...payload, missingSchema: false, error: null };
+    } catch (error) {
+      console.error("depotApi.fetchAll error:", error?.message);
+      return {
+        materials: memCache.materials || [],
+        customers: memCache.customers || [],
+        orders: memCache.orders || [],
+        deliveries: memCache.deliveries || [],
+        payments: memCache.payments || [],
+        missingSchema: false,
+        error,
+      };
+    }
+  },
+
+  uploadMaterialImage(file) {
+    // Reuses product-images bucket with WebP compression (zero extra Storage setup needed!)
+    return adminApi.uploadProductImage(file, "product-images");
+  },
+
+  // ==========================================================================
+  // MATERIALS CRUD & QUICK INLINE EDITS
+  // ==========================================================================
+  async addMaterial(payload, actorEmail = "") {
+    try {
+      const sectionsCopy = Array.isArray(payload.price_sections) ? payload.price_sections : [];
+      let { data, error } = await supabase
+        .from("depot_materials")
+        .insert([payload])
+        .select()
+        .single();
+
+      // Graceful fallback if DB hasn't added price_sections column yet
+      if (error && isMissingPriceSectionsColumnError(error)) {
+        const { price_sections: _ps, ...corePayload } = payload;
+        const retry = await supabase
+          .from("depot_materials")
+          .insert([corePayload])
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) throw error;
+      if (sectionsCopy.length > 0 && data?.id) {
+        saveLocalMaterialSections(data.id, sectionsCopy);
+        data = { ...data, price_sections: sectionsCopy };
+      }
+      if (memCache.materials) {
+        memCache.materials = [data, ...memCache.materials];
+      }
+      recordAdminActivity(
+        "product.create",
+        `[Sokleang Depot] Added material "${data.name}" (${data.retail_price_usd}/${data.base_unit})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async updateMaterial(id, updates, actorEmail = "") {
+    try {
+      const hasSectionsPatch = Object.prototype.hasOwnProperty.call(updates, "price_sections");
+      const sectionsCopy = hasSectionsPatch ? updates.price_sections : null;
+
+      let { data, error } = await supabase
+        .from("depot_materials")
+        .update(updates)
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error && isMissingPriceSectionsColumnError(error)) {
+        const { price_sections: _ps, ...coreUpdates } = updates;
+        const retry = await supabase
+          .from("depot_materials")
+          .update(coreUpdates)
+          .eq("id", id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) throw error;
+      if (hasSectionsPatch) {
+        saveLocalMaterialSections(id, sectionsCopy || []);
+        data = { ...data, price_sections: sectionsCopy || [] };
+      } else {
+        data = mergeLocalSections([data])[0];
+      }
+      if (memCache.materials) {
+        memCache.materials = memCache.materials.map((m) => (m.id === id ? data : m));
+      }
+      recordAdminActivity(
+        "product.update",
+        `[Sokleang Depot] Updated material "${data.name}"`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async deleteMaterial(id, name = "", actorEmail = "") {
+    try {
+      const { error } = await supabase.from("depot_materials").delete().eq("id", id);
+      if (error) throw error;
+      if (memCache.materials) {
+        memCache.materials = memCache.materials.filter((m) => m.id !== id);
+      }
+      recordAdminActivity("product.delete", `[Depot] Deleted material "${name || id}"`, actorEmail);
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  // ==========================================================================
+  // CONTRACTORS / CUSTOMERS CRUD
+  // ==========================================================================
+  async saveCustomer(payload, editingId = null) {
+    try {
+      const query = editingId
+        ? supabase
+            .from("depot_customers")
+            .update(payload)
+            .eq("id", editingId)
+            .select()
+            .single()
+        : supabase.from("depot_customers").insert([payload]).select().single();
+      const { data, error } = await query;
+      if (error) throw error;
+      if (memCache.customers) {
+        memCache.customers = editingId
+          ? memCache.customers.map((c) => (c.id === editingId ? data : c))
+          : [...memCache.customers, data].sort((a, b) =>
+              String(a.name || "").localeCompare(String(b.name || "")),
+            );
+      }
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async deleteCustomer(id) {
+    try {
+      const { error } = await supabase.from("depot_customers").delete().eq("id", id);
+      if (error) throw error;
+      if (memCache.customers) {
+        memCache.customers = memCache.customers.filter((c) => c.id !== id);
+      }
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  // ==========================================================================
+  // QUOTATIONS & SALES ORDERS
+  // ==========================================================================
+  async createOrder(orderPayload, { deliverImmediately = false, actorEmail = "" } = {}) {
+    try {
+      const isQuote = orderPayload.doc_type === "quotation";
+      const id = orderPayload.id || generateDepotDocId(isQuote ? "quotation" : "invoice");
+
+      const preparedItems = (orderPayload.items || []).map((it) => ({
+        ...it,
+        qty_delivered: !isQuote && deliverImmediately ? round2(it.qty_ordered) : 0,
+        base_qty_delivered: !isQuote && deliverImmediately ? round2(it.base_qty_ordered) : 0,
+      }));
+
+      const totalUsd = round2(orderPayload.total_usd || 0);
+      const paidUsd = isQuote ? 0 : Math.min(totalUsd, Math.max(0, round2(orderPayload.paid_usd || 0)));
+      const deliveryStatus = isQuote
+        ? "pending"
+        : deliverImmediately
+          ? "pickup"
+          : "pending";
+      const status = isQuote
+        ? "quoted"
+        : paidUsd >= totalUsd - 0.009 && deliverImmediately
+          ? "completed"
+          : "confirmed";
+
+      const row = {
+        id,
+        doc_type: isQuote ? "quotation" : "invoice",
+        status,
+        customer_id: orderPayload.customer_id || null,
+        customer_name: orderPayload.customer_name || "អតិថិជនទូទៅ",
+        customer_phone: orderPayload.customer_phone || "",
+        site_location: orderPayload.site_location || "",
+        price_tier: orderPayload.price_tier || "retail",
+        items: preparedItems,
+        subtotal_usd: round2(orderPayload.subtotal_usd || 0),
+        discount_usd: round2(orderPayload.discount_usd || 0),
+        delivery_fee_usd: round2(orderPayload.delivery_fee_usd || 0),
+        total_usd: totalUsd,
+        paid_usd: paidUsd,
+        payment_method: orderPayload.payment_method || "cash",
+        delivery_status: deliveryStatus,
+        notes: orderPayload.notes || "",
+        created_by: actorEmail || "",
+      };
+
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .insert([row])
+        .select()
+        .single();
+      if (error) throw error;
+
+      // Record initial payment / deposit in depot_payments ledger
+      if (!isQuote && paidUsd > 0) {
+        const payRow = {
+          order_id: data.id,
+          customer_id: data.customer_id || null,
+          customer_name: data.customer_name,
+          amount_usd: paidUsd,
+          payment_method: data.payment_method === "bank" ? "bank" : "cash",
+          reference_note: paidUsd < totalUsd ? "ប្រាក់កក់ (Deposit)" : "ទូទាត់ពេញ (Full Payment)",
+          recorded_by: actorEmail || "",
+        };
+        const { data: savedPay } = await supabase
+          .from("depot_payments")
+          .insert([payRow])
+          .select()
+          .single();
+        if (savedPay && memCache.payments) {
+          memCache.payments = [savedPay, ...memCache.payments];
+        }
+      }
+
+      // If immediate self-pickup, deduct stock immediately!
+      // If held for later delivery trips, stock deducts accurately as each truck trip leaves!
+      if (!isQuote && deliverImmediately) {
+        await Promise.all(
+          preparedItems
+            .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
+            .map((it) => adjustMaterialStock(it.material_id, -Number(it.base_qty_ordered))),
+        );
+      }
+
+      if (memCache.orders) {
+        memCache.orders = [data, ...memCache.orders];
+      }
+      recordAdminActivity(
+        "pos.sale",
+        `[Depot] ${isQuote ? "Quotation" : "Invoice"} ${data.id} ($${totalUsd.toFixed(2)})`,
+        actorEmail,
+      );
+
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async convertQuotationToInvoice(quote, { paidUsd = 0, paymentMethod = "cash", deliverImmediately = false, actorEmail = "" } = {}) {
+    if (!quote) return { data: null, error: new Error("Missing quotation") };
+    const totalUsd = round2(quote.total_usd || 0);
+    const safePaid = Math.min(totalUsd, Math.max(0, round2(paidUsd)));
+    const nextItems = (quote.items || []).map((it) => ({
+      ...it,
+      qty_delivered: deliverImmediately ? round2(it.qty_ordered) : 0,
+      base_qty_delivered: deliverImmediately ? round2(it.base_qty_ordered) : 0,
+    }));
+
+    try {
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({
+          doc_type: "invoice",
+          status: safePaid >= totalUsd - 0.009 && deliverImmediately ? "completed" : "confirmed",
+          items: nextItems,
+          paid_usd: safePaid,
+          payment_method: paymentMethod,
+          delivery_status: deliverImmediately ? "pickup" : "pending",
+        })
+        .eq("id", quote.id)
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (safePaid > 0) {
+        await supabase.from("depot_payments").insert([
+          {
+            order_id: data.id,
+            customer_id: data.customer_id || null,
+            customer_name: data.customer_name,
+            amount_usd: safePaid,
+            payment_method: paymentMethod === "bank" ? "bank" : "cash",
+            reference_note: "បម្លែងពីសម្រង់តម្លៃ (Converted from Quote)",
+            recorded_by: actorEmail || "",
+          },
+        ]);
+      }
+
+      if (deliverImmediately) {
+        await Promise.all(
+          nextItems
+            .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
+            .map((it) => adjustMaterialStock(it.material_id, -Number(it.base_qty_ordered))),
+        );
+      }
+
+      depotApi.clearCache();
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async voidOrder(order, actorEmail = "") {
+    if (!order || order.status === "voided") return { error: null };
+    try {
+      const { error } = await supabase
+        .from("depot_orders")
+        .update({ status: "voided" })
+        .eq("id", order.id);
+      if (error) throw error;
+
+      // Return any already-delivered base quantities back to Depot stock
+      const deliveredItems = (order.items || []).filter(
+        (it) => it.material_id && Number(it.base_qty_delivered || 0) > 0,
+      );
+      await Promise.all(
+        deliveredItems.map((it) =>
+          adjustMaterialStock(it.material_id, Number(it.base_qty_delivered)),
+        ),
+      );
+
+      depotApi.clearCache();
+      recordAdminActivity("product.stock", `[Depot] Voided ${order.id} & restocked`, actorEmail);
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  async deleteOrder(id) {
+    try {
+      const { error } = await supabase.from("depot_orders").delete().eq("id", id);
+      if (error) throw error;
+      depotApi.clearCache();
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  // ==========================================================================
+  // MULTI-TRIP DELIVERY DISPATCH (បញ្ចេញឡានដឹកជើងទី ១, ២, ៣)
+  // ==========================================================================
+  async dispatchDeliveryTrip({
+    order,
+    requestedQtys = {},
+    driverName = "",
+    vehicleInfo = "",
+    siteLocation = "",
+    deliveryFeeUsd = 0,
+    codAmountUsd = 0,
+    notes = "",
+    existingTripsCount = 0,
+    actorEmail = "",
+  }) {
+    if (!order) return { data: null, error: new Error("Missing order") };
+    const { updatedItems, tripItems, stockDeductions, deliveryStatus } =
+      applyDeliveryTripToOrderItems(order.items || [], requestedQtys);
+
+    if (!tripItems.length) {
+      return { data: null, error: new Error("Please enter delivery quantity for at least 1 item.") };
+    }
+
+    try {
+      const deliveryCode = generateDepotDocId("delivery");
+      const tripNumber = existingTripsCount + 1;
+
+      const { data: delivery, error: delErr } = await supabase
+        .from("depot_deliveries")
+        .insert([
+          {
+            delivery_code: deliveryCode,
+            order_id: order.id,
+            trip_number: tripNumber,
+            driver_name: driverName.trim(),
+            vehicle_info: vehicleInfo.trim(),
+            site_location: (siteLocation || order.site_location || "").trim(),
+            items: tripItems,
+            delivery_fee_usd: round2(deliveryFeeUsd),
+            cod_amount_usd: round2(codAmountUsd),
+            status: "dispatched",
+            notes: notes.trim(),
+            created_by: actorEmail || "",
+          },
+        ])
+        .select()
+        .single();
+      if (delErr) throw delErr;
+
+      const isPaidFull =
+        Number(order.paid_usd || 0) >= Number(order.total_usd || 0) - 0.009;
+      const nextStatus =
+        deliveryStatus === "delivered" && isPaidFull ? "completed" : order.status;
+
+      const { data: updatedOrder, error: ordErr } = await supabase
+        .from("depot_orders")
+        .update({
+          items: updatedItems,
+          delivery_status: deliveryStatus,
+          status: nextStatus,
+        })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (ordErr) throw ordErr;
+
+      // Deduct exact base units dispatched on this truck from Depot inventory
+      await Promise.all(
+        stockDeductions.map((d) =>
+          adjustMaterialStock(d.material_id, d.delta_base_qty),
+        ),
+      );
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Depot] Dispatched ${deliveryCode} (Trip #${tripNumber} for ${order.id})`,
+        actorEmail,
+      );
+
+      return { data: { delivery, order: updatedOrder }, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async markDeliveryCompleted(deliveryId) {
+    try {
+      const { data, error } = await supabase
+        .from("depot_deliveries")
+        .update({ status: "delivered" })
+        .eq("id", deliveryId)
+        .select()
+        .single();
+      if (error) throw error;
+      if (memCache.deliveries) {
+        memCache.deliveries = memCache.deliveries.map((d) =>
+          d.id === deliveryId ? data : d,
+        );
+      }
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  // ==========================================================================
+  // INSTALLMENT PAYMENTS & CONTRACTOR CREDIT SETTLEMENT
+  // ==========================================================================
+  async recordPayment({
+    order,
+    amountUsd,
+    paymentMethod = "cash",
+    referenceNote = "",
+    actorEmail = "",
+  }) {
+    if (!order) return { data: null, error: new Error("Missing order") };
+    const remaining = round2(
+      Math.max(0, Number(order.total_usd || 0) - Number(order.paid_usd || 0)),
+    );
+    const payAmt = round2(Math.min(remaining, Math.max(0, Number(amountUsd || 0))));
+    if (payAmt <= 0) {
+      return { data: null, error: new Error("Invalid payment amount") };
+    }
+
+    try {
+      const { data: payment, error: payErr } = await supabase
+        .from("depot_payments")
+        .insert([
+          {
+            order_id: order.id,
+            customer_id: order.customer_id || null,
+            customer_name: order.customer_name || "",
+            amount_usd: payAmt,
+            payment_method: paymentMethod === "bank" ? "bank" : "cash",
+            reference_note: referenceNote.trim() || "បង់បំណុល (Credit Payment)",
+            recorded_by: actorEmail || "",
+          },
+        ])
+        .select()
+        .single();
+      if (payErr) throw payErr;
+
+      const nextPaid = round2(Number(order.paid_usd || 0) + payAmt);
+      const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
+      const isDelivered =
+        order.delivery_status === "delivered" || order.delivery_status === "pickup";
+
+      const { data: updatedOrder, error: ordErr } = await supabase
+        .from("depot_orders")
+        .update({
+          paid_usd: nextPaid,
+          status: isFullyPaid && isDelivered ? "completed" : order.status,
+        })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (ordErr) throw ordErr;
+
+      depotApi.clearCache();
+      return { data: { payment, order: updatedOrder }, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  // ==========================================================================
+  // PREY VENG DISTRICT DELIVERY FEE ZONES
+  // ==========================================================================
+  async saveDeliveryZones(zonesMap, actorEmail = "") {
+    const clean = { ...DEFAULT_PREY_VENG_ZONE_FEES, ...(zonesMap || {}) };
+    saveLocalDeliveryZones(clean);
+    memCache.deliveryZones = clean;
+    const res = await adminApi.updateSetting("depot_delivery_zones", clean, actorEmail);
+    return { zones: clean, synced: Boolean(res?.success) };
+  },
+
+  // ==========================================================================
+  // WHOLESALE TRUCKLOAD STOCK-IN & SUPPLIER PAYABLES
+  // ==========================================================================
+  async receiveWholesaleStock({
+    material,
+    unitLabel,
+    conversion = 1,
+    qtyReceived,
+    unitCostUsd,
+    supplierName = "",
+    paidUsd = 0,
+    dueDate = null,
+    notes = "",
+    actorEmail = "",
+  }) {
+    if (!material?.id) return { data: null, error: new Error("Select a material first") };
+    const cleanQty = Math.max(0, round2(Number(qtyReceived || 0)));
+    const conv = Math.max(0.001, Number(conversion || 1));
+    const baseQtyAdded = round2(cleanQty * conv);
+    if (baseQtyAdded <= 0) {
+      return { data: null, error: new Error("Receive quantity must be greater than 0") };
+    }
+
+    const cleanUnitCost = Math.max(0, Number(unitCostUsd || 0));
+    const totalCostUsd = round2(cleanQty * cleanUnitCost);
+    const newBaseUnitCost = cleanUnitCost / conv;
+    const nextAvgCost = computeWeightedAverageCost({
+      currentStock: Number(material.stock_qty || 0),
+      currentCostUsd: Number(material.cost_usd || 0),
+      addedBaseQty: baseQtyAdded,
+      newBaseUnitCostUsd: newBaseUnitCost,
+    });
+    const nextStock = round2(Number(material.stock_qty || 0) + baseQtyAdded);
+
+    const safePaid = Math.min(totalCostUsd, Math.max(0, round2(Number(paidUsd || 0))));
+    const paymentStatus =
+      totalCostUsd <= 0 || safePaid >= totalCostUsd - 0.009
+        ? "paid"
+        : safePaid > 0
+          ? "partial"
+          : "unpaid";
+
+    try {
+      // 1. Update stock + moving average cost on depot_materials
+      const { error: matErr } = await supabase
+        .from("depot_materials")
+        .update({
+          stock_qty: nextStock,
+          cost_usd: nextAvgCost,
+          ...(supplierName.trim() ? { supplier: supplierName.trim() } : {}),
+        })
+        .eq("id", material.id);
+      if (matErr) throw matErr;
+
+      // 2. Log receipt & supplier payable (graceful local fallback if table not yet migrated)
+      const receiptRow = {
+        receipt_code: generateDepotDocId("receipt"),
+        material_id: material.id,
+        material_name: material.name,
+        supplier_name: supplierName.trim() || material.supplier || "អ្នកផ្គត់ផ្គង់ទូទៅ",
+        unit_label: unitLabel || material.base_unit,
+        qty_received: cleanQty,
+        base_qty_added: baseQtyAdded,
+        unit_cost_usd: round2(cleanUnitCost),
+        total_cost_usd: totalCostUsd,
+        paid_usd: safePaid,
+        payment_status: paymentStatus,
+        due_date: dueDate || null,
+        notes: notes.trim(),
+        recorded_by: actorEmail || "",
+      };
+
+      const { data: dbReceipt, error: recErr } = await supabase
+        .from("depot_stock_receipts")
+        .insert([receiptRow])
+        .select()
+        .single();
+
+      let savedReceipt = dbReceipt;
+      let localOnly = false;
+      if (recErr || !dbReceipt) {
+        localOnly = true;
+        savedReceipt = {
+          ...receiptRow,
+          id: `local-${Date.now()}`,
+          created_at: new Date().toISOString(),
+        };
+        const existingLocal = loadLocalStockReceipts();
+        saveLocalStockReceipts([savedReceipt, ...existingLocal]);
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Sokleang Depot] Stock-In +${baseQtyAdded} ${material.base_unit} "${material.name}" (Avg Cost $${nextAvgCost.toFixed(2)})`,
+        actorEmail,
+      );
+
+      return {
+        data: { receipt: savedReceipt, nextStock, nextAvgCost, localOnly },
+        error: null,
+      };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async settleSupplierPayable(receipt, addPaidUsd) {
+    if (!receipt) return { error: new Error("Missing receipt") };
+    const total = round2(Number(receipt.total_cost_usd || 0));
+    const nextPaid = round2(
+      Math.min(total, Number(receipt.paid_usd || 0) + Math.max(0, Number(addPaidUsd || 0))),
+    );
+    const nextStatus = nextPaid >= total - 0.009 ? "paid" : nextPaid > 0 ? "partial" : "unpaid";
+
+    if (String(receipt.id).startsWith("local-")) {
+      const updated = loadLocalStockReceipts().map((r) =>
+        r.id === receipt.id ? { ...r, paid_usd: nextPaid, payment_status: nextStatus } : r,
+      );
+      saveLocalStockReceipts(updated);
+      depotApi.clearCache();
+      return { error: null };
+    }
+
+    const { error } = await supabase
+      .from("depot_stock_receipts")
+      .update({ paid_usd: nextPaid, payment_status: nextStatus })
+      .eq("id", receipt.id);
+    if (!error) depotApi.clearCache();
+    return { error: error || null };
+  },
+};

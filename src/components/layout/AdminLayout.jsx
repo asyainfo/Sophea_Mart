@@ -21,6 +21,9 @@ import {
   FiSidebar,
   FiBarChart2,
   FiClock,
+  FiLayers,
+  FiTruck,
+  FiRepeat,
 } from "react-icons/fi";
 import { useTheme } from "../../hooks/useTheme";
 import BrandLogo from "../ui/BrandLogo";
@@ -28,6 +31,8 @@ import BrandLogo from "../ui/BrandLogo";
 const SIDEBAR_STORAGE_KEY = "sophea_sidebar_collapsed_v2";
 
 export default function AdminLayout({
+  workspace = "mart",
+  onSwitchWorkspace,
   activeTab,
   onSelectTab,
   isAdmin = false,
@@ -35,6 +40,8 @@ export default function AdminLayout({
   userRole = "staff",
   lowStockCount = 0,
   pendingOrdersCount = 0,
+  depotLowStockCount = 0,
+  depotPendingDeliveriesCount = 0,
   offlineCount = 0,
   isRefreshing = false,
   onRefresh,
@@ -80,52 +87,87 @@ export default function AdminLayout({
   }, [toggleSidebar]);
 
   const isEnglish = (i18n.language || "en").startsWith("en");
+  const isDepot = workspace === "depot";
 
-  const navItems = [
-    {
-      id: "products",
-      label: t("admin.tabs.products", "Products & Lookup"),
-      icon: <FiBox size={18} />,
-      badge: lowStockCount > 0 ? lowStockCount : null,
-      badgeTone: "bg-amber-500 text-white",
-    },
-    {
-      id: "pos",
-      label: t("admin.tabs.pos", "POS Cashier"),
-      icon: <FiZap size={18} />,
-    },
-    {
-      id: "overview",
-      label: t("admin.tabs.overview", "Overview"),
-      icon: <FiTrendingUp size={18} />,
-    },
-    isAdmin
-      ? {
-          id: "reports",
-          label: t("admin.tabs.reports", "Financial Reports"),
-          icon: <FiBarChart2 size={18} />,
-        }
-      : null,
-    {
-      id: "orders",
-      label: t("admin.tabs.orders", "Orders"),
-      icon: <FiShoppingCart size={18} />,
-      badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
-      badgeTone: "bg-blue-600 text-white",
-    },
-    {
-      id: "credits",
-      label: t("admin.tabs.credits", "Customer Credits"),
-      icon: <FiUsers size={18} />,
-    },
-    isAdmin
-      ? {
-          id: "settings",
-          label: t("admin.tabs.settings", "Settings & Security"),
-          icon: <FiSettings size={18} />,
-        }
-      : null,
-  ].filter(Boolean);
+  const navItems = isDepot
+    ? [
+        {
+          id: "materials",
+          label: t("depot.tabs.materials", isEnglish ? "Materials & Pricing" : "សម្ភារៈ & តម្លៃ"),
+          icon: <FiLayers size={18} />,
+          badge: depotLowStockCount > 0 ? depotLowStockCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "invoices",
+          label: t("depot.tabs.invoices", isEnglish ? "Quotes & Sales" : "សម្រង់តម្លៃ & លក់"),
+          icon: <FiFileText size={18} />,
+        },
+        {
+          id: "deliveries",
+          label: t("depot.tabs.deliveries", isEnglish ? "Deliveries & Held" : "ដឹកជញ្ជូន & ផ្ញើទុក"),
+          icon: <FiTruck size={18} />,
+          badge: depotPendingDeliveriesCount > 0 ? depotPendingDeliveriesCount : null,
+          badgeTone: "bg-orange-600 text-white",
+        },
+        {
+          id: "contractors",
+          label: t("depot.tabs.contractors", isEnglish ? "Contractors & Credit" : "មេជាង & បញ្ជីជំពាក់"),
+          icon: <FiUsers size={18} />,
+        },
+        isAdmin
+          ? {
+              id: "depot_reports",
+              label: t("depot.tabs.reports", isEnglish ? "Depot Reports" : "របាយការណ៍ដេប៉ូ"),
+              icon: <FiBarChart2 size={18} />,
+            }
+          : null,
+      ].filter(Boolean)
+    : [
+        {
+          id: "products",
+          label: t("admin.tabs.products", "Products & Lookup"),
+          icon: <FiBox size={18} />,
+          badge: lowStockCount > 0 ? lowStockCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "pos",
+          label: t("admin.tabs.pos", "POS Cashier"),
+          icon: <FiZap size={18} />,
+        },
+        {
+          id: "overview",
+          label: t("admin.tabs.overview", "Overview"),
+          icon: <FiTrendingUp size={18} />,
+        },
+        isAdmin
+          ? {
+              id: "reports",
+              label: t("admin.tabs.reports", "Financial Reports"),
+              icon: <FiBarChart2 size={18} />,
+            }
+          : null,
+        {
+          id: "orders",
+          label: t("admin.tabs.orders", "Orders"),
+          icon: <FiShoppingCart size={18} />,
+          badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
+          badgeTone: "bg-blue-600 text-white",
+        },
+        {
+          id: "credits",
+          label: t("admin.tabs.credits", "Customer Credits"),
+          icon: <FiUsers size={18} />,
+        },
+        isAdmin
+          ? {
+              id: "settings",
+              label: t("admin.tabs.settings", "Settings & Security"),
+              icon: <FiSettings size={18} />,
+            }
+          : null,
+      ].filter(Boolean);
 
   const handleSelect = (id) => {
     onSelectTab?.(id);
@@ -156,10 +198,21 @@ export default function AdminLayout({
           {!collapsed && (
             <div className="min-w-0">
               <div className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
-                SOPHEA <span className="text-blue-600 dark:text-blue-400">MART</span>
+                {isDepot ? "SOKLEANG" : "SOPHEA"}{" "}
+                <span
+                  className={
+                    isDepot
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-blue-600 dark:text-blue-400"
+                  }
+                >
+                  {isDepot ? "DEPOT" : "MART"}
+                </span>
               </div>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                {t("nav.portal_tag", "V1.0.0")}
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
+                {isDepot
+                  ? t("workspace.depot_sub", "ដេប៉ូគ្រឿងសំណង់ សុខលាង")
+                  : t("nav.portal_tag", "V1.0.0")}
               </div>
             </div>
           )}
@@ -175,8 +228,67 @@ export default function AdminLayout({
         )}
       </div>
 
-        {/* Mobile quick shift & daily report actions inside drawer */}
-        {!collapsed && (onOpenShift || onOpenDailyClosing) && (
+      {/* Store / Business Switcher: Sophea Mart ⇄ Construction Depot */}
+      {onSwitchWorkspace && (
+        <div
+          className={`border-b border-slate-100 dark:border-slate-800 shrink-0 ${
+            collapsed ? "p-2 flex justify-center" : "p-2.5"
+          }`}
+        >
+          {collapsed ? (
+            <button
+              type="button"
+              onClick={() => onSwitchWorkspace(isDepot ? "mart" : "depot")}
+              title={
+                isDepot
+                  ? t("workspace.switch_to_mart", "Switch to Sophea Mart")
+                  : t("workspace.switch_to_depot", "Switch to Construction Depot")
+              }
+              className={`w-11 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                isDepot
+                  ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+                  : "bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300"
+              }`}
+            >
+              <FiRepeat size={16} />
+            </button>
+          ) : (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  onSwitchWorkspace("mart");
+                  setMobileMenuOpen(false);
+                }}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer truncate ${
+                  !isDepot
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                🛒 {t("workspace.mart", "Mart")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSwitchWorkspace("depot");
+                  setMobileMenuOpen(false);
+                }}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer truncate ${
+                  isDepot
+                    ? "bg-amber-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                🏗️ {t("workspace.depot", "Depot")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+        {/* Mobile quick shift & daily report actions inside drawer (Mart mode) */}
+        {!collapsed && !isDepot && (onOpenShift || onOpenDailyClosing) && (
           <div className="sm:hidden px-3 pt-3 grid grid-cols-2 gap-2 shrink-0">
             {onOpenShift && (
               <button
@@ -199,7 +311,7 @@ export default function AdminLayout({
                 </span>
               </button>
             )}
-            {onOpenDailyClosing && (
+            {!isDepot && onOpenDailyClosing && (
               <button
                 type="button"
                 onClick={() => {
@@ -233,7 +345,9 @@ export default function AdminLayout({
                 onClick={() => handleSelect(item.id)}
                 className={`relative w-12 h-11 mx-auto flex items-center justify-center rounded-2xl transition cursor-pointer ${
                   active
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/25"
+                    ? isDepot
+                      ? "bg-amber-600 text-white shadow-md shadow-amber-600/25"
+                      : "bg-blue-600 text-white shadow-md shadow-blue-600/25"
                     : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80"
                 }`}
               >
@@ -256,7 +370,9 @@ export default function AdminLayout({
               onClick={() => handleSelect(item.id)}
               className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
                 active
-                  ? "bg-blue-600 text-white shadow-sm shadow-blue-600/20"
+                  ? isDepot
+                    ? "bg-amber-600 text-white shadow-sm shadow-amber-600/20"
+                    : "bg-blue-600 text-white shadow-sm shadow-blue-600/20"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
               }`}
             >
@@ -331,38 +447,66 @@ export default function AdminLayout({
     </div>
   );
 
-  const mobileBottomItems = [
-    {
-      id: "products",
-      label: isEnglish ? "Products" : "ផលិតផល",
-      icon: <FiBox size={19} />,
-      badge: lowStockCount > 0 ? lowStockCount : null,
-      badgeTone: "bg-amber-500 text-white",
-    },
-    {
-      id: "pos",
-      label: isEnglish ? "POS" : "គិតលុយ",
-      icon: <FiZap size={19} />,
-      badge: offlineCount > 0 ? offlineCount : null,
-      badgeTone: "bg-amber-500 text-white",
-    },
-    {
-      id: "orders",
-      label: isEnglish ? "Orders" : "ការបញ្ជាទិញ",
-      icon: <FiShoppingCart size={19} />,
-      badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
-      badgeTone: "bg-blue-600 text-white",
-    },
-    {
-      id: "credits",
-      label: isEnglish ? "Credits" : "បញ្ជីជំពាក់",
-      icon: <FiUsers size={19} />,
-    },
-  ];
-  const isMoreTabActive =
-    activeTab === "overview" ||
-    activeTab === "reports" ||
-    activeTab === "settings";
+  const mobileBottomItems = isDepot
+    ? [
+        {
+          id: "materials",
+          label: isEnglish ? "Materials" : "សម្ភារៈ",
+          icon: <FiLayers size={19} />,
+          badge: depotLowStockCount > 0 ? depotLowStockCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "invoices",
+          label: isEnglish ? "Sales" : "លក់/តម្លៃ",
+          icon: <FiFileText size={19} />,
+        },
+        {
+          id: "deliveries",
+          label: isEnglish ? "Delivery" : "ដឹកជញ្ជូន",
+          icon: <FiTruck size={19} />,
+          badge: depotPendingDeliveriesCount > 0 ? depotPendingDeliveriesCount : null,
+          badgeTone: "bg-orange-600 text-white",
+        },
+        {
+          id: "contractors",
+          label: isEnglish ? "Credit" : "មេជាង",
+          icon: <FiUsers size={19} />,
+        },
+      ]
+    : [
+        {
+          id: "products",
+          label: isEnglish ? "Products" : "ផលិតផល",
+          icon: <FiBox size={19} />,
+          badge: lowStockCount > 0 ? lowStockCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "pos",
+          label: isEnglish ? "POS" : "គិតលុយ",
+          icon: <FiZap size={19} />,
+          badge: offlineCount > 0 ? offlineCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "orders",
+          label: isEnglish ? "Orders" : "ការបញ្ជាទិញ",
+          icon: <FiShoppingCart size={19} />,
+          badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
+          badgeTone: "bg-blue-600 text-white",
+        },
+        {
+          id: "credits",
+          label: isEnglish ? "Credits" : "បញ្ជីជំពាក់",
+          icon: <FiUsers size={19} />,
+        },
+      ];
+  const isMoreTabActive = isDepot
+    ? activeTab === "depot_reports"
+    : activeTab === "overview" ||
+      activeTab === "reports" ||
+      activeTab === "settings";
 
   return (
     <div className="min-h-dvh flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -419,26 +563,58 @@ export default function AdminLayout({
               <FiSidebar size={17} />
             </button>
 
-            {/* Quick Command Search Trigger */}
-            <button
-              type="button"
-              onClick={onOpenCommandPalette}
-              className="flex items-center gap-2 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer flex-1 min-w-0 max-w-80 justify-between"
-            >
-              <span className="flex items-center gap-2 min-w-0 truncate">
-                <FiSearch size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="truncate">
-                  {t("nav.quick_find", "Quick find product...")}
+            {/* Quick Command Search (Mart) OR Active Store Switch Pill (Depot) */}
+            {!isDepot ? (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                className="flex items-center gap-2 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer flex-1 min-w-0 max-w-80 justify-between"
+              >
+                <span className="flex items-center gap-2 min-w-0 truncate">
+                  <FiSearch size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="truncate">
+                    {t("nav.quick_find", "Quick find product...")}
+                  </span>
                 </span>
-              </span>
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 shrink-0">
-                ⌘K
-              </kbd>
-            </button>
+                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 shrink-0">
+                  ⌘K
+                </kbd>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-extrabold truncate">
+                  🏗️ {t("workspace.depot_title", "ដេប៉ូលក់គ្រឿងសំណង់")}
+                </span>
+              </div>
+            )}
+
+            {onSwitchWorkspace && (
+              <button
+                type="button"
+                onClick={() => onSwitchWorkspace(isDepot ? "mart" : "depot")}
+                title={
+                  isDepot
+                    ? t("workspace.switch_to_mart", "Switch to Sophea Mart")
+                    : t("workspace.switch_to_depot", "Switch to Construction Depot")
+                }
+                className={`hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer shrink-0 ${
+                  isDepot
+                    ? "bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300"
+                    : "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
+                }`}
+              >
+                <FiRepeat size={13} />
+                <span>
+                  {isDepot
+                    ? t("workspace.mart", "Mart")
+                    : t("workspace.depot", "Depot")}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {offlineCount > 0 && (
+            {!isDepot && offlineCount > 0 && (
               <button
                 type="button"
                 onClick={() => onSelectTab("pos")}
@@ -450,7 +626,7 @@ export default function AdminLayout({
               </button>
             )}
 
-            {onOpenShift && (
+            {!isDepot && onOpenShift && (
               <button
                 type="button"
                 onClick={onOpenShift}
@@ -474,7 +650,7 @@ export default function AdminLayout({
               </button>
             )}
 
-            {onOpenDailyClosing && (
+            {!isDepot && onOpenDailyClosing && (
               <button
                 type="button"
                 onClick={onOpenDailyClosing}
@@ -540,7 +716,9 @@ export default function AdminLayout({
                   onClick={() => handleSelect(item.id)}
                   className={`relative flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
                     active
-                      ? "text-blue-600 dark:text-blue-400"
+                      ? isDepot
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-blue-600 dark:text-blue-400"
                       : "text-slate-500 dark:text-slate-400"
                   }`}
                 >
@@ -558,7 +736,13 @@ export default function AdminLayout({
                     {item.label}
                   </span>
                   {active && (
-                    <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                    <span
+                      className={`absolute top-0 inset-x-3 h-0.5 rounded-full ${
+                        isDepot
+                          ? "bg-amber-600 dark:bg-amber-400"
+                          : "bg-blue-600 dark:bg-blue-400"
+                      }`}
+                    />
                   )}
                 </button>
               );

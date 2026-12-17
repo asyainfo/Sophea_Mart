@@ -1249,7 +1249,7 @@ export const analyticsApi = {
       from += 1000;
     }
 
-    const [{ data: credits }, { data: ordersWithReceipts }] =
+    const [{ data: credits }, { data: ordersWithReceipts }, depotMatsRes] =
       await Promise.all([
         supabase.from("customer_credits").select("image_url").limit(2000),
         supabase
@@ -1257,12 +1257,21 @@ export const analyticsApi = {
           .select("receipt_url, payment_proof_url")
           .or("receipt_url.not.is.null,payment_proof_url.not.is.null")
           .limit(2000),
+        supabase
+          .from("depot_materials")
+          .select("image")
+          .limit(1000)
+          .then((r) => r)
+          .catch(() => ({ data: [] })),
       ]);
 
     for (const c of credits || []) if (c?.image_url) referencedUrls.push(c.image_url);
     for (const o of ordersWithReceipts || []) {
       if (o?.receipt_url) referencedUrls.push(o.receipt_url);
       if (o?.payment_proof_url) referencedUrls.push(o.payment_proof_url);
+    }
+    for (const m of depotMatsRes?.data || []) {
+      if (m?.image) referencedUrls.push(m.image);
     }
 
     const summary = findOrphanedStorageFiles({ bucketFiles, referencedUrls });

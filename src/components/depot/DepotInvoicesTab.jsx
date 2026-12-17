@@ -1,0 +1,1590 @@
+import { useState, useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  FiPlus,
+  FiSearch,
+  FiPrinter,
+  FiSend,
+  FiTrash2,
+  FiCheckCircle,
+  FiTruck,
+  FiDollarSign,
+  FiAlertTriangle,
+  FiFileText,
+  FiRotateCcw,
+  FiMapPin,
+  FiSmartphone,
+} from "react-icons/fi";
+import Button from "../ui/Button";
+import Modal from "../ui/Modal";
+import ConfirmModal from "../ui/ConfirmModal";
+import CambodiaLocationPicker from "./CambodiaLocationPicker";
+import DepotZoneFeesModal from "./DepotZoneFeesModal";
+import DepotKhqrModal from "./DepotKhqrModal";
+import {
+  computeDepotLineItem,
+  computeDepotOrderTotals,
+  computeRemainingDeliveryItems,
+  getMaterialSaleOptions,
+  lookupDeliveryZoneFee,
+  round2,
+} from "../../utils/depot";
+import {
+  printDepotOrderDocument,
+  formatDepotOrderTelegram,
+} from "../../utils/depotPrinter";
+import { sendTelegramDetailed } from "../../services/telegram";
+import { depotApi } from "../../services/depotApi";
+import { fmt, fmtKHR } from "../../utils/currency";
+import { formatCambodiaDateTime } from "../../utils/product";
+
+export default function DepotInvoicesTab({
+  materials = [],
+  customers = [],
+  orders = [],
+  deliveryZones = {},
+  onZonesUpdated,
+  isAdmin = false,
+  actorEmail = "",
+  onReload,
+  onOpenDeliveries,
+  triggerToast,
+}) {
+  const { i18n } = useTranslation();
+  const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
+
+  const [filterTab, setFilterTab] = useState("all");
+  const [search, setSearch] = useState("");
+  const [sendingTgId, setSendingTgId] = useState(null);
+
+  // Builder modal state
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [docType, setDocType] = useState("invoice");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [siteLocation, setSiteLocation] = useState("");
+  const [priceTier, setPriceTier] = useState("retail");
+  const [matSearch, setMatSearch] = useState("");
+  const [draftLines, setDraftLines] = useState([]);
+  const [discountUsd, setDiscountUsd] = useState("0");
+  const [deliveryFeeUsd, setDeliveryFeeUsd] = useState("0");
+  const [paidUsd, setPaidUsd] = useState("0");
+  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [deliverImmediately, setDeliverImmediately] = useState(false);
+  const [orderNotes, setOrderNotes] = useState("");
+  const [savingOrder, setSavingOrder] = useState(false);
+  // Quick Roofing / Floor / Volume Dimension Calculator per line
+  const [calcLineIdx, setCalcLineIdx] = useState(null);
+  const [calcA, setCalcA] = useState("");
+  const [calcB, setCalcB] = useState("");
+  const [calcC, setCalcC] = useState("");
+
+  // Record payment modal
+  const [payModalOrder, setPayModalOrder] = useState(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState("cash");
+  const [payNote, setPayNote] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
+
+  // Convert quotation modal
+  const [convertQuote, setConvertQuote] = useState(null);
+  const [convertDeposit, setConvertDeposit] = useState("0");
+  const [convertMethod, setConvertMethod] = useState("cash");
+  const [convertPickup, setConvertPickup] = useState(false);
+  const [convertBusy, setConvertBusy] = useState(false);
+
+  // Confirm void/delete
+  const [confirmState, setConfirmState] = useState(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  // Prey Veng zone fees modal + auto-fill badge + live KHQR modal
+  const [zonesModalOpen, setZonesModalOpen] = useState(false);
+  const [matchedZoneBadge, setMatchedZoneBadge] = useState(null);
+  const [khqrModal, setKhqrModal] = useState(null);
+
+  const applyAutoZoneFee = ({ districtCode = "", addressText = "", forceOther = false } = {}) => {
+    const res = lookupDeliveryZoneFee(deliveryZones, { districtCode, addressText });
+    if (res.matchedKey !== "other" || forceOther || districtCode === "other") {
+      setDeliveryFeeUsd(String(res.feeUsd));
+      setMatchedZoneBadge(res);
+    }
+  };
+
+  const openNewBuilder = (initialDocType = "invoice") => {
+    setDocType(initialDocType);
+    setSelectedCustomerId("");
+    setCustomerName("");
+    setCustomerPhone("");
+    setSiteLocation("");
+    setMatchedZoneBadge(null);
+    setPriceTier("retail");
+    setMatSearch("");
+    setDraftLines([]);
+    setDiscountUsd("0");
+    setDeliveryFeeUsd("0");
+    setPaidUsd("0");
+    setPaymentMethod("cash");
+    setDeliverImmediately(false);
+    setOrderNotes("");
+    setBuilderOpen(true);
+  };
+
+  const handleSelectCustomer = (custIdStr) => {
+    setSelectedCustomerId(custIdStr);
+    const cust = customers.find((c) => String(c.id) === String(custIdStr));
+    if (cust) {
+      setCustomerName(cust.name || "");
+      setCustomerPhone(cust.phone || "");
+      setSiteLocation(cust.site_location || "");
+      if (cust.site_location) {
+        applyAutoZoneFee({ addressText: cust.site_location });
+      }
+      const nextTier = cust.customer_type || "contractor";
+      setPriceTier(nextTier);
+      // Re-price existing lines to match contractor tier
+      setDraftLines((prev) =>
+        prev.map((line) => {
+          const mat = materials.find((m) => m.id === line.material_id);
+          if (!mat) return line;
+          return computeDepotLineItem({
+            material: mat,
+            unitMode: line.unit_mode,
+            sectionId: line.section_id,
+            qty: line.qty_ordered,
+            priceTier: nextTier,
+          });
+        }),
+      );
+    }
+  };
+
+  const handleTierChange = (nextTier) => {
+    setPriceTier(nextTier);
+    setDraftLines((prev) =>
+      prev.map((line) => {
+        const mat = materials.find((m) => m.id === line.material_id);
+        if (!mat) return line;
+        return computeDepotLineItem({
+          material: mat,
+          unitMode: line.unit_mode,
+          sectionId: line.section_id,
+          qty: line.qty_ordered,
+          priceTier: nextTier,
+        });
+      }),
+    );
+  };
+
+  const addMaterialLine = (mat, sectionId = null) => {
+    const options = getMaterialSaleOptions(mat);
+    const chosen =
+      (sectionId && options.find((o) => o.id === String(sectionId))) || options[0];
+    const targetSectionId = chosen?.id || "base";
+    const targetUnitMode = chosen?.isCustom ? chosen.id : targetSectionId;
+
+    setDraftLines((prev) => {
+      const existingIdx = prev.findIndex(
+        (l) => l.material_id === mat.id && (l.section_id || l.unit_mode) === targetSectionId,
+      );
+      if (existingIdx >= 0) {
+        return prev.map((l, idx) =>
+          idx === existingIdx
+            ? computeDepotLineItem({
+                material: mat,
+                unitMode: targetUnitMode,
+                sectionId: targetSectionId,
+                qty: round2(Number(l.qty_ordered || 0) + 1),
+                priceTier,
+                customUnitPrice: l.unit_price_usd,
+              })
+            : l,
+        );
+      }
+      return [
+        ...prev,
+        computeDepotLineItem({
+          material: mat,
+          unitMode: targetUnitMode,
+          sectionId: targetSectionId,
+          qty: 1,
+          priceTier,
+        }),
+      ];
+    });
+  };
+
+  const updateLine = (idx, patch) => {
+    setDraftLines((prev) =>
+      prev.map((line, i) => {
+        if (i !== idx) return line;
+        const mat = materials.find((m) => m.id === line.material_id);
+        if (!mat) return line;
+        const nextSectionId = patch.section_id ?? line.section_id ?? line.unit_mode;
+        const sectionChanged =
+          patch.section_id !== undefined &&
+          patch.section_id !== (line.section_id ?? line.unit_mode);
+        const nextQty = patch.qty_ordered !== undefined ? patch.qty_ordered : line.qty_ordered;
+        const nextCustomPrice =
+          patch.unit_price_usd !== undefined
+            ? patch.unit_price_usd
+            : sectionChanged
+              ? null
+              : line.unit_price_usd;
+        const nextLine = computeDepotLineItem({
+          material: mat,
+          unitMode: nextSectionId,
+          sectionId: nextSectionId,
+          qty: nextQty,
+          priceTier,
+          customUnitPrice: nextCustomPrice,
+        });
+        return patch.spec !== undefined ? { ...nextLine, spec: patch.spec } : nextLine;
+      }),
+    );
+  };
+
+  const builderTotals = useMemo(
+    () =>
+      computeDepotOrderTotals({
+        items: draftLines,
+        discountUsd: Number(discountUsd || 0),
+        deliveryFeeUsd: Number(deliveryFeeUsd || 0),
+        paidUsd: docType === "quotation" ? 0 : Number(paidUsd || 0),
+      }),
+    [draftLines, discountUsd, deliveryFeeUsd, paidUsd, docType],
+  );
+
+  const matchingMaterials = useMemo(() => {
+    const q = matSearch.trim().toLowerCase();
+    return materials
+      .filter((m) => {
+        if (!q) return true;
+        return `${m.name} ${m.sku || ""} ${m.spec || ""} ${m.brand || ""}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .slice(0, 12);
+  }, [materials, matSearch]);
+
+  const handleSaveOrder = async (e) => {
+    e.preventDefault();
+    if (!draftLines.length) {
+      triggerToast?.(
+        isKm ? "សូមជ្រើសរើសសម្ភារៈយ៉ាងហោចណាស់ ១ មុខ!" : "Add at least 1 material item!",
+        "error",
+      );
+      return;
+    }
+    setSavingOrder(true);
+    try {
+      const { data, error } = await depotApi.createOrder(
+        {
+          doc_type: docType,
+          customer_id: selectedCustomerId ? Number(selectedCustomerId) : null,
+          customer_name: customerName.trim() || "អតិថិជនទូទៅ",
+          customer_phone: customerPhone.trim(),
+          site_location: siteLocation.trim(),
+          price_tier: priceTier,
+          items: draftLines,
+          subtotal_usd: builderTotals.subtotalUsd,
+          discount_usd: builderTotals.discountUsd,
+          delivery_fee_usd: builderTotals.deliveryFeeUsd,
+          total_usd: builderTotals.totalUsd,
+          paid_usd: docType === "quotation" ? 0 : builderTotals.paidUsd,
+          payment_method:
+            builderTotals.balanceDueUsd > 0 && builderTotals.paidUsd === 0
+              ? "credit"
+              : paymentMethod,
+          notes: orderNotes.trim(),
+        },
+        {
+          deliverImmediately: docType === "invoice" && deliverImmediately,
+          actorEmail,
+        },
+      );
+      if (error) {
+        triggerToast?.(error.message || "Failed to save document", "error");
+        return;
+      }
+      setBuilderOpen(false);
+      triggerToast?.(
+        docType === "quotation"
+          ? isKm
+            ? `បានបង្កើតសម្រង់តម្លៃ ${data.id}!`
+            : `Quotation ${data.id} created!`
+          : isKm
+            ? `បានបង្កើតវិក្កយបត្រ ${data.id}!`
+            : `Invoice ${data.id} created!`,
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter((o) => {
+      const bal = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+      if (filterTab === "invoices" && o.doc_type !== "invoice") return false;
+      if (filterTab === "quotations" && o.doc_type !== "quotation") return false;
+      if (filterTab === "unpaid" && (o.doc_type !== "invoice" || o.status === "voided" || bal <= 0.009)) {
+        return false;
+      }
+      if (
+        filterTab === "held" &&
+        (o.doc_type !== "invoice" ||
+          o.status === "voided" ||
+          (o.delivery_status !== "pending" && o.delivery_status !== "partial"))
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return `${o.id} ${o.customer_name || ""} ${o.customer_phone || ""} ${o.site_location || ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [orders, filterTab, search]);
+
+  const handleSendOrderTelegram = async (order) => {
+    if (sendingTgId) return;
+    setSendingTgId(order.id);
+    try {
+      const res = await sendTelegramDetailed(formatDepotOrderTelegram(order), "HTML");
+      triggerToast?.(
+        res.ok
+          ? isKm
+            ? `បានផ្ញើ ${order.id} ទៅ Telegram!`
+            : `Sent ${order.id} to Telegram!`
+          : `Telegram failed: ${res.error || "Check config"}`,
+        res.ok ? "success" : "error",
+      );
+    } finally {
+      setSendingTgId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+            <FiFileText className="text-amber-600 dark:text-amber-400" />
+            {isKm ? "សម្រង់តម្លៃ & វិក្កយបត្រលក់" : "Quotations & Sales Invoices"}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {isKm
+              ? "បង្កើតសម្រង់តម្លៃ វិក្កយបត្រកក់ប្រាក់ បោះពុម្ព A4/A5 និងតាមដានទំនិញផ្ញើទុក"
+              : "Create price quotations, deposit invoices, print A4/A5 Khmer sheets, and track store-held items"}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button small variant="secondary" onClick={() => setZonesModalOpen(true)}>
+            <FiMapPin size={14} /> {isKm ? "តារាងថ្លៃដឹក" : "Zone Fees"}
+          </Button>
+          <Button small variant="secondary" onClick={() => openNewBuilder("quotation")}>
+            <FiFileText size={14} /> {isKm ? "+ សម្រង់តម្លៃ" : "+ New Quotation"}
+          </Button>
+          <Button small onClick={() => openNewBuilder("invoice")}>
+            <FiPlus size={15} /> {isKm ? "លក់ / វិក្កយបត្រថ្មី" : "New Sales Invoice"}
+          </Button>
+        </div>
+      </div>
+
+      {/* Filters & Search */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: "all", label: isKm ? "ទាំងអស់" : "All" },
+            { id: "invoices", label: isKm ? "វិក្កយបត្រលក់" : "Invoices" },
+            { id: "quotations", label: isKm ? "សម្រង់តម្លៃ" : "Quotations" },
+            { id: "unpaid", label: isKm ? "នៅជំពាក់" : "Unpaid" },
+            { id: "held", label: isKm ? "ផ្ញើទុកមិនទាន់ដឹក" : "Pending Delivery" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilterTab(tab.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                filterTab === tab.id
+                  ? "bg-amber-600 text-white"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative flex-1 min-w-52 max-w-80">
+          <FiSearch
+            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={isKm ? "ស្វែងរកលេខកូដ មេជាង ឬការដ្ឋាន..." : "Search ID, contractor, site..."}
+            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm outline-none focus:border-amber-500"
+          />
+        </div>
+      </div>
+
+      {/* Orders List */}
+      <div className="space-y-3">
+        {filteredOrders.length === 0 ? (
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-xs sm:text-sm text-slate-400">
+            {isKm
+              ? "មិនទាន់មានសម្រង់តម្លៃ ឬវិក្កយបត្រនៅឡើយទេ។"
+              : "No quotations or invoices match your filter."}
+          </div>
+        ) : (
+          filteredOrders.map((order) => {
+            const isQuote = order.doc_type === "quotation";
+            const isVoid = order.status === "voided";
+            const totalUsd = round2(Number(order.total_usd || 0));
+            const paidUsd = round2(Number(order.paid_usd || 0));
+            const balUsd = round2(Math.max(0, totalUsd - paidUsd));
+            const remainingItems = isQuote || isVoid ? [] : computeRemainingDeliveryItems(order);
+
+            return (
+              <div
+                key={order.id}
+                className={`rounded-2xl bg-white dark:bg-slate-900 border p-4 shadow-sm space-y-3 ${
+                  isVoid
+                    ? "border-slate-200 dark:border-slate-800 opacity-60"
+                    : "border-slate-200 dark:border-slate-800"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                        {order.id}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold ${
+                          isVoid
+                            ? "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                            : isQuote
+                              ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                              : balUsd <= 0.009
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                                : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                        }`}
+                      >
+                        {isVoid
+                          ? isKm
+                            ? "បានបោះបង់ (Void)"
+                            : "Voided"
+                          : isQuote
+                            ? isKm
+                              ? "សម្រង់តម្លៃ"
+                              : "Quotation"
+                            : balUsd <= 0.009
+                              ? isKm
+                                ? "ទូទាត់រួច"
+                                : "Paid Full"
+                              : isKm
+                                ? `នៅខ្វះ ${fmt(balUsd)}`
+                                : `Due ${fmt(balUsd)}`}
+                      </span>
+                      {!isQuote && !isVoid && (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                            order.delivery_status === "delivered" ||
+                            order.delivery_status === "pickup"
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                              : "bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-300"
+                          }`}
+                        >
+                          {order.delivery_status === "pickup"
+                            ? isKm
+                              ? "យករួចនៅដេប៉ូ"
+                              : "Picked Up"
+                            : order.delivery_status === "delivered"
+                              ? isKm
+                                ? "ដឹកគ្រប់ ១០០%"
+                                : "Delivered"
+                              : order.delivery_status === "partial"
+                                ? isKm
+                                  ? `ដឹកបានខ្លះ (${remainingItems.length} មុខនៅសល់)`
+                                  : `Partial (${remainingItems.length} left)`
+                                : isKm
+                                  ? "ផ្ញើទុកមិនទាន់ដឹក"
+                                  : "Pending Delivery"}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
+                      {order.customer_name}
+                      {order.customer_phone && (
+                        <span className="font-normal text-slate-500 ml-2">
+                          • {order.customer_phone}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3">
+                      {order.site_location && <span>📍 {order.site_location}</span>}
+                      <span>{formatCambodiaDateTime(order.created_at, i18n.language)}</span>
+                      <span>{(order.items || []).length} {isKm ? "មុខទំនិញ" : "items"}</span>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                      {fmt(totalUsd)}
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-400">
+                      {fmtKHR(totalUsd)}
+                    </div>
+                    {!isQuote && (
+                      <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                        {isKm ? "បានបង់" : "Paid"}: {fmt(paidUsd)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact Items Preview */}
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {(order.items || []).slice(0, 6).map((it, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-semibold"
+                    >
+                      {it.name}: <strong>{it.qty_ordered} {it.sale_unit}</strong>
+                    </span>
+                  ))}
+                  {(order.items || []).length > 6 && (
+                    <span className="px-2 py-1 text-slate-400 font-bold">
+                      +{order.items.length - 6} {isKm ? "ទៀត" : "more"}
+                    </span>
+                  )}
+                </div>
+
+                {/* Action Toolbar */}
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {isQuote && !isVoid && (
+                    <Button
+                      small
+                      variant="success"
+                      onClick={() => {
+                        setConvertQuote(order);
+                        setConvertDeposit(String(totalUsd));
+                        setConvertMethod("cash");
+                        setConvertPickup(false);
+                      }}
+                    >
+                      <FiCheckCircle size={13} />{" "}
+                      {isKm ? "បម្លែងជាវិក្កយបត្រលក់" : "Convert to Invoice"}
+                    </Button>
+                  )}
+
+                  {!isQuote && !isVoid && balUsd > 0.009 && (
+                    <Button
+                      small
+                      variant="success"
+                      onClick={() => {
+                        setPayModalOrder(order);
+                        setPayAmount(String(balUsd));
+                        setPayMethod("cash");
+                        setPayNote("");
+                      }}
+                    >
+                      <FiDollarSign size={13} /> {isKm ? "ទទួលប្រាក់បន្ថែម" : "Record Payment"}
+                    </Button>
+                  )}
+
+                  {!isQuote && !isVoid && remainingItems.length > 0 && (
+                    <Button
+                      small
+                      variant="secondary"
+                      onClick={() => onOpenDeliveries?.(order.id)}
+                    >
+                      <FiTruck size={13} /> {isKm ? "បញ្ចេញឡានដឹក" : "Dispatch Delivery"}
+                    </Button>
+                  )}
+
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() => printDepotOrderDocument(order, { paper: "A4" })}
+                  >
+                    <FiPrinter size={13} /> A4
+                  </Button>
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() => printDepotOrderDocument(order, { paper: "A5" })}
+                  >
+                    <FiPrinter size={13} /> A5
+                  </Button>
+                  <Button
+                    small
+                    variant="secondary"
+                    loading={sendingTgId === order.id}
+                    onClick={() => handleSendOrderTelegram(order)}
+                  >
+                    <FiSend size={13} /> Telegram
+                  </Button>
+
+                  {!isVoid && !isQuote && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          type: "void",
+                          order,
+                          title: isKm ? "បោះបង់វិក្កយបត្រ & បង្វិលស្តុក" : "Void & Restock Order",
+                          message: isKm
+                            ? `តើអ្នកចង់បោះបង់វិក្កយបត្រ ${order.id} ហើយបង្វិលទំនិញដែលបានដឹកចូលស្តុកវិញមែនទេ?`
+                            : `Void ${order.id} and return any delivered quantities back to Depot stock?`,
+                        })
+                      }
+                      title={isKm ? "បោះបង់ & បង្វិលស្តុក" : "Void & Restock"}
+                      className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
+                    >
+                      <FiRotateCcw size={14} />
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          type: "delete",
+                          order,
+                          title: isKm ? "លុបឯកសារជារៀងរហូត" : "Delete Permanently",
+                          message: isKm
+                            ? `តើអ្នកចង់លុប ${order.id} ចេញពីប្រព័ន្ធមែនទេ?`
+                            : `Permanently delete ${order.id}?`,
+                        })
+                      }
+                      className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                    >
+                      <FiTrash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* NEW QUOTATION / INVOICE BUILDER MODAL */}
+      <Modal
+        open={builderOpen}
+        onClose={() => !savingOrder && setBuilderOpen(false)}
+        title={
+          docType === "quotation"
+            ? isKm
+              ? "បង្កើតសម្រង់តម្លៃ — ដេប៉ូ សុខលាង"
+              : "New Price Quotation — Sokleang Depot"
+            : isKm
+              ? "បង្កើតវិក្កយបត្រលក់ — ដេប៉ូ សុខលាង"
+              : "New Sales Invoice — Sokleang Depot"
+        }
+        size="xl"
+      >
+        <form onSubmit={handleSaveOrder} className="space-y-4 text-xs sm:text-sm">
+          {/* Doc Type + Price Tier Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="inline-flex rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setDocType("invoice")}
+                className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  docType === "invoice"
+                    ? "bg-amber-600 text-white"
+                    : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {isKm ? "វិក្កយបត្រលក់" : "Sales Invoice"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocType("quotation")}
+                className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  docType === "quotation"
+                    ? "bg-indigo-600 text-white"
+                    : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {isKm ? "សម្រង់តម្លៃ" : "Quotation"}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500">
+                {isKm ? "កម្រិតតម្លៃ៖" : "Price Tier:"}
+              </span>
+              {[
+                { id: "retail", km: "លក់រាយ", en: "Retail" },
+                { id: "contractor", km: "មេជាង", en: "Contractor" },
+                { id: "wholesale", km: "បោះដុំ", en: "Wholesale" },
+              ].map((tier) => (
+                <button
+                  key={tier.id}
+                  type="button"
+                  onClick={() => handleTierChange(tier.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    priceTier === tier.id
+                      ? "bg-blue-600 text-white"
+                      : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {isKm ? tier.km : tier.en}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Customer / Site Info */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                {isKm ? "ជ្រើសមេជាង / អតិថិជន" : "Saved Contractor"}
+              </label>
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => handleSelectCustomer(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold outline-none"
+              >
+                <option value="">{isKm ? "-- អតិថិជនទូទៅ --" : "-- Walk-in Customer --"}</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.site_location ? `(${c.site_location})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                {isKm ? "ឈ្មោះអតិថិជន / មេជាង" : "Customer Name"}
+              </label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder={isKm ? "អតិថិជនទូទៅ" : "Walk-in Customer"}
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                {isKm ? "លេខទូរស័ព្ទ" : "Phone"}
+              </label>
+              <input
+                type="text"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="012 / 096..."
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none"
+              />
+            </div>
+          </div>
+
+          <CambodiaLocationPicker
+            compact
+            value={siteLocation}
+            onChange={setSiteLocation}
+            onSelectMeta={({ province, district, formatted }) => {
+              if (!formatted) {
+                setMatchedZoneBadge(null);
+                return;
+              }
+              if (district?.c) {
+                applyAutoZoneFee({
+                  districtCode: district.c,
+                  addressText: formatted,
+                  forceOther: province?.id && province.id !== "prey_veng",
+                });
+              } else if (province?.id && province.id !== "prey_veng") {
+                applyAutoZoneFee({
+                  districtCode: "other",
+                  addressText: formatted,
+                  forceOther: true,
+                });
+              } else {
+                applyAutoZoneFee({ addressText: formatted });
+              }
+            }}
+            defaultProvinceId="prey_veng"
+            label={
+              isKm
+                ? "ទីតាំងដឹកជញ្ជូន / ការដ្ឋាន (ខេត្តព្រៃវែង / ស្រុក / ឃុំ / ភូមិ)"
+                : "Delivery / Site Location (Prey Veng / District / Commune / Village)"
+            }
+          />
+
+          {/* Material Picker */}
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="relative">
+              <FiSearch
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={matSearch}
+                onChange={(e) => setMatSearch(e.target.value)}
+                placeholder={
+                  isKm
+                    ? "ស្វែងរកសម្ភារៈដើម្បីបន្ថែមចូលវិក្កយបត្រ (ស៊ីម៉ង់ត៍, ដែក, ខ្សាច់)..."
+                    : "Search material to add (cement, rebar, sand)..."
+                }
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto custom-scroll">
+              {matchingMaterials.map((m) => {
+                const saleOptions = getMaterialSaleOptions(m);
+                return (
+                  <div
+                    key={m.id}
+                    className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {m.name}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500">
+                        {isKm ? "ស្តុក" : "Stock"}: {m.stock_qty} {m.base_unit}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {saleOptions.slice(0, 4).map((opt, oIdx) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => addMaterialLine(m, opt.id)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                            oIdx === 0
+                              ? "bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300"
+                              : "bg-blue-100 hover:bg-blue-200 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300"
+                          }`}
+                        >
+                          +{opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Draft Line Items */}
+          {draftLines.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[10.5px] uppercase text-slate-500">
+                    <th className="p-2.5">{isKm ? "សម្ភារៈ" : "Material"}</th>
+                    <th className="p-2.5">{isKm ? "ឯកតា" : "Unit"}</th>
+                    <th className="p-2.5 w-24">{isKm ? "ចំនួន" : "Qty"}</th>
+                    <th className="p-2.5 w-28">{isKm ? "តម្លៃ ($)" : "Unit $"}</th>
+                    <th className="p-2.5 text-right">{isKm ? "សរុប" : "Total"}</th>
+                    <th className="p-2.5 w-8"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {draftLines.map((line, idx) => {
+                    const mat = materials.find((m) => m.id === line.material_id);
+                    const saleOptions = getMaterialSaleOptions(mat);
+                    const activeSectionId = line.section_id || line.unit_mode || "base";
+                    const isCalcOpen = calcLineIdx === idx;
+                    return (
+                      <tr key={`${line.material_id}-${activeSectionId}-${idx}`}>
+                        <td className="p-2.5">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            {line.name}
+                          </div>
+                          {line.spec && (
+                            <div className="text-[10px] text-slate-500">{line.spec}</div>
+                          )}
+                          {line.conversion !== 1 && (
+                            <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                              = {line.base_qty_ordered} {line.base_unit}
+                            </div>
+                          )}
+                          {line.is_below_cost && (
+                            <div className="text-[10px] font-bold text-rose-600 flex items-center gap-1 mt-0.5">
+                              <FiAlertTriangle size={11} />{" "}
+                              {isKm
+                                ? `ទាបជាងថ្លៃដើម (${fmt(line.sale_unit_cost_usd)})!`
+                                : `Below cost (${fmt(line.sale_unit_cost_usd)})!`}
+                            </div>
+                          )}
+                          {/* Quick Dimension / Area / Cut-Length Calculator */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isCalcOpen) {
+                                setCalcLineIdx(null);
+                              } else {
+                                setCalcLineIdx(idx);
+                                setCalcA("");
+                                setCalcB("");
+                                setCalcC("");
+                              }
+                            }}
+                            className="mt-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          >
+                            🧮 {isKm ? "គណនាខ្នាត (ទទឹង×បណ្តោយ / សន្លឹក×ម៉ែត្រ)" : "Measure Calc (W×L / Sheets×m)"}
+                          </button>
+                          {isCalcOpen && (
+                            <div className="mt-1.5 p-2 rounded-lg bg-blue-50 dark:bg-slate-950 border border-blue-200 dark:border-slate-700 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <input
+                                type="number"
+                                step="any"
+                                value={calcA}
+                                onChange={(e) => setCalcA(e.target.value)}
+                                placeholder={isKm ? "សន្លឹក/ទទឹង" : "Qty / W"}
+                                className="w-20 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                              />
+                              <span>×</span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={calcB}
+                                onChange={(e) => setCalcB(e.target.value)}
+                                placeholder={isKm ? "ប្រវែង/បណ្តោយ" : "Len / L"}
+                                className="w-20 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                              />
+                              <span>×</span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={calcC}
+                                onChange={(e) => setCalcC(e.target.value)}
+                                placeholder={isKm ? "កម្ពស់ (m³)" : "H (opt)"}
+                                className="w-18 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const a = Number(calcA || 0);
+                                  const b = Number(calcB || 0);
+                                  const c = calcC !== "" ? Number(calcC) : 1;
+                                  if (a > 0 && b > 0 && c > 0) {
+                                    const computed = round2(a * b * c);
+                                    const noteSpec =
+                                      calcC !== ""
+                                        ? `${a}×${b}×${c} = ${computed}`
+                                        : `${a} × ${b} = ${computed}`;
+                                    updateLine(idx, {
+                                      qty_ordered: computed,
+                                      spec: noteSpec,
+                                    });
+                                    setCalcLineIdx(null);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-blue-600 text-white font-bold cursor-pointer"
+                              >
+                                {isKm ? "ប្រើ" : "Apply"}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5">
+                          {saleOptions.length > 1 ? (
+                            <select
+                              value={activeSectionId}
+                              onChange={(e) => updateLine(idx, { section_id: e.target.value })}
+                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold max-w-40"
+                            >
+                              {saleOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="font-semibold">{line.sale_unit}</span>
+                          )}
+                        </td>
+                        <td className="p-2.5">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.1"
+                            value={line.qty_ordered}
+                            onChange={(e) =>
+                              updateLine(idx, { qty_ordered: e.target.value })
+                            }
+                            className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold text-center"
+                          />
+                        </td>
+                        <td className="p-2.5">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={line.unit_price_usd}
+                            onChange={(e) =>
+                              updateLine(idx, { unit_price_usd: e.target.value })
+                            }
+                            className={`w-24 px-2 py-1 rounded-lg border bg-white dark:bg-slate-950 font-bold ${
+                              line.is_below_cost
+                                ? "border-rose-400 text-rose-600"
+                                : "border-slate-200 dark:border-slate-700"
+                            }`}
+                          />
+                        </td>
+                        <td className="p-2.5 text-right font-extrabold">
+                          {fmt(line.line_total_usd)}
+                        </td>
+                        <td className="p-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftLines((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                          >
+                            <FiTrash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Totals, Delivery Fee, Deposit & Delivery Mode */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-[10.5px] font-bold text-slate-500">
+                      {isKm ? "ថ្លៃដឹកជញ្ជូន ($)" : "Delivery Fee ($)"}
+                    </label>
+                    {matchedZoneBadge && (
+                      <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 truncate max-w-32">
+                        Auto: {matchedZoneBadge.zoneLabel}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={deliveryFeeUsd}
+                    onChange={(e) => {
+                      setDeliveryFeeUsd(e.target.value);
+                      setMatchedZoneBadge(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                    {isKm ? "បញ្ចុះតម្លៃ ($)" : "Discount ($)"}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={discountUsd}
+                    onChange={(e) => setDiscountUsd(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+                  />
+                </div>
+              </div>
+
+              {docType === "invoice" && (
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2">
+                  <div className="text-[11px] font-extrabold text-amber-900 dark:text-amber-300">
+                    {isKm ? "វិធីប្រគល់ទំនិញ" : "Fulfillment Mode"}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDeliverImmediately(false)}
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                        !deliverImmediately
+                          ? "bg-amber-600 text-white border-amber-600"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      🚚 {isKm ? "ផ្ញើទុក / ដឹកតាមជើង" : "Hold / Multi-Trip Delivery"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliverImmediately(true)}
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                        deliverImmediately
+                          ? "bg-emerald-600 text-white border-emerald-600"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      ✅ {isKm ? "យកទំនិញឥឡូវ (កាត់ស្តុក)" : "Self-Pickup Now"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "កំណត់ចំណាំវិក្កយបត្រ" : "Notes"}
+                </label>
+                <input
+                  type="text"
+                  value={orderNotes}
+                  onChange={(e) => setOrderNotes(e.target.value)}
+                  placeholder={isKm ? "ឧ. ដឹកជើងទី១ ស្អែកម៉ោង ៨ ព្រឹក..." : "e.g. Trip #1 tomorrow 8 AM..."}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Summary & Deposit Box */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">{isKm ? "សរុបទំនិញ" : "Subtotal"}</span>
+                <span className="font-bold">{fmt(builderTotals.subtotalUsd)}</span>
+              </div>
+              <div className="flex justify-between items-baseline border-t border-slate-200 dark:border-slate-800 pt-2">
+                <span className="font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? "សរុបរួម" : "Grand Total"}
+                </span>
+                <div className="text-right">
+                  <div className="text-xl font-black text-amber-600 dark:text-amber-400">
+                    {fmt(builderTotals.totalUsd)}
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-400">
+                    {fmtKHR(builderTotals.totalUsd)}
+                  </div>
+                </div>
+              </div>
+
+              {docType === "invoice" && (
+                <>
+                  <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        {isKm ? "ប្រាក់កក់ / បង់ឥឡូវ ($)" : "Deposit / Paid Now ($)"}
+                      </label>
+                      <div className="flex gap-1">
+                        {[
+                          { label: "0%", v: 0 },
+                          { label: "50%", v: round2(builderTotals.totalUsd * 0.5) },
+                          { label: "100%", v: builderTotals.totalUsd },
+                        ].map((q) => (
+                          <button
+                            key={q.label}
+                            type="button"
+                            onClick={() => setPaidUsd(String(q.v))}
+                            className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold cursor-pointer"
+                          >
+                            {q.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={paidUsd}
+                        onChange={(e) => setPaidUsd(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-extrabold text-emerald-600"
+                      />
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                      >
+                        <option value="cash">{isKm ? "សាច់ប្រាក់" : "Cash"}</option>
+                        <option value="bank">{isKm ? "ABA KHQR / ធនាគារ" : "ABA KHQR / Bank"}</option>
+                      </select>
+                    </div>
+                    {paymentMethod === "bank" && Number(paidUsd || 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setKhqrModal({
+                            amountUsd: Number(paidUsd || 0),
+                            billNumber: `DP-${Date.now().toString().slice(-6)}`,
+                            customerName: customerName.trim() || "Walk-in",
+                            onConfirmPaid: () => {
+                              triggerToast?.(
+                                isKm
+                                  ? "បានបញ្ជាក់ KHQR! សូមចុច «រក្សាទុកវិក្កយបត្រ» ដើម្បីបញ្ចប់។"
+                                  : "KHQR confirmed! Click Save Sales Invoice to finish.",
+                                "success",
+                              );
+                            },
+                          })
+                        }
+                        className="w-full mt-1.5 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition"
+                      >
+                        <FiSmartphone size={14} />{" "}
+                        {isKm
+                          ? `បង្ហាញ KHQR ស្កេនបង់ (${fmt(Number(paidUsd || 0))})`
+                          : `Show Live KHQR (${fmt(Number(paidUsd || 0))})`}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex justify-between text-xs font-extrabold pt-1 text-rose-600 dark:text-rose-400">
+                    <span>{isKm ? "នៅខ្វះ (ជំពាក់)" : "Balance Due"}</span>
+                    <span>
+                      {fmt(builderTotals.balanceDueUsd)} ({fmtKHR(builderTotals.balanceDueUsd)})
+                    </span>
+                  </div>
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setBuilderOpen(false)}
+                  disabled={savingOrder}
+                >
+                  {isKm ? "បោះបង់" : "Cancel"}
+                </Button>
+                <Button type="submit" loading={savingOrder}>
+                  {docType === "quotation"
+                    ? isKm
+                      ? "រក្សាទុកសម្រង់តម្លៃ"
+                      : "Save Quotation"
+                    : isKm
+                      ? "រក្សាទុកវិក្កយបត្រ"
+                      : "Save Sales Invoice"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* RECORD PARTIAL / FULL PAYMENT MODAL */}
+      <Modal
+        open={Boolean(payModalOrder)}
+        onClose={() => !payBusy && setPayModalOrder(null)}
+        title={isKm ? "កត់ត្រាការទូទាត់ប្រាក់" : "Record Invoice Payment"}
+        subtitle={payModalOrder ? `${payModalOrder.id} • ${payModalOrder.customer_name}` : ""}
+        size="sm"
+      >
+        {payModalOrder && (
+          <div className="space-y-3 text-xs sm:text-sm">
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex justify-between font-bold text-rose-700 dark:text-rose-300">
+              <span>{isKm ? "ប្រាក់នៅខ្វះ" : "Remaining Balance"}</span>
+              <span>
+                {fmt(
+                  Math.max(
+                    0,
+                    Number(payModalOrder.total_usd || 0) - Number(payModalOrder.paid_usd || 0),
+                  ),
+                )}
+              </span>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "ចំនួនទឹកប្រាក់ទទួល ($ USD)" : "Amount Received ($ USD)"}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-extrabold"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "វិធីទូទាត់" : "Payment Method"}
+              </label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+              >
+                <option value="cash">{isKm ? "សាច់ប្រាក់ (Cash)" : "Cash"}</option>
+                <option value="bank">{isKm ? "ABA KHQR / ធនាគារ" : "ABA KHQR / Bank"}</option>
+              </select>
+            </div>
+            {payMethod === "bank" && Number(payAmount || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setKhqrModal({
+                    amountUsd: Number(payAmount || 0),
+                    billNumber: payModalOrder.id,
+                    customerName: payModalOrder.customer_name || "",
+                    onConfirmPaid: async () => {
+                      setPayBusy(true);
+                      const { error } = await depotApi.recordPayment({
+                        order: payModalOrder,
+                        amountUsd: Number(payAmount || 0),
+                        paymentMethod: "bank",
+                        referenceNote: payNote || "ABA / Bakong KHQR",
+                        actorEmail,
+                      });
+                      setPayBusy(false);
+                      if (error) {
+                        triggerToast?.(error.message || "Payment failed", "error");
+                        return;
+                      }
+                      setPayModalOrder(null);
+                      triggerToast?.(
+                        isKm ? "បានកត់ត្រាការបង់ប្រាក់តាម KHQR រួចរាល់!" : "KHQR payment recorded!",
+                        "success",
+                      );
+                      onReload?.(true);
+                    },
+                  })
+                }
+                className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition"
+              >
+                <FiSmartphone size={14} />{" "}
+                {isKm
+                  ? `បង្ហាញ KHQR ស្កេនបង់ (${fmt(Number(payAmount || 0))})`
+                  : `Show Live KHQR (${fmt(Number(payAmount || 0))})`}
+              </button>
+            )}
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "កំណត់ចំណាំ (ជម្រើស)" : "Reference Note"}
+              </label>
+              <input
+                type="text"
+                value={payNote}
+                onChange={(e) => setPayNote(e.target.value)}
+                placeholder={isKm ? "ឧ. វេរ ABA លើកទី ២" : "e.g. ABA transfer #2"}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setPayModalOrder(null)} disabled={payBusy}>
+                {isKm ? "បោះបង់" : "Cancel"}
+              </Button>
+              <Button
+                variant="success"
+                loading={payBusy}
+                onClick={async () => {
+                  setPayBusy(true);
+                  const { error } = await depotApi.recordPayment({
+                    order: payModalOrder,
+                    amountUsd: Number(payAmount || 0),
+                    paymentMethod: payMethod,
+                    referenceNote: payNote,
+                    actorEmail,
+                  });
+                  setPayBusy(false);
+                  if (error) {
+                    triggerToast?.(error.message || "Payment failed", "error");
+                    return;
+                  }
+                  setPayModalOrder(null);
+                  triggerToast?.(
+                    isKm ? "បានកត់ត្រាការបង់ប្រាក់រួចរាល់!" : "Payment recorded!",
+                    "success",
+                  );
+                  onReload?.(true);
+                }}
+              >
+                {isKm ? "បញ្ជាក់ការបង់ប្រាក់" : "Confirm Payment"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* CONVERT QUOTATION TO INVOICE MODAL */}
+      <Modal
+        open={Boolean(convertQuote)}
+        onClose={() => !convertBusy && setConvertQuote(null)}
+        title={isKm ? "បម្លែងសម្រង់តម្លៃទៅជាវិក្កយបត្រលក់" : "Convert Quotation to Invoice"}
+        subtitle={convertQuote ? `${convertQuote.id} • ${fmt(convertQuote.total_usd)}` : ""}
+        size="sm"
+      >
+        {convertQuote && (
+          <div className="space-y-3 text-xs sm:text-sm">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "ប្រាក់កក់ / បង់ឥឡូវ ($)" : "Deposit / Paid Now ($)"}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={convertDeposit}
+                onChange={(e) => setConvertDeposit(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-extrabold"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "វិធីទូទាត់" : "Payment Method"}
+              </label>
+              <select
+                value={convertMethod}
+                onChange={(e) => setConvertMethod(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+              >
+                <option value="cash">{isKm ? "សាច់ប្រាក់" : "Cash"}</option>
+                <option value="bank">{isKm ? "ABA KHQR / ធនាគារ" : "ABA KHQR / Bank"}</option>
+              </select>
+            </div>
+            {convertMethod === "bank" && Number(convertDeposit || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setKhqrModal({
+                    amountUsd: Number(convertDeposit || 0),
+                    billNumber: convertQuote.id,
+                    customerName: convertQuote.customer_name || "",
+                    onConfirmPaid: async () => {
+                      setConvertBusy(true);
+                      const { error } = await depotApi.convertQuotationToInvoice(convertQuote, {
+                        paidUsd: Number(convertDeposit || 0),
+                        paymentMethod: "bank",
+                        deliverImmediately: convertPickup,
+                        actorEmail,
+                      });
+                      setConvertBusy(false);
+                      if (error) {
+                        triggerToast?.(error.message || "Conversion failed", "error");
+                        return;
+                      }
+                      setConvertQuote(null);
+                      triggerToast?.(
+                        isKm ? "បានបម្លែងជាវិក្កយបត្រ & ទទួលប្រាក់ KHQR!" : "Converted with KHQR!",
+                        "success",
+                      );
+                      onReload?.(true);
+                    },
+                  })
+                }
+                className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition"
+              >
+                <FiSmartphone size={14} />{" "}
+                {isKm
+                  ? `បង្ហាញ KHQR កក់ប្រាក់ (${fmt(Number(convertDeposit || 0))})`
+                  : `Show Live KHQR (${fmt(Number(convertDeposit || 0))})`}
+              </button>
+            )}
+            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={convertPickup}
+                onChange={(e) => setConvertPickup(e.target.checked)}
+                className="accent-amber-600"
+              />
+              {isKm
+                ? "អតិថិជនយកទំនិញឥឡូវនេះ (កាត់ស្តុកភ្លាមៗ)"
+                : "Customer picks up all items immediately (deduct stock now)"}
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setConvertQuote(null)} disabled={convertBusy}>
+                {isKm ? "បោះបង់" : "Cancel"}
+              </Button>
+              <Button
+                variant="success"
+                loading={convertBusy}
+                onClick={async () => {
+                  setConvertBusy(true);
+                  const { error } = await depotApi.convertQuotationToInvoice(convertQuote, {
+                    paidUsd: Number(convertDeposit || 0),
+                    paymentMethod: convertMethod,
+                    deliverImmediately: convertPickup,
+                    actorEmail,
+                  });
+                  setConvertBusy(false);
+                  if (error) {
+                    triggerToast?.(error.message || "Conversion failed", "error");
+                    return;
+                  }
+                  setConvertQuote(null);
+                  triggerToast?.(
+                    isKm ? "បានបម្លែងជាវិក្កយបត្រលក់រួចរាល់!" : "Converted to sales invoice!",
+                    "success",
+                  );
+                  onReload?.(true);
+                }}
+              >
+                {isKm ? "បញ្ជាក់ការលក់" : "Confirm Sale"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Confirm Void / Delete */}
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        onClose={() => !confirmBusy && setConfirmState(null)}
+        title={confirmState?.title || ""}
+        subtitle={confirmState?.order?.id || ""}
+        message={confirmState?.message || ""}
+        confirmLabel={isKm ? "បញ្ជាក់" : "Confirm"}
+        cancelLabel={isKm ? "បោះបង់" : "Cancel"}
+        loading={confirmBusy}
+        onConfirm={async () => {
+          if (!confirmState?.order) return;
+          setConfirmBusy(true);
+          const { error } =
+            confirmState.type === "void"
+              ? await depotApi.voidOrder(confirmState.order, actorEmail)
+              : await depotApi.deleteOrder(confirmState.order.id);
+          setConfirmBusy(false);
+          if (error) {
+            triggerToast?.(error.message || "Action failed", "error");
+            return;
+          }
+          setConfirmState(null);
+          triggerToast?.(
+            confirmState.type === "void"
+              ? isKm
+                ? "បានបោះបង់វិក្កយបត្រ និងបង្វិលស្តុកវិញ!"
+                : "Order voided & stock returned!"
+              : isKm
+                ? "បានលុបឯកសាររួចរាល់!"
+                : "Document deleted!",
+            "success",
+          );
+          onReload?.(true);
+        }}
+      />
+
+      {/* Prey Veng District Delivery Zone Fees Modal */}
+      <DepotZoneFeesModal
+        open={zonesModalOpen}
+        onClose={() => setZonesModalOpen(false)}
+        deliveryZones={deliveryZones}
+        actorEmail={actorEmail}
+        onSaved={onZonesUpdated}
+        triggerToast={triggerToast}
+      />
+
+      {/* Live ABA / Bakong KHQR Payment Modal */}
+      <DepotKhqrModal
+        open={Boolean(khqrModal)}
+        onClose={() => setKhqrModal(null)}
+        amountUsd={khqrModal?.amountUsd || 0}
+        billNumber={khqrModal?.billNumber || ""}
+        customerName={khqrModal?.customerName || ""}
+        onConfirmPaid={khqrModal?.onConfirmPaid}
+        triggerToast={triggerToast}
+      />
+    </div>
+  );
+}

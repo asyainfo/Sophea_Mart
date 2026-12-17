@@ -616,5 +616,22 @@
   "shift": {
     "open_badge": "Shift Open",
     "start_btn": "Shift"
+  },
+  "workspace": {
+    "mart": "Mart",
+    "depot": "Sokleang Depot",
+    "depot_sub": "Sokleang Depot • 012 239 140",
+    "depot_title": "Sokleang Construction Depot",
+    "switch_to_mart": "Switch to Sophea Mart",
+    "switch_to_depot": "Switch to Sokleang Depot"
+  },
+  "depot": {
+    "tabs": {
+      "materials": "Materials & Pricing",
+      "invoices": "Quotes & Sales",
+      "deliveries": "Deliveries & Held",
+      "contractors": "Contractors & Credit",
+      "reports": "Depot Reports"
+    }
   }
 }

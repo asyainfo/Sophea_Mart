@@ -148,6 +148,93 @@ async function fetchSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }
   };
 }
 
+async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }) {
+  try {
+    const headers = { apikey: apiKey, Authorization: `Bearer ${bearer}` };
+    const [ordRes, payRes, delRes, matRes] = await Promise.all([
+      fetch(
+        `${supabaseUrl}/rest/v1/depot_orders?select=doc_type,status,total_usd,paid_usd,delivery_status,created_at&limit=500`,
+        { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
+      ),
+      fetch(
+        `${supabaseUrl}/rest/v1/depot_payments?select=amount_usd,payment_method,created_at&order=created_at.desc&limit=500`,
+        { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
+      ),
+      fetch(
+        `${supabaseUrl}/rest/v1/depot_deliveries?select=created_at&order=created_at.desc&limit=300`,
+        { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
+      ),
+      fetch(
+        `${supabaseUrl}/rest/v1/depot_materials?select=stock_qty,low_stock_threshold,is_active&limit=1000`,
+        { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
+      ),
+    ]);
+
+    if (!ordRes.ok || !matRes.ok) return null;
+
+    const orders = await ordRes.json();
+    const payments = payRes.ok ? await payRes.json() : [];
+    const deliveries = delRes.ok ? await delRes.json() : [];
+    const materials = await matRes.json();
+
+    let todaySalesUsd = 0;
+    let todayOrdersCount = 0;
+    let totalReceivablesUsd = 0;
+    let pendingDeliveriesCount = 0;
+
+    for (const o of orders || []) {
+      if (o.doc_type !== "invoice" || o.status === "voided") continue;
+      const tot = Number(o.total_usd || 0);
+      const paid = Number(o.paid_usd || 0);
+      totalReceivablesUsd += Math.max(0, tot - paid);
+      if (o.delivery_status === "pending" || o.delivery_status === "partial") {
+        pendingDeliveriesCount += 1;
+      }
+      if (o.created_at && toCambodiaDateKey(o.created_at) === dateKey) {
+        todaySalesUsd += tot;
+        todayOrdersCount += 1;
+      }
+    }
+
+    let todayCashUsd = 0;
+    let todayBankUsd = 0;
+    for (const p of payments || []) {
+      if (p.created_at && toCambodiaDateKey(p.created_at) === dateKey) {
+        const amt = Number(p.amount_usd || 0);
+        if (p.payment_method === "bank") todayBankUsd += amt;
+        else todayCashUsd += amt;
+      }
+    }
+
+    const todayTripsCount = (deliveries || []).filter(
+      (d) => d.created_at && toCambodiaDateKey(d.created_at) === dateKey,
+    ).length;
+
+    const lowOrOutCount = (materials || []).filter((m) => {
+      if (m.is_active === false) return false;
+      const qty = Number(m.stock_qty || 0);
+      const thr = Number(m.low_stock_threshold ?? 10);
+      return qty <= 0 || qty <= thr;
+    }).length;
+
+    return {
+      date: dateKey,
+      todaySalesUsd: Math.round(todaySalesUsd * 100) / 100,
+      todayOrdersCount,
+      todayCollectedUsd: Math.round((todayCashUsd + todayBankUsd) * 100) / 100,
+      todayCashUsd: Math.round(todayCashUsd * 100) / 100,
+      todayBankUsd: Math.round(todayBankUsd * 100) / 100,
+      todayTripsCount,
+      totalReceivablesUsd: Math.round(totalReceivablesUsd * 100) / 100,
+      pendingDeliveriesCount,
+      lowOrOutCount,
+      materialsCount: (materials || []).length,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
 
@@ -183,7 +270,7 @@ async function handler(req, res) {
         ? req.query.date
         : toCambodiaDateKey(new Date());
 
-    const [summary, rateRes] = await Promise.all([
+    const [summary, rateRes, depotSummary] = await Promise.all([
       fetchSummaryFromSupabase({
         supabaseUrl,
         apiKey: auth.apiKey,
@@ -197,6 +284,12 @@ async function handler(req, res) {
           signal: AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined,
         },
       ).catch(() => null),
+      fetchDepotSummaryFromSupabase({
+        supabaseUrl,
+        apiKey: auth.apiKey,
+        bearer: auth.bearer,
+        dateKey: reqDate,
+      }),
     ]);
 
     let exchangeRate = 4000;
@@ -212,7 +305,7 @@ async function handler(req, res) {
     const khr = Math.round((totalUsd * exchangeRate) / 100) * 100;
 
     const lines = [
-      `📊 <b>SOPHEA MART — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
+      `🛒 <b>[SOPHEA MART] — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
       `📅 កាលបរិច្ឆេទ៖ <b>${summary.date}</b> (ភ្នំពេញ)`,
       `----------------------------------------`,
       `💵 ចំណូលសរុប៖ <b>$${totalUsd.toFixed(2)}</b> (៛${khr.toLocaleString("en-US")})`,
@@ -249,7 +342,39 @@ async function handler(req, res) {
       });
     }
 
-    return res.status(200).json({ ok: true, summary });
+    // Also deliver Sokleang Depot nightly report clearly tagged when Depot tables are active
+    if (depotSummary && (depotSummary.materialsCount > 0 || depotSummary.todayOrdersCount > 0)) {
+      const depotKhr = Math.round((depotSummary.todaySalesUsd * exchangeRate) / 100) * 100;
+      const depotLines = [
+        `🏗️ <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
+        `📅 កាលបរិច្ឆេទ៖ <b>${depotSummary.date}</b> (ភ្នំពេញ)`,
+        `📞 ទូរស័ព្ទ៖ 012 239 140`,
+        `----------------------------------------`,
+        `💵 ការលក់ថ្ងៃនេះ៖ <b>$${depotSummary.todaySalesUsd.toFixed(2)}</b> (៛${depotKhr.toLocaleString("en-US")})`,
+        `🧾 វិក្កយបត្រថ្មីថ្ងៃនេះ៖ <b>${depotSummary.todayOrdersCount}</b>`,
+        `💰 ប្រមូលប្រាក់បានថ្ងៃនេះ៖ <b>$${depotSummary.todayCollectedUsd.toFixed(2)}</b>`,
+        `  • សាច់ប្រាក់៖ $${depotSummary.todayCashUsd.toFixed(2)}`,
+        `  • ធនាគារ / KHQR៖ $${depotSummary.todayBankUsd.toFixed(2)}`,
+        `🚚 ជើងដឹកជញ្ជូនថ្ងៃនេះ៖ <b>${depotSummary.todayTripsCount} ជើង</b>`,
+        `----------------------------------------`,
+        `💳 បំណុលមេជាងមិនទាន់សងសរុប៖ <b>$${depotSummary.totalReceivablesUsd.toFixed(2)}</b>`,
+        `📦 វិក្កយបត្រនៅសល់ទំនិញផ្ញើទុក៖ <b>${depotSummary.pendingDeliveriesCount}</b>`,
+        `⚠️ សម្ភារៈស្តុកទាប / អស់ស្តុក៖ <b>${depotSummary.lowOrOutCount} មុខ</b>`,
+      ];
+      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: depotLines.join("\n"),
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+      }).catch(() => {});
+    }
+
+    return res.status(200).json({ ok: true, summary, depotSummary });
   } catch (err) {
     console.error("Daily report error:", err?.message);
     return res.status(500).json({ error: "Internal server error" });

@@ -38,6 +38,9 @@ const SupplierRestockModal = lazy(() => import("../components/admin/SupplierRest
 const ShiftManagerModal = lazy(() => import("../components/admin/ShiftManagerModal"));
 const StockReceiveModal = lazy(() => import("../components/admin/StockReceiveModal"));
 const StocktakeModal = lazy(() => import("../components/admin/StocktakeModal"));
+const DepotWorkspace = lazy(() => import("../components/depot/DepotWorkspace"));
+
+const WORKSPACE_STORAGE_KEY = "sophea_active_workspace_v1";
 
 const triggerGlobalToast = (message, type = "success") => {
   window.dispatchEvent(
@@ -63,6 +66,33 @@ export default function AdminDashboard() {
     refreshProducts,
     syncProductsDelta,
   } = useStore() || {};
+
+  // Active Business Workspace ("mart" | "depot")
+  const [workspace, setWorkspace] = useState(() => {
+    try {
+      return localStorage.getItem(WORKSPACE_STORAGE_KEY) === "depot"
+        ? "depot"
+        : "mart";
+    } catch {
+      return "mart";
+    }
+  });
+  const [depotTab, setDepotTab] = useState("materials");
+  const [depotBadges, setDepotBadges] = useState({
+    lowStockCount: 0,
+    pendingDeliveriesCount: 0,
+  });
+  const [depotRefreshSignal, setDepotRefreshSignal] = useState(0);
+
+  const handleSwitchWorkspace = useCallback((nextWorkspace) => {
+    const clean = nextWorkspace === "depot" ? "depot" : "mart";
+    setWorkspace(clean);
+    try {
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   // Default to Products & Fast Lookup as requested
   const [tab, setTab] = useState("products");
@@ -407,6 +437,14 @@ export default function AdminDashboard() {
   }, [user, isStaff]);
 
   const handleRefreshAll = async () => {
+    if (workspace === "depot") {
+      setDepotRefreshSignal((n) => n + 1);
+      triggerGlobalToast(
+        t("admin.toasts.data_refreshed", "Data refreshed"),
+        "success",
+      );
+      return;
+    }
     setIsRefreshing(true);
     try {
       analyticsApi.invalidateDashboardCache();
@@ -1004,13 +1042,17 @@ export default function AdminDashboard() {
 
   return (
     <AdminLayout
-      activeTab={tab}
-      onSelectTab={setTab}
+      workspace={workspace}
+      onSwitchWorkspace={handleSwitchWorkspace}
+      activeTab={workspace === "depot" ? depotTab : tab}
+      onSelectTab={workspace === "depot" ? setDepotTab : setTab}
       isAdmin={isAdmin}
       userEmail={user?.email || ""}
       userRole={profile?.role || "staff"}
       lowStockCount={lowStockCount}
       pendingOrdersCount={pendingOrdersBadge}
+      depotLowStockCount={depotBadges.lowStockCount}
+      depotPendingDeliveriesCount={depotBadges.pendingDeliveriesCount}
       offlineCount={offlineQueueCount}
       isRefreshing={isRefreshing}
       onRefresh={handleRefreshAll}
@@ -1020,6 +1062,20 @@ export default function AdminDashboard() {
       hasActiveShift={Boolean(activeShift)}
       onLogout={handleLogout}
     >
+      {workspace === "depot" ? (
+        <Suspense fallback={<TabFallback />}>
+          <DepotWorkspace
+            activeTab={depotTab}
+            onSelectTab={setDepotTab}
+            isAdmin={isAdmin}
+            actorEmail={user?.email || ""}
+            refreshSignal={depotRefreshSignal}
+            onBadgesChange={setDepotBadges}
+            triggerToast={triggerGlobalToast}
+          />
+        </Suspense>
+      ) : (
+        <>
       {tab === "products" && (
         <ProductsTable
           products={dbProducts}
@@ -1228,6 +1284,8 @@ export default function AdminDashboard() {
           />
         )}
       </Suspense>
+        </>
+      )}
 
       {/* Global Quick Lookup Palette (Cmd+K / /) */}
       <QuickCommandPalette

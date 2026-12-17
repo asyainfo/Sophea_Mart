@@ -31,7 +31,7 @@ function buildDailyReportHtml({ summary, inventoryStats, reconciliation }) {
   const khrLabel = fmtKHR(totalUsd);
 
   const lines = [
-    `📊 <b>SOPHEA MART — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
+    `🛒 <b>[SOPHEA MART] — របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ</b>`,
     `📅 កាលបរិច្ឆេទ៖ <b>${summary.date}</b> (ភ្នំពេញ)`,
     `----------------------------------------`,
     `💵 ចំណូលសរុប៖ <b>$${totalUsd.toFixed(2)}</b> (${khrLabel})`,

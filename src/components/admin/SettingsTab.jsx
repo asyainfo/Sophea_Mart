@@ -160,7 +160,7 @@ export default function SettingsTab({
         timeZone: "Asia/Phnom_Penh",
       });
       const res = await sendTelegramDetailed(
-        `✅ <b>SOPHEA MART — សាកល្បងការភ្ជាប់ Telegram</b>\n👤 សាកល្បងដោយ៖ <b>${safeEmail}</b>\n🕒 ម៉ោង៖ ${nowIct} (ភ្នំពេញ)`,
+        `🛒 <b>[SOPHEA MART] — សាកល្បងការភ្ជាប់ Telegram</b>\n👤 សាកល្បងដោយ៖ <b>${safeEmail}</b>\n🕒 ម៉ោង៖ ${nowIct} (ភ្នំពេញ)`,
         "HTML",
       );
       triggerToast?.(
