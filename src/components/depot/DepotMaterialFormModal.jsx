@@ -476,15 +476,15 @@ export default function DepotMaterialFormModal({
         </div>
 
         {/* Base Unit & Stock (Spacious 2-row grid so Khmer labels never truncate!) */}
-        <div className="p-3.5 rounded-2xl bg-amber-50/60 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 space-y-3">
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-amber-900 dark:text-amber-300">
+            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
               {isKm
                 ? "ឯកតាស្តុកគោល & ចំនួនស្តុកក្នុងដេប៉ូ"
                 : "Base Inventory Unit & Yard Stock"}
             </span>
             {form.bulk_unit && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 text-[11px] font-extrabold">
+              <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-extrabold">
                 1 {form.bulk_unit} = {convNum} {form.base_unit}
               </span>
             )}
@@ -618,7 +618,7 @@ export default function DepotMaterialFormModal({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                 {isKm ? "ថ្លៃដើម ($)" : "Cost ($)"}
@@ -630,12 +630,12 @@ export default function DepotMaterialFormModal({
                 value={form.cost_usd}
                 onChange={(e) => setForm({ ...form, cost_usd: e.target.value })}
                 placeholder="0.00"
-                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold outline-none focus:border-amber-500"
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
               />
             </div>
             <div>
-              <label className="block text-[10.5px] font-bold text-blue-600 dark:text-blue-400 mb-1">
-                {isKm ? "លក់រាយ ($) *" : "Retail ($) *"}
+              <label className="block text-[10.5px] font-bold text-slate-800 dark:text-slate-100 mb-1">
+                {isKm ? "តម្លៃលក់រាយ ($) *" : "Retail Price ($) *"}
               </label>
               <input
                 required
@@ -645,12 +645,12 @@ export default function DepotMaterialFormModal({
                 value={form.retail_price_usd}
                 onChange={(e) => setForm({ ...form, retail_price_usd: e.target.value })}
                 placeholder="0.00"
-                className="w-full px-2.5 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 font-extrabold text-blue-700 dark:text-blue-300 outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-slate-300"
               />
             </div>
             <div>
-              <label className="block text-[10.5px] font-bold text-amber-700 dark:text-amber-400 mb-1">
-                {isKm ? "តម្លៃមេជាង ($)" : "Contractor ($)"}
+              <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                {isKm ? "តម្លៃមេជាង ($)" : "Contractor Price ($)"}
               </label>
               <input
                 type="number"
@@ -658,26 +658,14 @@ export default function DepotMaterialFormModal({
                 min="0"
                 value={form.contractor_price_usd}
                 onChange={(e) =>
-                  setForm({ ...form, contractor_price_usd: e.target.value })
+                  setForm({
+                    ...form,
+                    contractor_price_usd: e.target.value,
+                    wholesale_price_usd: e.target.value,
+                  })
                 }
                 placeholder={form.retail_price_usd || "0.00"}
-                className="w-full px-2.5 py-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 font-bold outline-none focus:border-amber-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 mb-1">
-                {isKm ? "តម្លៃបោះដុំ ($)" : "Wholesale ($)"}
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={form.wholesale_price_usd}
-                onChange={(e) =>
-                  setForm({ ...form, wholesale_price_usd: e.target.value })
-                }
-                placeholder={form.contractor_price_usd || form.retail_price_usd || "0.00"}
-                className="w-full px-2.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 font-bold outline-none focus:border-emerald-500"
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
               />
             </div>
           </div>
@@ -693,10 +681,10 @@ export default function DepotMaterialFormModal({
         </div>
 
         {/* MULTI-SECTION CUSTOM MEASUREMENT PRICING (1 m³, Truck, 1L/5L/18L Paint Bucket, 1 Ton, Roofing 3m/4m/6m, Tile Box!) */}
-        <div className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/25 space-y-3">
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-xs font-extrabold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <FiSliders size={13} />
                 {isKm
                   ? "កំណត់តម្លៃតាមផ្នែក / ទំហំ / ទម្ងន់ (ឧ. 1m³, ឡាន, ធុង 18L, 1 តោន, សន្លឹក 4m)"
@@ -744,7 +732,6 @@ export default function DepotMaterialFormModal({
                     </th>
                     <th className="p-2 w-24">{isKm ? "រាយ ($)" : "Retail ($)"}</th>
                     <th className="p-2 w-24">{isKm ? "មេជាង ($)" : "Contr. ($)"}</th>
-                    <th className="p-2 w-24">{isKm ? "ដុំ ($)" : "Whsl. ($)"}</th>
                     <th className="p-2 w-8"></th>
                   </tr>
                 </thead>
@@ -796,7 +783,7 @@ export default function DepotMaterialFormModal({
                             )
                           }
                           placeholder="0.00"
-                          className="w-full px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-950 font-bold"
+                          className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
                         />
                       </td>
                       <td className="p-1.5">
@@ -808,29 +795,18 @@ export default function DepotMaterialFormModal({
                           onChange={(e) =>
                             setSections((prev) =>
                               prev.map((row, i) =>
-                                i === idx ? { ...row, contractor_usd: e.target.value } : row,
+                                i === idx
+                                  ? {
+                                      ...row,
+                                      contractor_usd: e.target.value,
+                                      wholesale_usd: e.target.value,
+                                    }
+                                  : row,
                               ),
                             )
                           }
                           placeholder={sec.retail_usd || "0.00"}
-                          className="w-full px-2 py-1 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-950 font-bold"
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          value={sec.wholesale_usd}
-                          onChange={(e) =>
-                            setSections((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, wholesale_usd: e.target.value } : row,
-                              ),
-                            )
-                          }
-                          placeholder={sec.contractor_usd || sec.retail_usd || "0.00"}
-                          className="w-full px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-950 font-bold"
+                          className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
                         />
                       </td>
                       <td className="p-1.5 text-right">
@@ -874,7 +850,11 @@ export default function DepotMaterialFormModal({
           <Button variant="secondary" type="button" onClick={onClose} disabled={saving}>
             {isKm ? "បោះបង់" : "Cancel"}
           </Button>
-          <Button type="submit" loading={saving}>
+          <Button
+            type="submit"
+            disabled={saving}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
             {isEditing
               ? isKm
                 ? "រក្សាទុកការកែប្រែ"

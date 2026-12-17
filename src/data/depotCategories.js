@@ -222,9 +222,11 @@ export function getDepotCategoryLabel(dbValue, lang = "en") {
   return lang?.startsWith("km") ? match.km : match.en;
 }
 
-export function getDepotCategoryClasses(dbValue) {
-  const match = DEPOT_CAT_MAP.get(String(dbValue || "").trim());
-  return DEPOT_TONES[match?.tone || "slate"] || DEPOT_TONES.slate;
+const DEPOT_NEUTRAL_PILL =
+  "bg-slate-100 text-slate-700 ring-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700";
+
+export function getDepotCategoryClasses() {
+  return DEPOT_NEUTRAL_PILL;
 }
 
 export function getDepotCategorySearchString(dbValue) {

@@ -45,11 +45,18 @@ import {
   computeWeightedAverageCost,
   generateDepotDocId,
   DEFAULT_PREY_VENG_ZONE_FEES,
+  computeDepotExpenseTotals,
+  buildRepeatOrderItems,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
   getDepotCategoryLabel,
 } from "../src/data/depotCategories.js";
+import {
+  DEFAULT_DEPOT_SETTINGS,
+  normalizeDepotSettings,
+  getEffectiveDepotKhqrConfig,
+} from "../src/utils/depotSettings.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -819,4 +826,93 @@ test("Sokleang Depot zone delivery fees, weighted average cost & stock-in schema
   assert.ok(depotSql.includes("CREATE TABLE IF NOT EXISTS public.depot_stock_receipts"));
   assert.ok(depotSql.includes("depot_stock_receipts_staff_select"));
   assert.ok(depotSql.includes("depot_stock_receipts_admin_delete"));
+});
+
+test("Sokleang Depot settings, dedicated KHQR, Driver Pick-List & clean workflow", () => {
+  const normalized = normalizeDepotSettings({
+    phone: "012 999 888",
+    khqr: { bakong_account_id: "sokleang@aba", merchant_name: "SOKLEANG DEPOT" },
+    drivers: [
+      { id: "d1", name: "បង ធី", phone: "012 111 222", vehicle: "ឡាន 2.5T", telegram: "@thy_drv" },
+      { id: "bad", name: "   " },
+    ],
+  });
+  assert.equal(normalized.depot_name_km, DEFAULT_DEPOT_SETTINGS.depot_name_km);
+  assert.equal(normalized.phone, "012 999 888");
+  assert.equal(normalized.drivers.length, 1);
+  assert.equal(normalized.drivers[0].telegram, "thy_drv");
+
+  const effectiveKhqr = getEffectiveDepotKhqrConfig(normalized);
+  assert.equal(effectiveKhqr.source, "depot");
+  assert.equal(effectiveKhqr.bakong_account_id, "sokleang@aba");
+
+  // Sidebar removed Deliveries & Held tab and added Depot Settings tab
+  const layoutSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    "utf8",
+  );
+  assert.equal(layoutSrc.includes('id: "deliveries"'), false);
+  assert.ok(layoutSrc.includes('id: "depot_settings"'));
+
+  // Driver Pick-List & Customer Invoice PNG share exist
+  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.ok(printerSrc.includes("shareOrDownloadDriverPickListImage"));
+  assert.ok(printerSrc.includes("shareOrDownloadDepotOrderImage"));
+  assert.ok(printerSrc.includes("formatDriverPickListTelegram"));
+  assert.ok(printerSrc.includes("printDriverPickList"));
+
+  // Operating expenses calculation & schema
+  const expSummary = computeDepotExpenseTotals(
+    [
+      { category: "សាំងឡាន / ប្រេងម៉ាស៊ូត", amount_usd: 25, expense_date: "2026-12-17" },
+      { category: "កម្មករលើកដាក់", amount_usd: 15, expense_date: "2026-12-17" },
+      { category: "សាំងឡាន / ប្រេងម៉ាស៊ូត", amount_usd: 30, expense_date: "2026-12-16" },
+    ],
+    "2026-12-17",
+  );
+  assert.equal(expSummary.totalExpensesUsd, 70);
+  assert.equal(expSummary.todayExpensesUsd, 40);
+  assert.equal(expSummary.todayCount, 2);
+  assert.equal(expSummary.byCategory["សាំងឡាន / ប្រេងម៉ាស៊ូត"], 55);
+
+  const depotSql = fs.readFileSync(path.join(ROOT, "supabase/depot_v1.sql"), "utf8");
+  assert.ok(depotSql.includes("CREATE TABLE IF NOT EXISTS public.depot_expenses"));
+  assert.ok(depotSql.includes("depot_expenses_staff_select"));
+  assert.ok(depotSql.includes("depot_expenses_admin_delete"));
+
+  // Repeat-order refreshes live prices from current catalog while preserving qty & spec
+  const repeatLines = buildRepeatOrderItems(
+    [
+      {
+        material_id: 55,
+        name: "Camel Cement",
+        spec: "50kg",
+        unit_mode: "base",
+        qty_ordered: 10,
+        unit_price_usd: 4.5, // old price
+      },
+      {
+        material_id: 999,
+        name: "Custom Deleted Item",
+        qty_ordered: 2,
+        unit_price_usd: 12,
+      },
+    ],
+    [
+      {
+        id: 55,
+        name: "Camel Cement",
+        base_unit: "បាវ",
+        cost_usd: 4.4,
+        retail_price_usd: 5.0,
+        contractor_price_usd: 4.8,
+      },
+    ],
+    "contractor",
+  );
+  assert.equal(repeatLines.length, 2);
+  assert.equal(repeatLines[0].unit_price_usd, 4.8);
+  assert.equal(repeatLines[0].line_total_usd, 48);
+  assert.equal(repeatLines[0].spec, "50kg");
+  assert.equal(repeatLines[1].line_total_usd, 24);
 });

@@ -177,6 +177,39 @@ DROP POLICY IF EXISTS "depot_stock_receipts_admin_delete" ON public.depot_stock_
 CREATE POLICY "depot_stock_receipts_admin_delete"
   ON public.depot_stock_receipts FOR DELETE USING (public.is_admin());
 
+-- 5c. Depot Daily Operating Expenses (សាំងឡាន កម្មករលើកដាក់ ជួសជុលឡាន)
+CREATE TABLE IF NOT EXISTS public.depot_expenses (
+  id bigserial PRIMARY KEY,
+  category text NOT NULL DEFAULT 'សាំងឡាន / ប្រេងម៉ាស៊ូត',
+  amount_usd numeric(12, 2) NOT NULL CHECK (amount_usd > 0),
+  description text,
+  expense_date date NOT NULL DEFAULT CURRENT_DATE,
+  recorded_by text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_depot_expenses_created ON public.depot_expenses (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_depot_expenses_date ON public.depot_expenses (expense_date DESC);
+
+ALTER TABLE public.depot_expenses ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "depot_expenses_staff_select" ON public.depot_expenses;
+CREATE POLICY "depot_expenses_staff_select"
+  ON public.depot_expenses FOR SELECT USING (public.is_staff());
+
+DROP POLICY IF EXISTS "depot_expenses_staff_insert" ON public.depot_expenses;
+CREATE POLICY "depot_expenses_staff_insert"
+  ON public.depot_expenses FOR INSERT WITH CHECK (public.is_staff());
+
+DROP POLICY IF EXISTS "depot_expenses_staff_update" ON public.depot_expenses;
+CREATE POLICY "depot_expenses_staff_update"
+  ON public.depot_expenses FOR UPDATE
+  USING (public.is_staff()) WITH CHECK (public.is_staff());
+
+DROP POLICY IF EXISTS "depot_expenses_admin_delete" ON public.depot_expenses;
+CREATE POLICY "depot_expenses_admin_delete"
+  ON public.depot_expenses FOR DELETE USING (public.is_admin());
+
 -- 6. Fast Indexes (Free-Tier Performance)
 CREATE INDEX IF NOT EXISTS idx_depot_materials_category ON public.depot_materials (category);
 CREATE INDEX IF NOT EXISTS idx_depot_materials_sku ON public.depot_materials (sku);

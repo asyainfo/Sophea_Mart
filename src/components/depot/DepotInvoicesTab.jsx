@@ -14,6 +14,8 @@ import {
   FiRotateCcw,
   FiMapPin,
   FiSmartphone,
+  FiImage,
+  FiCopy,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -21,10 +23,11 @@ import ConfirmModal from "../ui/ConfirmModal";
 import CambodiaLocationPicker from "./CambodiaLocationPicker";
 import DepotZoneFeesModal from "./DepotZoneFeesModal";
 import DepotKhqrModal from "./DepotKhqrModal";
+import DriverPickListModal from "./DriverPickListModal";
 import {
+  buildRepeatOrderItems,
   computeDepotLineItem,
   computeDepotOrderTotals,
-  computeRemainingDeliveryItems,
   getMaterialSaleOptions,
   lookupDeliveryZoneFee,
   round2,
@@ -32,6 +35,7 @@ import {
 import {
   printDepotOrderDocument,
   formatDepotOrderTelegram,
+  shareOrDownloadDepotOrderImage,
 } from "../../utils/depotPrinter";
 import { sendTelegramDetailed } from "../../services/telegram";
 import { depotApi } from "../../services/depotApi";
@@ -43,11 +47,11 @@ export default function DepotInvoicesTab({
   customers = [],
   orders = [],
   deliveryZones = {},
+  depotSettings = null,
   onZonesUpdated,
   isAdmin = false,
   actorEmail = "",
   onReload,
-  onOpenDeliveries,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
@@ -56,6 +60,7 @@ export default function DepotInvoicesTab({
   const [filterTab, setFilterTab] = useState("all");
   const [search, setSearch] = useState("");
   const [sendingTgId, setSendingTgId] = useState(null);
+  const [sharingPngId, setSharingPngId] = useState(null);
 
   // Builder modal state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -98,10 +103,12 @@ export default function DepotInvoicesTab({
   const [confirmState, setConfirmState] = useState(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  // Prey Veng zone fees modal + auto-fill badge + live KHQR modal
+  // Prey Veng zone fees modal + auto-fill badge + live KHQR modal + Driver Pick-List modal
   const [zonesModalOpen, setZonesModalOpen] = useState(false);
   const [matchedZoneBadge, setMatchedZoneBadge] = useState(null);
   const [khqrModal, setKhqrModal] = useState(null);
+  const [driverSlipOrder, setDriverSlipOrder] = useState(null);
+  const [markingDeliveredId, setMarkingDeliveredId] = useState(null);
 
   const applyAutoZoneFee = ({ districtCode = "", addressText = "", forceOther = false } = {}) => {
     const res = lookupDeliveryZoneFee(deliveryZones, { districtCode, addressText });
@@ -130,6 +137,56 @@ export default function DepotInvoicesTab({
     setBuilderOpen(true);
   };
 
+  // 1-Tap Quick Repeat-Order for returning contractors / regular customers
+  const openDuplicateBuilder = (sourceOrder) => {
+    if (!sourceOrder) return;
+    const nextTier = sourceOrder.price_tier === "contractor" ? "contractor" : "retail";
+    const rebuiltLines = buildRepeatOrderItems(sourceOrder.items || [], materials, nextTier);
+    setDocType(sourceOrder.doc_type === "quotation" ? "quotation" : "invoice");
+    setSelectedCustomerId(sourceOrder.customer_id ? String(sourceOrder.customer_id) : "");
+    setCustomerName(sourceOrder.customer_name || "");
+    setCustomerPhone(sourceOrder.customer_phone || "");
+    setSiteLocation(sourceOrder.site_location || "");
+    setMatchedZoneBadge(null);
+    setPriceTier(nextTier);
+    setMatSearch("");
+    setDraftLines(rebuiltLines);
+    setDiscountUsd(String(sourceOrder.discount_usd || 0));
+    setDeliveryFeeUsd(String(sourceOrder.delivery_fee_usd || 0));
+    setPaidUsd("0");
+    setPaymentMethod(sourceOrder.payment_method === "bank" ? "bank" : "cash");
+    setDeliverImmediately(sourceOrder.delivery_status === "pickup");
+    setOrderNotes("");
+    setBuilderOpen(true);
+    triggerToast?.(
+      isKm
+        ? `បានចម្លងបញ្ជីពី #${sourceOrder.id} ដោយប្រើតម្លៃបច្ចុប្បន្ន!`
+        : `Duplicated items from #${sourceOrder.id} with live prices!`,
+      "info",
+    );
+  };
+
+  const handleShareOrderPng = async (order) => {
+    if (sharingPngId) return;
+    setSharingPngId(order.id);
+    try {
+      const res = await shareOrDownloadDepotOrderImage(order, { depotSettings });
+      if (res.shared) {
+        triggerToast?.(
+          isKm ? "បានបើកផ្ទាំងចែករំលែករូបវិក្កយបត្រ!" : "Opened share sheet for invoice PNG!",
+          "success",
+        );
+      } else if (res.downloaded) {
+        triggerToast?.(
+          isKm ? `បានទាញយករូបភាពវិក្កយបត្រ #${order.id}!` : `Downloaded invoice PNG #${order.id}!`,
+          "success",
+        );
+      }
+    } finally {
+      setSharingPngId(null);
+    }
+  };
+
   const handleSelectCustomer = (custIdStr) => {
     setSelectedCustomerId(custIdStr);
     const cust = customers.find((c) => String(c.id) === String(custIdStr));
@@ -140,7 +197,7 @@ export default function DepotInvoicesTab({
       if (cust.site_location) {
         applyAutoZoneFee({ addressText: cust.site_location });
       }
-      const nextTier = cust.customer_type || "contractor";
+      const nextTier = cust.customer_type === "contractor" ? "contractor" : "retail";
       setPriceTier(nextTier);
       // Re-price existing lines to match contractor tier
       setDraftLines((prev) =>
@@ -318,6 +375,10 @@ export default function DepotInvoicesTab({
             : `Invoice ${data.id} created!`,
         "success",
       );
+      // Immediately open Driver Pick-List modal if this invoice needs driver delivery!
+      if (docType === "invoice" && !deliverImmediately) {
+        setDriverSlipOrder(data);
+      }
       onReload?.(true);
     } finally {
       setSavingOrder(false);
@@ -334,7 +395,7 @@ export default function DepotInvoicesTab({
         return false;
       }
       if (
-        filterTab === "held" &&
+        filterTab === "to_deliver" &&
         (o.doc_type !== "invoice" ||
           o.status === "voided" ||
           (o.delivery_status !== "pending" && o.delivery_status !== "partial"))
@@ -352,7 +413,10 @@ export default function DepotInvoicesTab({
     if (sendingTgId) return;
     setSendingTgId(order.id);
     try {
-      const res = await sendTelegramDetailed(formatDepotOrderTelegram(order), "HTML");
+      const res = await sendTelegramDetailed(
+        formatDepotOrderTelegram(order, depotSettings),
+        "HTML",
+      );
       triggerToast?.(
         res.ok
           ? isKm
@@ -372,13 +436,13 @@ export default function DepotInvoicesTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <FiFileText className="text-amber-600 dark:text-amber-400" />
+            <FiFileText className="text-slate-700 dark:text-slate-300" />
             {isKm ? "សម្រង់តម្លៃ & វិក្កយបត្រលក់" : "Quotations & Sales Invoices"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? "បង្កើតសម្រង់តម្លៃ វិក្កយបត្រកក់ប្រាក់ បោះពុម្ព A4/A5 និងតាមដានទំនិញផ្ញើទុក"
-              : "Create price quotations, deposit invoices, print A4/A5 Khmer sheets, and track store-held items"}
+              ? "បង្កើតសម្រង់តម្លៃ វិក្កយបត្រលក់ បោះពុម្ព A4/A5 និងផ្ញើប័ណ្ណរៀបទំនិញផ្ទាល់ទៅអ្នកដឹក"
+              : "Create quotations, sales invoices, print A4/A5 sheets, and send 1-tap Pick-Lists directly to drivers"}
           </p>
         </div>
 
@@ -389,7 +453,11 @@ export default function DepotInvoicesTab({
           <Button small variant="secondary" onClick={() => openNewBuilder("quotation")}>
             <FiFileText size={14} /> {isKm ? "+ សម្រង់តម្លៃ" : "+ New Quotation"}
           </Button>
-          <Button small onClick={() => openNewBuilder("invoice")}>
+          <Button
+            small
+            onClick={() => openNewBuilder("invoice")}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
             <FiPlus size={15} /> {isKm ? "លក់ / វិក្កយបត្រថ្មី" : "New Sales Invoice"}
           </Button>
         </div>
@@ -403,7 +471,7 @@ export default function DepotInvoicesTab({
             { id: "invoices", label: isKm ? "វិក្កយបត្រលក់" : "Invoices" },
             { id: "quotations", label: isKm ? "សម្រង់តម្លៃ" : "Quotations" },
             { id: "unpaid", label: isKm ? "នៅជំពាក់" : "Unpaid" },
-            { id: "held", label: isKm ? "ផ្ញើទុកមិនទាន់ដឹក" : "Pending Delivery" },
+            { id: "to_deliver", label: isKm ? "ត្រូវដឹកជញ្ជូន" : "To Deliver" },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -411,8 +479,8 @@ export default function DepotInvoicesTab({
               onClick={() => setFilterTab(tab.id)}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                 filterTab === tab.id
-                  ? "bg-amber-600 text-white"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
               }`}
             >
               {tab.label}
@@ -450,7 +518,10 @@ export default function DepotInvoicesTab({
             const totalUsd = round2(Number(order.total_usd || 0));
             const paidUsd = round2(Number(order.paid_usd || 0));
             const balUsd = round2(Math.max(0, totalUsd - paidUsd));
-            const remainingItems = isQuote || isVoid ? [] : computeRemainingDeliveryItems(order);
+            const needsDelivery =
+              !isQuote &&
+              !isVoid &&
+              (order.delivery_status === "pending" || order.delivery_status === "partial");
 
             return (
               <div
@@ -499,25 +570,27 @@ export default function DepotInvoicesTab({
                           className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
                             order.delivery_status === "delivered" ||
                             order.delivery_status === "pickup"
-                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                              : "bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-300"
+                              ? "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                              : order.delivery_status === "partial"
+                                ? "bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+                                : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
                           }`}
                         >
                           {order.delivery_status === "pickup"
                             ? isKm
-                              ? "យករួចនៅដេប៉ូ"
-                              : "Picked Up"
+                              ? "យកនៅដេប៉ូ"
+                              : "Depot Pickup"
                             : order.delivery_status === "delivered"
                               ? isKm
-                                ? "ដឹកគ្រប់ ១០០%"
+                                ? "ដឹកដល់ហើយ"
                                 : "Delivered"
                               : order.delivery_status === "partial"
                                 ? isKm
-                                  ? `ដឹកបានខ្លះ (${remainingItems.length} មុខនៅសល់)`
-                                  : `Partial (${remainingItems.length} left)`
+                                  ? "បានផ្ញើឱ្យអ្នកដឹក"
+                                  : "Sent to Driver"
                                 : isKm
-                                  ? "ផ្ញើទុកមិនទាន់ដឹក"
-                                  : "Pending Delivery"}
+                                  ? "រង់ចាំដឹកជញ្ជូន"
+                                  : "To Deliver"}
                         </span>
                       )}
                     </div>
@@ -602,27 +675,73 @@ export default function DepotInvoicesTab({
                     </Button>
                   )}
 
-                  {!isQuote && !isVoid && remainingItems.length > 0 && (
+                  {!isQuote && !isVoid && (
                     <Button
                       small
                       variant="secondary"
-                      onClick={() => onOpenDeliveries?.(order.id)}
+                      onClick={() => setDriverSlipOrder(order)}
+                      className={
+                        needsDelivery
+                          ? "!bg-slate-900 hover:!bg-slate-800 !text-white !border-slate-900 dark:!bg-white dark:!text-slate-900 dark:!border-white"
+                          : ""
+                      }
                     >
-                      <FiTruck size={13} /> {isKm ? "បញ្ចេញឡានដឹក" : "Dispatch Delivery"}
+                      <FiTruck size={13} />{" "}
+                      {isKm ? "ប័ណ្ណផ្ញើអ្នកដឹក" : "Driver Slip"}
+                    </Button>
+                  )}
+
+                  {needsDelivery && (
+                    <Button
+                      small
+                      variant="secondary"
+                      disabled={markingDeliveredId === order.id}
+                      onClick={async () => {
+                        setMarkingDeliveredId(order.id);
+                        const { error } = await depotApi.updateOrderDeliveryStatus(
+                          order,
+                          "delivered",
+                        );
+                        setMarkingDeliveredId(null);
+                        if (error) {
+                          triggerToast?.(error.message || "Update failed", "error");
+                          return;
+                        }
+                        triggerToast?.(
+                          isKm ? `បានសម្គាល់ #${order.id} ដឹកដល់ហើយ!` : `Marked #${order.id} delivered!`,
+                          "success",
+                        );
+                        onReload?.(true);
+                      }}
+                    >
+                      <FiCheckCircle size={13} /> {isKm ? "ដឹកដល់ហើយ" : "Delivered"}
                     </Button>
                   )}
 
                   <Button
                     small
                     variant="secondary"
-                    onClick={() => printDepotOrderDocument(order, { paper: "A4" })}
+                    disabled={sharingPngId === order.id}
+                    onClick={() => handleShareOrderPng(order)}
+                  >
+                    <FiImage size={13} />{" "}
+                    {sharingPngId === order.id ? "..." : isKm ? "រូបភាព" : "PNG"}
+                  </Button>
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() =>
+                      printDepotOrderDocument(order, { paper: "A4", depotSettings })
+                    }
                   >
                     <FiPrinter size={13} /> A4
                   </Button>
                   <Button
                     small
                     variant="secondary"
-                    onClick={() => printDepotOrderDocument(order, { paper: "A5" })}
+                    onClick={() =>
+                      printDepotOrderDocument(order, { paper: "A5", depotSettings })
+                    }
                   >
                     <FiPrinter size={13} /> A5
                   </Button>
@@ -634,6 +753,14 @@ export default function DepotInvoicesTab({
                   >
                     <FiSend size={13} /> Telegram
                   </Button>
+                  <button
+                    type="button"
+                    onClick={() => openDuplicateBuilder(order)}
+                    title={isKm ? "កម្ម៉ង់ម្តងទៀត (ចម្លងវិក្កយបត្រ)" : "Repeat / Duplicate Order"}
+                    className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    <FiCopy size={14} />
+                  </button>
 
                   {!isVoid && !isQuote && (
                     <button
@@ -703,7 +830,7 @@ export default function DepotInvoicesTab({
                 onClick={() => setDocType("invoice")}
                 className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
                   docType === "invoice"
-                    ? "bg-amber-600 text-white"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                     : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
                 }`}
               >
@@ -714,7 +841,7 @@ export default function DepotInvoicesTab({
                 onClick={() => setDocType("quotation")}
                 className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
                   docType === "quotation"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                     : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
                 }`}
               >
@@ -729,7 +856,6 @@ export default function DepotInvoicesTab({
               {[
                 { id: "retail", km: "លក់រាយ", en: "Retail" },
                 { id: "contractor", km: "មេជាង", en: "Contractor" },
-                { id: "wholesale", km: "បោះដុំ", en: "Wholesale" },
               ].map((tier) => (
                 <button
                   key={tier.id}
@@ -737,7 +863,7 @@ export default function DepotInvoicesTab({
                   onClick={() => handleTierChange(tier.id)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
                     priceTier === tier.id
-                      ? "bg-blue-600 text-white"
+                      ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                       : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                   }`}
                 >
@@ -1106,9 +1232,9 @@ export default function DepotInvoicesTab({
               </div>
 
               {docType === "invoice" && (
-                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2">
-                  <div className="text-[11px] font-extrabold text-amber-900 dark:text-amber-300">
-                    {isKm ? "វិធីប្រគល់ទំនិញ" : "Fulfillment Mode"}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                    {isKm ? "វិធីប្រគល់ទំនិញ" : "Delivery / Pickup"}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -1116,22 +1242,22 @@ export default function DepotInvoicesTab({
                       onClick={() => setDeliverImmediately(false)}
                       className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
                         !deliverImmediately
-                          ? "bg-amber-600 text-white border-amber-600"
-                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                          ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                       }`}
                     >
-                      🚚 {isKm ? "ផ្ញើទុក / ដឹកតាមជើង" : "Hold / Multi-Trip Delivery"}
+                      🚚 {isKm ? "អ្នកដឹកយកទៅជូន" : "Driver Delivery"}
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeliverImmediately(true)}
                       className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
                         deliverImmediately
-                          ? "bg-emerald-600 text-white border-emerald-600"
-                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                          ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                       }`}
                     >
-                      ✅ {isKm ? "យកទំនិញឥឡូវ (កាត់ស្តុក)" : "Self-Pickup Now"}
+                      ✅ {isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Depot Pickup"}
                     </button>
                   </div>
                 </div>
@@ -1582,7 +1708,18 @@ export default function DepotInvoicesTab({
         amountUsd={khqrModal?.amountUsd || 0}
         billNumber={khqrModal?.billNumber || ""}
         customerName={khqrModal?.customerName || ""}
+        depotSettings={depotSettings}
         onConfirmPaid={khqrModal?.onConfirmPaid}
+        triggerToast={triggerToast}
+      />
+
+      {/* 1-Tap Driver Pick-List Receipt Modal */}
+      <DriverPickListModal
+        open={Boolean(driverSlipOrder)}
+        onClose={() => setDriverSlipOrder(null)}
+        order={driverSlipOrder}
+        depotSettings={depotSettings}
+        onOrderUpdated={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
     </div>

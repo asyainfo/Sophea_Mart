@@ -215,8 +215,8 @@ export default function DepotStockInModal({
       size="lg"
       title={
         isKm
-          ? "ទទួលស្តុកចូលដេប៉ូ (ឡានធំ / តោន) & បំណុលរោងចក្រ"
-          : "Wholesale Truckload Stock-In & Supplier Payable"
+          ? "ទទួលស្តុកចូលដេប៉ូ & បំណុលអ្នកផ្គត់ផ្គង់"
+          : "Receive Depot Stock-In & Supplier Payable"
       }
       subtitle={
         isKm
@@ -325,12 +325,12 @@ export default function DepotStockInModal({
             </div>
 
             {/* Live Moving Average Cost & Stock Preview */}
-            <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <div className="text-[11px] font-semibold text-emerald-800/80 dark:text-emerald-300/80 flex items-center gap-1">
+                <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
                   <FiPackage size={12} /> {isKm ? "ស្តុកបូកបន្ថែម" : "Stock Added"}
                 </div>
-                <div className="text-base font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                <div className="text-base font-extrabold text-emerald-700 dark:text-emerald-400 mt-0.5">
                   +{calc.baseQtyAdded} {selectedMaterial.base_unit}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -339,7 +339,7 @@ export default function DepotStockInModal({
               </div>
 
               <div>
-                <div className="text-[11px] font-semibold text-emerald-800/80 dark:text-emerald-300/80">
+                <div className="text-[11px] font-semibold text-slate-500">
                   {isKm ? "ថ្លៃដើមមធ្យមថ្មី (Weighted Avg)" : "New Weighted Avg Cost"}
                 </div>
                 <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
@@ -352,10 +352,10 @@ export default function DepotStockInModal({
               </div>
 
               <div>
-                <div className="text-[11px] font-semibold text-emerald-800/80 dark:text-emerald-300/80">
+                <div className="text-[11px] font-semibold text-slate-500">
                   {isKm ? "តម្លៃទិញចូលសរុប" : "Total Purchase Cost"}
                 </div>
-                <div className="text-base font-extrabold text-amber-700 dark:text-amber-400 mt-0.5">
+                <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
                   ${calc.totalCostUsd.toFixed(2)}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -456,7 +456,11 @@ export default function DepotStockInModal({
           <Button type="button" variant="secondary" onClick={onClose}>
             {isKm ? "បោះបង់" : "Cancel"}
           </Button>
-          <Button type="submit" disabled={saving || !selectedMaterial}>
+          <Button
+            type="submit"
+            disabled={saving || !selectedMaterial}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
             <FiTruck size={15} />{" "}
             {saving
               ? isKm

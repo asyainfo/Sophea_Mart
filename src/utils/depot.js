@@ -527,3 +527,74 @@ export function computeWeightedAverageCost({
   const totalQty = oldQty + addQty;
   return round4((oldQty * oldCost + addQty * newCost) / totalQty);
 }
+
+// Depot Daily Operating Expense Categories (សាំងឡាន / កម្មករ / ជួសជុល)
+export const DEPOT_EXPENSE_CATEGORIES = [
+  { id: "fuel", km: "សាំងឡាន / ប្រេងម៉ាស៊ូត", en: "Truck Fuel / Diesel" },
+  { id: "labor", km: "កម្មករលើកដាក់", en: "Loading / Unloading Labor" },
+  { id: "maintenance", km: "ជួសជុលឡាន / ថែទាំ", en: "Truck Repair & Maintenance" },
+  { id: "utilities", km: "ភ្លើង / ទឹក / ឈ្នួល", en: "Utilities & Yard Rent" },
+  { id: "other", km: "ចំណាយផ្សេងៗ", en: "Other Operating Expense" },
+];
+
+/**
+ * Computes total and today's Depot operating expenses (USD) by dateKey (YYYY-MM-DD).
+ */
+export function computeDepotExpenseTotals(expenses = [], todayKey = "") {
+  let totalExpensesUsd = 0;
+  let todayExpensesUsd = 0;
+  let todayCount = 0;
+  const byCategory = {};
+
+  for (const exp of expenses || []) {
+    const amt = Math.max(0, round2(Number(exp?.amount_usd || 0)));
+    if (amt <= 0) continue;
+    totalExpensesUsd = round2(totalExpensesUsd + amt);
+    const cat = String(exp?.category || "ចំណាយផ្សេងៗ");
+    byCategory[cat] = round2((byCategory[cat] || 0) + amt);
+
+    const expDate = String(exp?.expense_date || exp?.created_at || "").slice(0, 10);
+    if (todayKey && expDate === todayKey) {
+      todayExpensesUsd = round2(todayExpensesUsd + amt);
+      todayCount += 1;
+    }
+  }
+
+  return {
+    totalExpensesUsd,
+    todayExpensesUsd,
+    todayCount,
+    byCategory,
+  };
+}
+
+/**
+ * Rebuilds draft line items from a previous order for 1-tap Repeat Order,
+ * automatically refreshing live prices/costs from the current materials catalog
+ * while preserving exact quantities, sections, and custom specs.
+ */
+export function buildRepeatOrderItems(sourceItems = [], materials = [], priceTier = "retail") {
+  const matMap = new Map((materials || []).map((m) => [Number(m.id), m]));
+  return (sourceItems || [])
+    .filter((it) => it && Number(it.qty_ordered || 0) > 0)
+    .map((it) => {
+      const mat = it.material_id ? matMap.get(Number(it.material_id)) : null;
+      if (mat) {
+        const nextLine = computeDepotLineItem({
+          material: mat,
+          unitMode: it.unit_mode || "base",
+          sectionId: it.section_id || it.unit_mode || null,
+          qty: Number(it.qty_ordered || 1),
+          priceTier,
+        });
+        return it.spec ? { ...nextLine, spec: it.spec } : nextLine;
+      }
+      // Fallback if material was deleted: preserve original snapshot with reset delivery qty
+      return {
+        ...it,
+        qty_delivered: 0,
+        base_qty_delivered: 0,
+        line_total_usd: round2(Number(it.qty_ordered || 0) * Number(it.unit_price_usd || 0)),
+      };
+    });
+}

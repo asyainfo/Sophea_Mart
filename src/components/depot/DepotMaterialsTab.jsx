@@ -248,7 +248,6 @@ export default function DepotMaterialsTab({
     if (savingRowId) return;
     const retail = Math.max(0, Number(priceDraft.retail || 0));
     const contractor = Math.max(0, Number(priceDraft.contractor || retail));
-    const wholesale = Math.max(0, Number(priceDraft.wholesale || contractor));
     const cost = Math.max(0, Number(priceDraft.cost || 0));
     setSavingRowId(mat.id);
     const { error } = await depotApi.updateMaterial(
@@ -256,7 +255,7 @@ export default function DepotMaterialsTab({
       {
         retail_price_usd: retail,
         contractor_price_usd: contractor,
-        wholesale_price_usd: wholesale,
+        wholesale_price_usd: contractor,
         cost_usd: cost,
       },
       actorEmail,
@@ -348,15 +347,15 @@ export default function DepotMaterialsTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <FiLayers className="text-amber-600 dark:text-amber-400" />
+            <FiLayers className="text-slate-700 dark:text-slate-300" />
             {isKm
               ? "សម្ភារៈសំណង់ & តម្លៃ — ដេប៉ូ សុខលាង"
               : "Sokleang Depot — Materials & Pricing"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? "គ្រប់គ្រងតម្លៃលក់រាយ មេជាង បោះដុំ ឯកតាដុំ (តោន/ឡាន) និងស្តុកក្នុងដេប៉ូ • ចុចលើតម្លៃដើម្បីកែភ្លាមៗ"
-              : "Manage Retail, Contractor & Wholesale tiers, multi-unit bulk conversions, and live yard stock • Click prices to edit inline"}
+              ? "គ្រប់គ្រងតម្លៃលក់រាយ មេជាង ខ្នាត/ផ្នែក និងស្តុកក្នុងដេប៉ូ • ចុចលើតម្លៃដើម្បីកែភ្លាមៗ"
+              : "Manage Retail & Contractor pricing, custom measurement sections, and yard stock • Click prices to edit inline"}
           </p>
         </div>
 
@@ -367,13 +366,13 @@ export default function DepotMaterialsTab({
           {materials.length > 0 && (
             <Button
               small
-              variant="success"
+              variant="secondary"
               onClick={() => {
                 setStockInMatId(null);
                 setStockInOpen(true);
               }}
             >
-              <FiTruck size={14} /> {isKm ? "ទទួលស្តុកចូល (ឡាន)" : "Stock In (Truck)"}
+              <FiTruck size={14} /> {isKm ? "ទទួលស្តុកចូល" : "Stock In"}
             </Button>
           )}
           {isAdmin && (
@@ -383,6 +382,7 @@ export default function DepotMaterialsTab({
                 setEditingMat(null);
                 setFormOpen(true);
               }}
+              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
             >
               <FiPlus size={15} /> {isKm ? "បន្ថែមសម្ភារៈថ្មី" : "Add Material"}
             </Button>
@@ -405,7 +405,7 @@ export default function DepotMaterialsTab({
               onClick={() => setStockFilter(chip.id)}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                 stockFilter === chip.id
-                  ? "bg-amber-600 text-white shadow-sm"
+                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                   : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
               }`}
             >
@@ -516,7 +516,7 @@ export default function DepotMaterialsTab({
                   <th className="py-3 px-3">{isKm ? "ប្រភេទ" : "Category"}</th>
                   <th className="py-3 px-3">{isKm ? "ឯកតា / ឯកតាដុំ" : "Unit / Bulk"}</th>
                   <th className="py-3 px-3">
-                    {isKm ? "តម្លៃ (រាយ / មេជាង / បោះដុំ)" : "Pricing (Retail / Contr. / Whsl.)"}
+                    {isKm ? "តម្លៃ (លក់រាយ / មេជាង)" : "Pricing (Retail / Contractor)"}
                   </th>
                   <th className="py-3 px-3">{isKm ? "ស្តុកក្នុងដេប៉ូ" : "Depot Stock"}</th>
                   <th className="py-3 px-4 text-right">{isKm ? "សកម្មភាព" : "Actions"}</th>
@@ -585,7 +585,7 @@ export default function DepotMaterialsTab({
                             {mat.price_sections.slice(0, 3).map((sec, sIdx) => (
                               <span
                                 key={sec.id || sIdx}
-                                className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 text-[10px] font-bold whitespace-nowrap"
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold whitespace-nowrap"
                               >
                                 {sec.label}: {fmt(sec.retail_usd)}
                               </span>
@@ -609,8 +609,8 @@ export default function DepotMaterialsTab({
                       {/* 3-Tier Prices + Instant Inline Edit */}
                       <td className="py-3 px-3">
                         {isEditingPrice ? (
-                          <div className="p-2 rounded-xl bg-amber-50 dark:bg-slate-950 border border-amber-300 dark:border-amber-500/40 space-y-1.5 min-w-56">
-                            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                          <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 space-y-1.5 min-w-56">
+                            <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                               <label className="space-y-0.5">
                                 <span className="text-slate-500">{isKm ? "លក់រាយ" : "Retail"}</span>
                                 <input
@@ -631,18 +631,6 @@ export default function DepotMaterialsTab({
                                   value={priceDraft.contractor}
                                   onChange={(e) =>
                                     setPriceDraft({ ...priceDraft, contractor: e.target.value })
-                                  }
-                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
-                                />
-                              </label>
-                              <label className="space-y-0.5">
-                                <span className="text-slate-500">{isKm ? "បោះដុំ" : "Wholesale"}</span>
-                                <input
-                                  type="number"
-                                  step="any"
-                                  value={priceDraft.wholesale}
-                                  onChange={(e) =>
-                                    setPriceDraft({ ...priceDraft, wholesale: e.target.value })
                                   }
                                   className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
                                 />
@@ -672,7 +660,7 @@ export default function DepotMaterialsTab({
                                 type="button"
                                 disabled={savingRowId === mat.id}
                                 onClick={() => saveInlinePriceEdit(mat)}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                               >
                                 <FiCheck size={12} /> {isKm ? "រក្សាទុក" : "Save"}
                               </button>
@@ -683,7 +671,7 @@ export default function DepotMaterialsTab({
                             type="button"
                             onClick={() => openInlinePriceEdit(mat)}
                             title={isKm ? "ចុចដើម្បីកែតម្លៃភ្លាមៗ" : "Click to edit prices inline"}
-                            className="text-left group cursor-pointer rounded-xl p-1.5 -m-1.5 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition"
+                            className="text-left group cursor-pointer rounded-xl p-1.5 -m-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                           >
                             <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                               <span>{fmt(mat.retail_price_usd)}</span>
@@ -692,18 +680,15 @@ export default function DepotMaterialsTab({
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2">
-                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                              <span className="font-semibold">
                                 {isKm ? "មេជាង" : "Contr"}: {fmt(mat.contractor_price_usd)}
                               </span>
-                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                                {isKm ? "ដុំ" : "Whsl"}: {fmt(mat.wholesale_price_usd)}
-                              </span>
+                              {mat.bulk_unit && Number(mat.bulk_price_usd || 0) > 0 && (
+                                <span className="text-slate-400">
+                                  • 1 {mat.bulk_unit}: {fmt(mat.bulk_price_usd)}
+                                </span>
+                              )}
                             </div>
-                            {mat.bulk_unit && Number(mat.bulk_price_usd || 0) > 0 && (
-                              <div className="text-[10.5px] font-bold text-blue-600 dark:text-blue-400">
-                                1 {mat.bulk_unit}: {fmt(mat.bulk_price_usd)}
-                              </div>
-                            )}
                           </button>
                         )}
                       </td>
@@ -755,8 +740,8 @@ export default function DepotMaterialsTab({
                               setStockInMatId(mat.id);
                               setStockInOpen(true);
                             }}
-                            title={isKm ? "ទទួលស្តុកចូលឡានធំ" : "Receive Wholesale Stock"}
-                            className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400 cursor-pointer"
+                            title={isKm ? "ទទួលស្តុកចូល" : "Receive Stock"}
+                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                           >
                             <FiTruck size={14} />
                           </button>
@@ -767,7 +752,7 @@ export default function DepotMaterialsTab({
                               setFormOpen(true);
                             }}
                             title={isKm ? "កែប្រែ" : "Edit"}
-                            className="p-2 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                           >
                             <FiEdit2 size={14} />
                           </button>
@@ -785,7 +770,7 @@ export default function DepotMaterialsTab({
                                   setFormOpen(true);
                                 }}
                                 title={isKm ? "ចម្លងបន្ថែម" : "Duplicate"}
-                                className="p-2 rounded-xl bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                               >
                                 <FiCopy size={14} />
                               </button>
@@ -793,7 +778,7 @@ export default function DepotMaterialsTab({
                                 type="button"
                                 onClick={() => setDeletingMat(mat)}
                                 title={isKm ? "លុបចេញ" : "Delete"}
-                                className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                                className="p-2 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-600 dark:bg-slate-800 dark:hover:bg-rose-500/20 dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer"
                               >
                                 <FiTrash2 size={14} />
                               </button>

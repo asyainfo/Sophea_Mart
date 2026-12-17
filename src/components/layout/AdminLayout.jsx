@@ -96,19 +96,14 @@ export default function AdminLayout({
           label: t("depot.tabs.materials", isEnglish ? "Materials & Pricing" : "សម្ភារៈ & តម្លៃ"),
           icon: <FiLayers size={18} />,
           badge: depotLowStockCount > 0 ? depotLowStockCount : null,
-          badgeTone: "bg-amber-500 text-white",
+          badgeTone: "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-white",
         },
         {
           id: "invoices",
           label: t("depot.tabs.invoices", isEnglish ? "Quotes & Sales" : "សម្រង់តម្លៃ & លក់"),
           icon: <FiFileText size={18} />,
-        },
-        {
-          id: "deliveries",
-          label: t("depot.tabs.deliveries", isEnglish ? "Deliveries & Held" : "ដឹកជញ្ជូន & ផ្ញើទុក"),
-          icon: <FiTruck size={18} />,
           badge: depotPendingDeliveriesCount > 0 ? depotPendingDeliveriesCount : null,
-          badgeTone: "bg-orange-600 text-white",
+          badgeTone: "bg-amber-500 text-white",
         },
         {
           id: "contractors",
@@ -120,6 +115,13 @@ export default function AdminLayout({
               id: "depot_reports",
               label: t("depot.tabs.reports", isEnglish ? "Depot Reports" : "របាយការណ៍ដេប៉ូ"),
               icon: <FiBarChart2 size={18} />,
+            }
+          : null,
+        isAdmin
+          ? {
+              id: "depot_settings",
+              label: isEnglish ? "Depot Settings" : "ការកំណត់ដេប៉ូ",
+              icon: <FiSettings size={18} />,
             }
           : null,
       ].filter(Boolean)
@@ -246,7 +248,7 @@ export default function AdminLayout({
               }
               className={`w-11 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
                 isDepot
-                  ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                   : "bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300"
               }`}
             >
@@ -276,7 +278,7 @@ export default function AdminLayout({
                 }}
                 className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer truncate ${
                   isDepot
-                    ? "bg-amber-600 text-white shadow-sm"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
@@ -346,7 +348,7 @@ export default function AdminLayout({
                 className={`relative w-12 h-11 mx-auto flex items-center justify-center rounded-2xl transition cursor-pointer ${
                   active
                     ? isDepot
-                      ? "bg-amber-600 text-white shadow-md shadow-amber-600/25"
+                      ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                       : "bg-blue-600 text-white shadow-md shadow-blue-600/25"
                     : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80"
                 }`}
@@ -371,7 +373,7 @@ export default function AdminLayout({
               className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
                 active
                   ? isDepot
-                    ? "bg-amber-600 text-white shadow-sm shadow-amber-600/20"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                     : "bg-blue-600 text-white shadow-sm shadow-blue-600/20"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
               }`}
@@ -454,24 +456,24 @@ export default function AdminLayout({
           label: isEnglish ? "Materials" : "សម្ភារៈ",
           icon: <FiLayers size={19} />,
           badge: depotLowStockCount > 0 ? depotLowStockCount : null,
-          badgeTone: "bg-amber-500 text-white",
+          badgeTone: "bg-slate-700 text-white",
         },
         {
           id: "invoices",
           label: isEnglish ? "Sales" : "លក់/តម្លៃ",
           icon: <FiFileText size={19} />,
-        },
-        {
-          id: "deliveries",
-          label: isEnglish ? "Delivery" : "ដឹកជញ្ជូន",
-          icon: <FiTruck size={19} />,
           badge: depotPendingDeliveriesCount > 0 ? depotPendingDeliveriesCount : null,
-          badgeTone: "bg-orange-600 text-white",
+          badgeTone: "bg-amber-500 text-white",
         },
         {
           id: "contractors",
           label: isEnglish ? "Credit" : "មេជាង",
           icon: <FiUsers size={19} />,
+        },
+        {
+          id: isAdmin ? "depot_settings" : "depot_reports",
+          label: isEnglish ? "Settings" : "ការកំណត់",
+          icon: <FiSettings size={19} />,
         },
       ]
     : [
@@ -582,8 +584,9 @@ export default function AdminLayout({
               </button>
             ) : (
               <div className="flex items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-extrabold truncate">
-                  🏗️ {t("workspace.depot_title", "ដេប៉ូលក់គ្រឿងសំណង់")}
+                <span className="inline-flex items-center gap-2 px-3 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-extrabold truncate">
+                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                  {t("workspace.depot_title", "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង")}
                 </span>
               </div>
             )}
@@ -599,8 +602,8 @@ export default function AdminLayout({
                 }
                 className={`hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer shrink-0 ${
                   isDepot
-                    ? "bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300"
-                    : "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
+                    ? "bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                    : "bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
                 }`}
               >
                 <FiRepeat size={13} />
@@ -717,7 +720,7 @@ export default function AdminLayout({
                   className={`relative flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
                     active
                       ? isDepot
-                        ? "text-amber-600 dark:text-amber-400"
+                        ? "text-slate-900 dark:text-white"
                         : "text-blue-600 dark:text-blue-400"
                       : "text-slate-500 dark:text-slate-400"
                   }`}
@@ -739,7 +742,7 @@ export default function AdminLayout({
                     <span
                       className={`absolute top-0 inset-x-3 h-0.5 rounded-full ${
                         isDepot
-                          ? "bg-amber-600 dark:bg-amber-400"
+                          ? "bg-slate-900 dark:bg-white"
                           : "bg-blue-600 dark:bg-blue-400"
                       }`}
                     />

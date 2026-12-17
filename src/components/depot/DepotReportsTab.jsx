@@ -10,10 +10,13 @@ import {
   FiCopy,
   FiCheck,
   FiCheckCircle,
+  FiPlus,
+  FiTrash2,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import {
-  computeRemainingDeliveryItems,
+  computeDepotExpenseTotals,
+  DEPOT_EXPENSE_CATEGORIES,
   getDepotStockHealth,
   round2,
 } from "../../utils/depot";
@@ -29,6 +32,9 @@ export default function DepotReportsTab({
   deliveries = [],
   payments = [],
   stockReceipts = [],
+  expenses = [],
+  depotSettings = null,
+  actorEmail = "",
   onReload,
   triggerToast,
 }) {
@@ -39,6 +45,14 @@ export default function DepotReportsTab({
   const [settlingReceiptId, setSettlingReceiptId] = useState(null);
 
   const todayKey = useMemo(() => toCambodiaDateKey(new Date()), []);
+
+  // Quick Operating Expense Form (Fuel / Loading Labor / Truck Maintenance)
+  const [expCategory, setExpCategory] = useState(DEPOT_EXPENSE_CATEGORIES[0].km);
+  const [expAmount, setExpAmount] = useState("");
+  const [expDesc, setExpDesc] = useState("");
+  const [expDate, setExpDate] = useState(() => toCambodiaDateKey(new Date()));
+  const [savingExp, setSavingExp] = useState(false);
+  const [deletingExpId, setDeletingExpId] = useState(null);
 
   const stats = useMemo(() => {
     const activeInvoices = orders.filter(
@@ -75,12 +89,9 @@ export default function DepotReportsTab({
         todayOrdersCount += 1;
       }
 
-      const rem = computeRemainingDeliveryItems(o);
-      if (rem.length > 0) {
+      if (o.delivery_status === "pending" || o.delivery_status === "partial") {
         pendingDeliveriesCount += 1;
-        rem.forEach((r) => {
-          heldStockValueUsd = round2(heldStockValueUsd + r.qty_remaining * r.unit_price_usd);
-        });
+        heldStockValueUsd = round2(heldStockValueUsd + tot);
       }
     }
 
@@ -121,11 +132,18 @@ export default function DepotReportsTab({
       }
     }
 
+    const expTotals = computeDepotExpenseTotals(expenses, todayKey);
+    const grossProfitUsd = round2(totalSalesUsd - totalCostUsd);
+    const netProfitUsd = round2(grossProfitUsd - expTotals.totalExpensesUsd);
+
     return {
       totalSalesUsd,
       totalCollectedUsd,
       totalCostUsd,
-      grossProfitUsd: round2(totalSalesUsd - totalCostUsd),
+      grossProfitUsd,
+      totalExpensesUsd: expTotals.totalExpensesUsd,
+      todayExpensesUsd: expTotals.todayExpensesUsd,
+      netProfitUsd,
       totalReceivablesUsd,
       todaySalesUsd,
       todayOrdersCount,
@@ -141,7 +159,51 @@ export default function DepotReportsTab({
       totalSupplierPayableUsd,
       unpaidReceiptsCount,
     };
-  }, [materials, orders, deliveries, payments, stockReceipts, todayKey]);
+  }, [materials, orders, deliveries, payments, stockReceipts, expenses, todayKey]);
+
+  const handleAddExpense = async (e) => {
+    e.preventDefault();
+    const amt = Number(expAmount || 0);
+    if (amt <= 0 || savingExp) {
+      triggerToast?.(
+        isKm ? "សូមបញ្ចូលចំនួនទឹកប្រាក់ចំណាយលើសពី ០" : "Enter expense amount > 0",
+        "warning",
+      );
+      return;
+    }
+    setSavingExp(true);
+    const { error } = await depotApi.addExpense({
+      category: expCategory,
+      amountUsd: amt,
+      description: expDesc,
+      expenseDate: expDate || todayKey,
+      actorEmail,
+    });
+    setSavingExp(false);
+    if (error) {
+      triggerToast?.(error.message || "Failed to log expense", "error");
+      return;
+    }
+    setExpAmount("");
+    setExpDesc("");
+    triggerToast?.(
+      isKm ? `បានកត់ចំណាយ ${fmt(amt)} រួចរាល់!` : `Logged ${fmt(amt)} operating expense!`,
+      "success",
+    );
+    onReload?.(true);
+  };
+
+  const handleDeleteExpense = async (exp) => {
+    if (!exp?.id || deletingExpId) return;
+    setDeletingExpId(exp.id);
+    const { error } = await depotApi.deleteExpense(exp.id);
+    setDeletingExpId(null);
+    if (error) {
+      triggerToast?.(error.message || "Delete failed", "error");
+      return;
+    }
+    onReload?.(true);
+  };
 
   const handleSettleSupplier = async (receipt) => {
     const remaining = round2(
@@ -166,10 +228,11 @@ export default function DepotReportsTab({
 
   const handleCopyDailyClosing = async () => {
     try {
-      const plain = formatDepotDailyClosingTelegram({ dateKey: todayKey, stats }).replace(
-        /<[^>]*>/g,
-        "",
-      );
+      const plain = formatDepotDailyClosingTelegram({
+        dateKey: todayKey,
+        stats,
+        depotSettings,
+      }).replace(/<[^>]*>/g, "");
       await navigator.clipboard.writeText(plain);
       setCopiedTg(true);
       setTimeout(() => setCopiedTg(false), 1800);
@@ -186,7 +249,11 @@ export default function DepotReportsTab({
     if (sendingTg) return;
     setSendingTg(true);
     try {
-      const html = formatDepotDailyClosingTelegram({ dateKey: todayKey, stats });
+      const html = formatDepotDailyClosingTelegram({
+        dateKey: todayKey,
+        stats,
+        depotSettings,
+      });
       const res = await sendTelegramDetailed(html, "HTML");
       triggerToast?.(
         res.ok
@@ -209,15 +276,15 @@ export default function DepotReportsTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <FiBarChart2 className="text-amber-600 dark:text-amber-400" />
+            <FiBarChart2 className="text-slate-700 dark:text-slate-300" />
             {isKm
               ? "របាយការណ៍ហិរញ្ញវត្ថុ — ដេប៉ូ សុខលាង"
               : "Sokleang Depot — Financial Reports"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? `សង្ខេបការលក់ បំណុលមេជាង ទំនិញផ្ញើទុក និងតម្លៃស្តុក (${todayKey} ភ្នំពេញ)`
-              : `Live sales, contractor receivables, store-held liability & stock valuation (${todayKey} ICT)`}
+              ? `សង្ខេបការលក់ បំណុលមេជាង វិក្កយបត្រត្រូវដឹក និងតម្លៃស្តុក (${todayKey} ភ្នំពេញ)`
+              : `Live sales, contractor receivables, pending deliveries & stock valuation (${todayKey} ICT)`}
           </p>
         </div>
 
@@ -226,39 +293,51 @@ export default function DepotReportsTab({
             {copiedTg ? <FiCheck size={14} /> : <FiCopy size={14} />}{" "}
             {copiedTg ? (isKm ? "បានចម្លង" : "Copied") : isKm ? "ចម្លង" : "Copy"}
           </Button>
-          <Button small loading={sendingTg} onClick={handleSendDailyClosing}>
+          <Button
+            small
+            disabled={sendingTg}
+            onClick={handleSendDailyClosing}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
             <FiSend size={14} />{" "}
             {isKm ? "ផ្ញើរបាយការណ៍ទៅ Telegram" : "Send Closing to Telegram"}
           </Button>
         </div>
       </div>
 
-      {/* Today Banner */}
-      <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-5 shadow-md flex flex-wrap items-center justify-between gap-4">
+      {/* Today Banner (Sleek Monochrome Dark Slate Executive Card) */}
+      <div className="rounded-2xl bg-slate-900 dark:bg-slate-900 border border-slate-800 text-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-amber-100">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
             {isKm ? `សកម្មភាពដេប៉ូថ្ងៃនេះ (${todayKey})` : `Today's Depot Activity (${todayKey})`}
           </div>
-          <div className="text-3xl font-black mt-1">{fmt(stats.todaySalesUsd)}</div>
-          <div className="text-xs font-semibold text-amber-100">
+          <div className="text-3xl font-black text-amber-400 mt-1">{fmt(stats.todaySalesUsd)}</div>
+          <div className="text-xs font-semibold text-slate-300">
             ≈ {fmtKHR(stats.todaySalesUsd)} • {stats.todayOrdersCount}{" "}
-            {isKm ? "វិក្កយបត្រ" : "invoices"} • {stats.todayTripsCount}{" "}
-            {isKm ? "ជើងដឹក" : "delivery trips"}
+            {isKm ? "វិក្កយបត្រ" : "invoices"}
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2.5 text-xs">
-          <div className="px-3.5 py-2.5 rounded-xl bg-white/15 backdrop-blur-sm">
-            <div className="text-amber-100 text-[10.5px] font-bold">
+        <div className="grid grid-cols-3 gap-2.5 text-xs">
+          <div className="px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/10">
+            <div className="text-slate-400 text-[10.5px] font-bold">
               {isKm ? "ប្រមូលបានថ្ងៃនេះ" : "Collected Today"}
             </div>
             <div className="text-base font-black">{fmt(stats.todayCollectedUsd)}</div>
           </div>
-          <div className="px-3.5 py-2.5 rounded-xl bg-white/15 backdrop-blur-sm">
-            <div className="text-amber-100 text-[10.5px] font-bold">
+          <div className="px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/10">
+            <div className="text-slate-400 text-[10.5px] font-bold">
               {isKm ? "សាច់ប្រាក់ / ធនាគារ" : "Cash / Bank"}
             </div>
             <div className="text-sm font-extrabold">
               {fmt(stats.todayCashUsd)} / {fmt(stats.todayBankUsd)}
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/10">
+            <div className="text-slate-400 text-[10.5px] font-bold">
+              {isKm ? "ចំណាយដេប៉ូថ្ងៃនេះ" : "Expenses Today"}
+            </div>
+            <div className="text-base font-black text-rose-300">
+              -{fmt(stats.todayExpensesUsd)}
             </div>
           </div>
         </div>
@@ -269,20 +348,25 @@ export default function DepotReportsTab({
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
             <span>{isKm ? "ការលក់សរុប (Billed)" : "Total Sales Billed"}</span>
-            <FiDollarSign className="text-amber-600" />
+            <FiDollarSign className="text-slate-400" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
             {fmt(stats.totalSalesUsd)}
           </div>
           <div className="text-xs text-emerald-600 dark:text-emerald-400 font-bold mt-1">
-            {isKm ? "ចំណេញដុលប៉ាន់ស្មាន" : "Est. Gross Profit"}: {fmt(stats.grossProfitUsd)}
+            {isKm ? "ចំណេញសុទ្ធ" : "Net Profit"}: {fmt(stats.netProfitUsd)}
+            {stats.totalExpensesUsd > 0 && (
+              <span className="text-slate-400 font-semibold ml-1">
+                ({isKm ? "ចំណាយ" : "Exp"} -{fmt(stats.totalExpensesUsd)})
+              </span>
+            )}
           </div>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
             <span>{isKm ? "បំណុលមេជាងមិនទាន់សង" : "Contractor Receivables"}</span>
-            <FiAlertTriangle className="text-rose-500" />
+            <FiAlertTriangle className="text-slate-400" />
           </div>
           <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-2">
             {fmt(stats.totalReceivablesUsd)}
@@ -294,21 +378,21 @@ export default function DepotReportsTab({
 
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>{isKm ? "ទំនិញផ្ញើទុកមិនទាន់ដឹក" : "Undelivered Held Stock"}</span>
-            <FiTruck className="text-orange-500" />
+            <span>{isKm ? "វិក្កយបត្រត្រូវដឹកជញ្ជូន" : "Pending Deliveries"}</span>
+            <FiTruck className="text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-2">
+          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
             {stats.pendingDeliveriesCount} {isKm ? "វិក្កយបត្រ" : "orders"}
           </div>
           <div className="text-xs text-slate-400 font-semibold mt-1">
-            {isKm ? "តម្លៃទំនិញនៅសល់" : "Held value"}: {fmt(stats.heldStockValueUsd)}
+            {isKm ? "តម្លៃសរុបត្រូវដឹក" : "Pending value"}: {fmt(stats.heldStockValueUsd)}
           </div>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
             <span>{isKm ? "តម្លៃស្តុកក្នុងដេប៉ូ (Cost)" : "Yard Stock Value (Cost)"}</span>
-            <FiPackage className="text-blue-500" />
+            <FiPackage className="text-slate-400" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
             {fmt(stats.inventoryCostValueUsd)}
@@ -322,6 +406,120 @@ export default function DepotReportsTab({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Daily Operating Expenses Quick Log (Fuel / Labor / Truck Maintenance) */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <FiDollarSign className="text-slate-600 dark:text-slate-300" />
+              {isKm
+                ? `ចំណាយប្រតិបត្តិការដេប៉ូ (សាំងឡាន / កម្មករ / ជួសជុល)`
+                : `Depot Operating Expenses (Fuel, Labor & Truck)`}
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {isKm
+                ? "កត់ត្រាថ្លៃសាំងឡាន កម្មករលើកដាក់ និងចំណាយប្រចាំថ្ងៃ ដើម្បីដឹងចំណេញសុទ្ធពិតប្រាកដ"
+                : "Log daily truck fuel, loading labor, and repairs to calculate true net profit"}
+            </p>
+          </div>
+          <div className="text-right">
+            <div className="text-[10.5px] font-bold text-slate-500">
+              {isKm ? "ចំណាយសរុបទាំងអស់" : "Total Operating Expenses"}
+            </div>
+            <div className="text-lg font-black text-rose-600 dark:text-rose-400">
+              -{fmt(stats.totalExpensesUsd)}
+            </div>
+          </div>
+        </div>
+
+        {/* Inline Quick Expense Form */}
+        <form onSubmit={handleAddExpense} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+          <select
+            value={expCategory}
+            onChange={(e) => setExpCategory(e.target.value)}
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-bold outline-none"
+          >
+            {DEPOT_EXPENSE_CATEGORIES.map((c) => (
+              <option key={c.id} value={c.km}>
+                {isKm ? c.km : c.en}
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            step="0.01"
+            min="0.01"
+            required
+            value={expAmount}
+            onChange={(e) => setExpAmount(e.target.value)}
+            placeholder={isKm ? "ទឹកប្រាក់ ($)" : "Amount ($)"}
+            className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-extrabold outline-none"
+          />
+          <input
+            type="text"
+            value={expDesc}
+            onChange={(e) => setExpDesc(e.target.value)}
+            placeholder={isKm ? "បរិយាយ (ឧ. ចាក់ម៉ាស៊ូតឡាន 2.5T...)" : "Description (e.g. Diesel for 2.5T truck)"}
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+          />
+          <input
+            type="date"
+            value={expDate}
+            onChange={(e) => setExpDate(e.target.value)}
+            className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+          />
+          <Button
+            type="submit"
+            small
+            disabled={savingExp}
+            className="sm:col-span-2 !bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
+            <FiPlus size={14} /> {isKm ? "កត់ចំណាយ" : "Log Expense"}
+          </Button>
+        </form>
+
+        {expenses.length > 0 && (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-hidden text-xs">
+            {expenses.slice(0, 12).map((exp) => (
+              <div
+                key={exp.id}
+                className="px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10.5px] font-bold">
+                      {exp.category}
+                    </span>
+                    <span className="text-[10.5px] text-slate-400 font-mono">
+                      {exp.expense_date || String(exp.created_at || "").slice(0, 10)}
+                    </span>
+                  </div>
+                  {exp.description && (
+                    <div className="text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                      {exp.description}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-black text-rose-600 dark:text-rose-400">
+                    -{fmt(exp.amount_usd)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={deletingExpId === exp.id}
+                    onClick={() => handleDeleteExpense(exp)}
+                    title={isKm ? "លុបចេញ" : "Delete"}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/15 cursor-pointer"
+                  >
+                    <FiTrash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Supplier Payables & Wholesale Stock-In History */}

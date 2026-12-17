@@ -111,8 +111,8 @@ export default function DepotZoneFeesModal({
       }
     >
       <form onSubmit={handleSave} className="space-y-4">
-        <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-          <FiTruck size={16} className="shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+          <FiTruck size={16} className="shrink-0 text-slate-500" />
           <span>
             {isKm
               ? "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង — កំណត់ថ្លៃជើងឡានសម្រាប់ស្រុក/ក្រុងទាំង ១៣ នៃខេត្តព្រៃវែង និងខេត្តផ្សេងៗ។"
@@ -150,7 +150,7 @@ export default function DepotZoneFeesModal({
                     step="0.5"
                     value={val}
                     onChange={(e) => handleFeeChange(code, e.target.value)}
-                    className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-right font-extrabold text-amber-700 dark:text-amber-400 outline-none focus:border-amber-500"
+                    className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-right font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-slate-400"
                   />
                 </div>
               </div>
@@ -167,7 +167,11 @@ export default function DepotZoneFeesModal({
             <Button type="button" variant="secondary" onClick={onClose}>
               {isKm ? "បោះបង់" : "Cancel"}
             </Button>
-            <Button type="submit" disabled={saving}>
+            <Button
+              type="submit"
+              disabled={saving}
+              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+            >
               <FiCheck size={15} />{" "}
               {saving
                 ? isKm

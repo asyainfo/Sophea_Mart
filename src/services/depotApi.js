@@ -10,11 +10,34 @@ import {
   generateDepotDocId,
   round2,
 } from "../utils/depot";
+import {
+  loadLocalDepotSettings,
+  normalizeDepotSettings,
+  saveLocalDepotSettings,
+} from "../utils/depotSettings";
 
 const LOCAL_CACHE_KEY = "sophea_depot_snapshot_v1";
 const LOCAL_SECTIONS_KEY = "sokleang_depot_price_sections_v1";
 const LOCAL_ZONES_KEY = "sokleang_depot_delivery_zones_v1";
 const LOCAL_STOCK_RECEIPTS_KEY = "sokleang_depot_stock_receipts_v1";
+const LOCAL_EXPENSES_KEY = "sokleang_depot_expenses_v1";
+
+function loadLocalExpenses() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_EXPENSES_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalExpenses(list) {
+  try {
+    localStorage.setItem(LOCAL_EXPENSES_KEY, JSON.stringify((list || []).slice(0, 300)));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 export function loadLocalDeliveryZones() {
   try {
@@ -100,7 +123,9 @@ let memCache = {
   deliveries: null,
   payments: null,
   stockReceipts: null,
+  expenses: null,
   deliveryZones: null,
+  depotSettings: null,
   timestamp: 0,
 };
 
@@ -172,7 +197,9 @@ export const depotApi = {
       deliveries: null,
       payments: null,
       stockReceipts: null,
+      expenses: null,
       deliveryZones: null,
+      depotSettings: null,
       timestamp: 0,
     };
   },
@@ -194,43 +221,54 @@ export const depotApi = {
     }
 
     try {
-      const [matRes, custRes, ordRes, delRes, payRes, recRes, zonesRes] = await Promise.all([
-        supabase
-          .from("depot_materials")
-          .select("*")
-          .order("id", { ascending: false })
-          .limit(1000),
-        supabase
-          .from("depot_customers")
-          .select("*")
-          .order("name", { ascending: true })
-          .limit(500),
-        supabase
-          .from("depot_orders")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(300),
-        supabase
-          .from("depot_deliveries")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(300),
-        supabase
-          .from("depot_payments")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(400),
-        supabase
-          .from("depot_stock_receipts")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(200)
-          .then((r) => r)
-          .catch(() => ({ data: null, error: true })),
-        adminApi
-          .getSetting("depot_delivery_zones")
-          .catch(() => ({ value: null })),
-      ]);
+      const [matRes, custRes, ordRes, delRes, payRes, recRes, expRes, zonesRes, settingsRes] =
+        await Promise.all([
+          supabase
+            .from("depot_materials")
+            .select("*")
+            .order("id", { ascending: false })
+            .limit(1000),
+          supabase
+            .from("depot_customers")
+            .select("*")
+            .order("name", { ascending: true })
+            .limit(500),
+          supabase
+            .from("depot_orders")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(300),
+          supabase
+            .from("depot_deliveries")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(300),
+          supabase
+            .from("depot_payments")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(400),
+          supabase
+            .from("depot_stock_receipts")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(200)
+            .then((r) => r)
+            .catch(() => ({ data: null, error: true })),
+          supabase
+            .from("depot_expenses")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(250)
+            .then((r) => r)
+            .catch(() => ({ data: null, error: true })),
+          adminApi
+            .getSetting("depot_delivery_zones")
+            .catch(() => ({ value: null })),
+          adminApi
+            .getSetting("depot_settings")
+            .catch(() => ({ value: null })),
+        ]);
 
       const firstErr =
         matRes.error || custRes.error || ordRes.error || delRes.error || payRes.error;
@@ -243,7 +281,9 @@ export const depotApi = {
             deliveries: [],
             payments: [],
             stockReceipts: [],
+            expenses: [],
             deliveryZones: loadLocalDeliveryZones(),
+            depotSettings: loadLocalDepotSettings(),
             missingSchema: true,
             error: firstErr,
           };
@@ -257,10 +297,21 @@ export const depotApi = {
           : loadLocalDeliveryZones();
       saveLocalDeliveryZones(zonesMerged);
 
+      const mergedSettings =
+        settingsRes?.value && typeof settingsRes.value === "object"
+          ? normalizeDepotSettings(settingsRes.value)
+          : loadLocalDepotSettings();
+      saveLocalDepotSettings(mergedSettings);
+
       const stockReceiptsList =
         !recRes?.error && Array.isArray(recRes?.data)
           ? recRes.data
           : loadLocalStockReceipts();
+
+      const expensesList =
+        !expRes?.error && Array.isArray(expRes?.data)
+          ? expRes.data
+          : loadLocalExpenses();
 
       const payload = {
         materials: mergeLocalSections(matRes.data || []),
@@ -269,7 +320,9 @@ export const depotApi = {
         deliveries: delRes.data || [],
         payments: payRes.data || [],
         stockReceipts: stockReceiptsList,
+        expenses: expensesList,
         deliveryZones: zonesMerged,
+        depotSettings: mergedSettings,
         timestamp: Date.now(),
       };
       memCache = payload;
@@ -518,9 +571,9 @@ export const depotApi = {
         }
       }
 
-      // If immediate self-pickup, deduct stock immediately!
-      // If held for later delivery trips, stock deducts accurately as each truck trip leaves!
-      if (!isQuote && deliverImmediately) {
+      // Deduct stock immediately when a confirmed Sales Invoice is created
+      // (both for self-pickup and driver delivery — driver prepares items from Pick-List right away!)
+      if (!isQuote) {
         await Promise.all(
           preparedItems
             .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
@@ -583,13 +636,12 @@ export const depotApi = {
         ]);
       }
 
-      if (deliverImmediately) {
-        await Promise.all(
-          nextItems
-            .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
-            .map((it) => adjustMaterialStock(it.material_id, -Number(it.base_qty_ordered))),
-        );
-      }
+      // Always deduct stock on quotation -> confirmed invoice conversion
+      await Promise.all(
+        nextItems
+          .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
+          .map((it) => adjustMaterialStock(it.material_id, -Number(it.base_qty_ordered))),
+      );
 
       depotApi.clearCache();
       return { data, error: null };
@@ -607,13 +659,18 @@ export const depotApi = {
         .eq("id", order.id);
       if (error) throw error;
 
-      // Return any already-delivered base quantities back to Depot stock
-      const deliveredItems = (order.items || []).filter(
-        (it) => it.material_id && Number(it.base_qty_delivered || 0) > 0,
+      // Return ordered/delivered base quantities back to Depot stock on void
+      const restockItems = (order.items || []).filter(
+        (it) =>
+          it.material_id &&
+          Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)) > 0,
       );
       await Promise.all(
-        deliveredItems.map((it) =>
-          adjustMaterialStock(it.material_id, Number(it.base_qty_delivered)),
+        restockItems.map((it) =>
+          adjustMaterialStock(
+            it.material_id,
+            Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)),
+          ),
         ),
       );
 
@@ -803,6 +860,60 @@ export const depotApi = {
   },
 
   // ==========================================================================
+  // DEPOT SETTINGS (PROFILE, OWN KHQR, DRIVERS, DELIVERY PREFS)
+  // ==========================================================================
+  async saveDepotSettings(settings, actorEmail = "") {
+    const clean = saveLocalDepotSettings(settings);
+    memCache.depotSettings = clean;
+    const res = await adminApi.updateSetting("depot_settings", clean, actorEmail);
+    return { settings: clean, synced: Boolean(res?.success) };
+  },
+
+  async updateOrderDeliveryStatus(order, deliveryStatus = "delivered", driverNote = "") {
+    if (!order?.id) return { data: null, error: new Error("Missing order") };
+    const isPaidFull =
+      Number(order.paid_usd || 0) >= Number(order.total_usd || 0) - 0.009;
+    const nextStatus =
+      (deliveryStatus === "delivered" || deliveryStatus === "pickup") && isPaidFull
+        ? "completed"
+        : order.status === "completed" && deliveryStatus === "pending"
+          ? "confirmed"
+          : order.status;
+    const nextItems =
+      deliveryStatus === "delivered" || deliveryStatus === "pickup"
+        ? (order.items || []).map((it) => ({
+            ...it,
+            qty_delivered: round2(Number(it.qty_ordered || 0)),
+            base_qty_delivered: round2(Number(it.base_qty_ordered || 0)),
+          }))
+        : order.items;
+    const mergedNotes = driverNote
+      ? [order.notes, driverNote].filter(Boolean).join(" • ").slice(0, 400)
+      : order.notes;
+
+    try {
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({
+          delivery_status: deliveryStatus,
+          status: nextStatus,
+          items: nextItems,
+          ...(driverNote ? { notes: mergedNotes } : {}),
+        })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (error) throw error;
+      if (memCache.orders) {
+        memCache.orders = memCache.orders.map((o) => (o.id === order.id ? data : o));
+      }
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  // ==========================================================================
   // PREY VENG DISTRICT DELIVERY FEE ZONES
   // ==========================================================================
   async saveDeliveryZones(zonesMap, actorEmail = "") {
@@ -942,6 +1053,65 @@ export const depotApi = {
       .update({ paid_usd: nextPaid, payment_status: nextStatus })
       .eq("id", receipt.id);
     if (!error) depotApi.clearCache();
+    return { error: error || null };
+  },
+
+  // ==========================================================================
+  // DAILY OPERATING EXPENSES (FUEL / LABOR / TRUCK MAINTENANCE)
+  // ==========================================================================
+  async addExpense({ category, amountUsd, description = "", expenseDate = "", actorEmail = "" }) {
+    const cleanAmt = round2(Math.max(0, Number(amountUsd || 0)));
+    if (cleanAmt <= 0) return { data: null, error: new Error("Expense amount must be > 0") };
+    const cleanDate =
+      String(expenseDate || "").trim() || new Date().toISOString().slice(0, 10);
+    const row = {
+      category: String(category || "សាំងឡាន / ប្រេងម៉ាស៊ូត").trim(),
+      amount_usd: cleanAmt,
+      description: String(description || "").trim(),
+      expense_date: cleanDate,
+      recorded_by: actorEmail || "",
+    };
+
+    const { data: dbRow, error: dbErr } = await supabase
+      .from("depot_expenses")
+      .insert([row])
+      .select()
+      .single();
+
+    if (!dbErr && dbRow) {
+      if (memCache.expenses) {
+        memCache.expenses = [dbRow, ...memCache.expenses];
+      }
+      return { data: dbRow, localOnly: false, error: null };
+    }
+
+    // Graceful localStorage fallback if depot_expenses table hasn't been created yet
+    const localRow = {
+      ...row,
+      id: `local-exp-${Date.now()}`,
+      created_at: new Date().toISOString(),
+    };
+    const nextLocal = [localRow, ...loadLocalExpenses()];
+    saveLocalExpenses(nextLocal);
+    if (memCache.expenses) {
+      memCache.expenses = [localRow, ...memCache.expenses];
+    }
+    return { data: localRow, localOnly: true, error: null };
+  },
+
+  async deleteExpense(id) {
+    if (!id) return { error: null };
+    if (String(id).startsWith("local-")) {
+      saveLocalExpenses(loadLocalExpenses().filter((e) => e.id !== id));
+      if (memCache.expenses) {
+        memCache.expenses = memCache.expenses.filter((e) => e.id !== id);
+      }
+      return { error: null };
+    }
+    const { error } = await supabase.from("depot_expenses").delete().eq("id", id);
+    if (!error && memCache.expenses) {
+      memCache.expenses = memCache.expenses.filter((e) => e.id !== id);
+    }
     return { error: error || null };
   },
 };

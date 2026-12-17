@@ -1,5 +1,5 @@
 // Store-wide preferences synced cleanly between localStorage (0ms startup) and Supabase store_settings.
-import { setRuntimeExchangeRate, USD_TO_KHR } from "./currency";
+import { setRuntimeExchangeRate, USD_TO_KHR } from "./currency.js";
 
 const RATE_STORAGE_KEY = "sophea_exchange_rate_khr_v2";
 const KHQR_STORAGE_KEY = "sophea_khqr_config_v2";

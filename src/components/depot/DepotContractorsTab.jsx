@@ -35,6 +35,7 @@ const EMPTY_CUSTOMER = {
 export default function DepotContractorsTab({
   customers = [],
   orders = [],
+  depotSettings = null,
   isAdmin = false,
   actorEmail = "",
   onReload,
@@ -231,7 +232,7 @@ export default function DepotContractorsTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <FiUsers className="text-amber-600 dark:text-amber-400" />
+            <FiUsers className="text-slate-700 dark:text-slate-300" />
             {isKm ? "មេជាង ការដ្ឋាន & បញ្ជីជំពាក់" : "Contractors, Sites & Credit Ledger"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
@@ -241,7 +242,11 @@ export default function DepotContractorsTab({
           </p>
         </div>
 
-        <Button small onClick={() => openEditor(null)}>
+        <Button
+          small
+          onClick={() => openEditor(null)}
+          className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+        >
           <FiPlus size={15} /> {isKm ? "បន្ថែមមេជាង / ការដ្ឋាន" : "Add Contractor / Site"}
         </Button>
       </div>
@@ -325,18 +330,14 @@ export default function DepotContractorsTab({
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
                     {customer.name}
                   </h3>
-                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10.5px] font-bold">
-                    {customer.customer_type === "wholesale"
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10.5px] font-bold">
+                    {customer.customer_type === "contractor"
                       ? isKm
-                        ? "បោះដុំ"
-                        : "Wholesale"
-                      : customer.customer_type === "contractor"
-                        ? isKm
-                          ? "មេជាង"
-                          : "Contractor"
-                        : isKm
-                          ? "ទូទៅ"
-                          : "Retail"}
+                        ? "មេជាង"
+                        : "Contractor"
+                      : isKm
+                        ? "ទូទៅ"
+                        : "Retail"}
                   </span>
                   {summary.isOverLimit && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 text-[10px] font-extrabold">
@@ -407,7 +408,9 @@ export default function DepotContractorsTab({
               <Button
                 small
                 variant="secondary"
-                onClick={() => printContractorStatement(customer, orders, summary)}
+                onClick={() =>
+                  printContractorStatement(customer, orders, summary, depotSettings)
+                }
               >
                 <FiPrinter size={13} /> {isKm ? "តារាងបំណុល" : "Statement"}
               </Button>
@@ -492,12 +495,11 @@ export default function DepotContractorsTab({
                 {isKm ? "ប្រភេទតម្លៃ" : "Price Tier"}
               </label>
               <select
-                value={form.customer_type}
+                value={form.customer_type === "retail" ? "retail" : "contractor"}
                 onChange={(e) => setForm({ ...form, customer_type: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
               >
                 <option value="contractor">{isKm ? "មេជាង (Contractor)" : "Contractor"}</option>
-                <option value="wholesale">{isKm ? "បោះដុំ (Wholesale)" : "Wholesale"}</option>
                 <option value="retail">{isKm ? "អតិថិជនទូទៅ (Retail)" : "Retail"}</option>
               </select>
             </div>
@@ -689,6 +691,7 @@ export default function DepotContractorsTab({
         amountUsd={Number(settleAmount || 0)}
         billNumber={settleOrderId || ""}
         customerName={settleCust?.customer?.name || ""}
+        depotSettings={depotSettings}
         onConfirmPaid={() => handleConfirmSettlePayment("ABA / Bakong KHQR")}
         triggerToast={triggerToast}
       />

@@ -196,14 +196,14 @@ export default function CambodiaLocationPicker({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-          <FiMapPin size={12} className="text-amber-600 dark:text-amber-400" />
+          <FiMapPin size={12} className="text-slate-500 dark:text-slate-400" />
           {label || (isKm ? "ទីតាំង (ខេត្ត / ស្រុក / ឃុំ / ភូមិ)" : "Location (Province / District / Commune / Village)")}
         </label>
         {compact && (
           <button
             type="button"
             onClick={() => setPickerExpanded((v) => !v)}
-            className="text-[11px] font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+            className="text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
           >
             {pickerExpanded
               ? isKm
@@ -264,7 +264,7 @@ export default function CambodiaLocationPicker({
       </div>
 
       {pickerExpanded && (
-        <div className="p-3 rounded-xl bg-amber-50/50 dark:bg-slate-950 border border-amber-200/80 dark:border-slate-800 space-y-2.5">
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
           {/* Quick Village/Commune Search across active province */}
           <div className="relative">
             <FiSearch

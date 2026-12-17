@@ -11,8 +11,12 @@ import {
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { buildDynamicKhqr } from "../../utils/khqr";
-import { loadLocalKhqrConfig } from "../../utils/storePrefs";
+import {
+  getEffectiveDepotKhqrConfig,
+  loadLocalDepotSettings,
+} from "../../utils/depotSettings";
 import { fmtKHR, getRuntimeExchangeRate } from "../../utils/currency";
+import { normalizeImageUrl } from "../../utils/product";
 import { supabase } from "../../services/supabase";
 
 export default function DepotKhqrModal({
@@ -21,35 +25,45 @@ export default function DepotKhqrModal({
   amountUsd = 0,
   billNumber = "",
   customerName = "",
+  depotSettings = null,
   onConfirmPaid,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
-  const [khqrConfig, setKhqrConfig] = useState(() => loadLocalKhqrConfig());
+  const [khqrConfig, setKhqrConfig] = useState(() =>
+    getEffectiveDepotKhqrConfig(depotSettings),
+  );
+  const [depotProfile, setDepotProfile] = useState(
+    () => depotSettings || loadLocalDepotSettings(),
+  );
   const [currency, setCurrency] = useState("USD");
   const [checking, setChecking] = useState(false);
   const [verifyInfo, setVerifyInfo] = useState(null);
 
   useEffect(() => {
     if (!open) return;
-    setKhqrConfig(loadLocalKhqrConfig());
+    const latest = depotSettings || loadLocalDepotSettings();
+    setDepotProfile(latest);
+    setKhqrConfig(getEffectiveDepotKhqrConfig(latest));
     setVerifyInfo(null);
     setChecking(false);
-  }, [open]);
+  }, [open, depotSettings]);
 
   const cleanUsd = Math.max(0, Math.round(Number(amountUsd || 0) * 100) / 100);
   const cleanKhr = Math.round((cleanUsd * getRuntimeExchangeRate()) / 100) * 100;
+  const staticQrUrl = normalizeImageUrl(khqrConfig?.static_qr_image || "");
 
   const qrResult = useMemo(() => {
+    if (staticQrUrl) return { qr: "", error: null };
     if (!khqrConfig?.bakong_account_id) {
       return { qr: "", error: "NO_ACCOUNT" };
     }
     return buildDynamicKhqr({
       bakongAccountID: khqrConfig.bakong_account_id,
       accountType: khqrConfig.account_type || "individual",
-      merchantName: khqrConfig.merchant_name || "SOKLEANG DEPOT",
+      merchantName: khqrConfig.merchant_name || depotProfile?.depot_name_en || "SOKLEANG DEPOT",
       merchantCity: khqrConfig.merchant_city || "Prey Veng",
       merchantID: khqrConfig.merchant_id || "",
       accountInformation: khqrConfig.account_information || "",
@@ -57,11 +71,13 @@ export default function DepotKhqrModal({
       amount: currency === "KHR" ? cleanKhr : cleanUsd,
       currency,
       billNumber: billNumber || `DP-${Date.now().toString().slice(-6)}`,
-      storeLabel: "Sokleang Depot",
-      mobileNumber: "012239140",
-      purposeOfTransaction: customerName ? `Depot ${customerName}`.slice(0, 25) : "Sokleang Depot",
+      storeLabel: khqrConfig.store_label || "Sokleang Depot",
+      mobileNumber: String(depotProfile?.phone || "012239140").replace(/\D/g, ""),
+      purposeOfTransaction: customerName
+        ? `Depot ${customerName}`.slice(0, 25)
+        : "Sokleang Depot",
     });
-  }, [khqrConfig, currency, cleanUsd, cleanKhr, billNumber, customerName]);
+  }, [staticQrUrl, khqrConfig, depotProfile, currency, cleanUsd, cleanKhr, billNumber, customerName]);
 
   const checkBakongStatus = useCallback(
     async ({ silent = false } = {}) => {
@@ -97,9 +113,7 @@ export default function DepotKhqrModal({
               : "Payment verified via Bakong/ABA!",
           });
           triggerToast?.(
-            isKm
-              ? "ផ្ទៀងផ្ទាត់ការបង់ប្រាក់ KHQR ជោគជ័យ!"
-              : "KHQR payment verified!",
+            isKm ? "ផ្ទៀងផ្ទាត់ការបង់ប្រាក់ KHQR ជោគជ័យ!" : "KHQR payment verified!",
             "success",
           );
           onConfirmPaid?.();
@@ -111,8 +125,8 @@ export default function DepotKhqrModal({
             setVerifyInfo({
               type: "info",
               text: isKm
-                ? "មិនទាន់ភ្ជាប់ Bakong Auto-Verify ទេ — សូមពិនិត្យការជូនដំណឹងលើទូរស័ព្ទ រួចចុច «បញ្ជាក់បានទទួលប្រាក់»។"
-                : "Manual verify mode active — confirm payment on your banking app, then click Confirm Received.",
+                ? "សូមពិនិត្យការជូនដំណឹងលើទូរស័ព្ទ រួចចុច «បញ្ជាក់បានទទួលប្រាក់»។"
+                : "Manual verify mode — check your bank app, then click Confirm Paid.",
             });
           }
           return;
@@ -131,7 +145,7 @@ export default function DepotKhqrModal({
             type: "warn",
             text: isKm
               ? "មិនអាចតភ្ជាប់ Bakong API — សូមបញ្ជាក់ដោយដៃបន្ទាប់ពីឃើញប្រាក់ចូល។"
-              : "Cannot reach Bakong API — verify on phone and confirm manually.",
+              : "Cannot reach Bakong API — confirm manually on your phone.",
           });
         }
       } finally {
@@ -141,7 +155,6 @@ export default function DepotKhqrModal({
     [qrResult?.qr, isKm, onConfirmPaid, onClose, triggerToast],
   );
 
-  // Optional auto-poll ONLY when user enabled auto_verify_payment in Settings
   useEffect(() => {
     if (!open || !qrResult?.qr || !khqrConfig?.auto_verify_payment) return;
     const timer = setInterval(() => {
@@ -154,10 +167,7 @@ export default function DepotKhqrModal({
     if (!qrResult?.qr) return;
     try {
       await navigator.clipboard.writeText(qrResult.qr);
-      triggerToast?.(
-        isKm ? "បានចម្លងកូដ KHQR" : "Copied KHQR string",
-        "success",
-      );
+      triggerToast?.(isKm ? "បានចម្លងកូដ KHQR" : "Copied KHQR string", "success");
     } catch {
       // Ignore clipboard error
     }
@@ -169,16 +179,12 @@ export default function DepotKhqrModal({
       onClose={onClose}
       size="sm"
       title={isKm ? "ស្កេនបង់ប្រាក់ ABA / Bakong KHQR" : "ABA / Bakong KHQR Payment"}
-      subtitle={
-        isKm
-          ? `ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង • 012 239 140`
-          : `Sokleang Depot • 012 239 140`
-      }
+      subtitle={`${depotProfile?.depot_name_km || "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង"} • ${depotProfile?.phone || "012 239 140"}`}
     >
       <div className="space-y-4">
         {/* Currency Switch USD / KHR */}
         <div className="flex items-center justify-between gap-2">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
             {billNumber && (
               <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
                 #{billNumber}
@@ -186,37 +192,49 @@ export default function DepotKhqrModal({
             )}
             {customerName && <span> • {customerName}</span>}
           </div>
-          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-            {["USD", "KHR"].map((cur) => (
-              <button
-                key={cur}
-                type="button"
-                onClick={() => setCurrency(cur)}
-                className={`px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                  currency === cur
-                    ? "bg-amber-600 text-white shadow-sm"
-                    : "text-slate-600 dark:text-slate-300"
-                }`}
-              >
-                {cur === "USD" ? "$ USD" : "៛ រៀល"}
-              </button>
-            ))}
-          </div>
+          {!staticQrUrl && (
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+              {["USD", "KHR"].map((cur) => (
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => setCurrency(cur)}
+                  className={`px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                    currency === cur
+                      ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {cur === "USD" ? "$ USD" : "៛ រៀល"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Missing Bakong ID Guard */}
-        {!khqrConfig?.bakong_account_id ? (
-          <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2 text-center">
-            <FiAlertTriangle size={26} className="mx-auto text-amber-600 dark:text-amber-400" />
+        {/* Custom Uploaded Depot QR Image OR Dynamic KHQR */}
+        {staticQrUrl ? (
+          <div className="mx-auto max-w-[295px] rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white shadow-lg p-4 text-center space-y-2">
+            <div className="text-xl font-black text-slate-900 tabular-nums">
+              ${cleanUsd.toFixed(2)}{" "}
+              <span className="text-xs font-bold text-slate-500">({fmtKHR(cleanUsd)})</span>
+            </div>
+            <img
+              src={staticQrUrl}
+              alt="Depot Payment QR"
+              className="w-full max-h-72 object-contain rounded-xl mx-auto"
+            />
+          </div>
+        ) : !khqrConfig?.bakong_account_id ? (
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-center">
+            <FiAlertTriangle size={24} className="mx-auto text-amber-600 dark:text-amber-400" />
             <div className="text-sm font-extrabold text-slate-900 dark:text-white">
-              {isKm
-                ? "មិនទាន់បានកំណត់ Bakong / ABA KHQR នៅឡើយទេ"
-                : "Bakong / ABA KHQR Not Configured Yet"}
+              {isKm ? "មិនទាន់បានកំណត់ QR ដេប៉ូនៅឡើយទេ" : "Depot QR Not Configured Yet"}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {isKm
-                ? "សូមប្តូរទៅផ្ទាំង «ម៉ាត → ការកំណត់ (Settings) → បង្ហោះរូប KHQR» តែម្តងគត់ — ប្រព័ន្ធនឹងប្រើរួមគ្នាដោយស្វ័យប្រវត្តិទាំង Sophea Mart និង ដេប៉ូ សុខលាង!"
-                : "Configure your Bakong/ABA ID once in Mart → Settings → KHQR — Sokleang Depot automatically shares the same account!"}
+                ? "សូមចូលទៅផ្ទាំង «ការកំណត់ដេប៉ូ (Depot Settings) → បង្ហោះរូប KHQR» ដើម្បីបញ្ចូលគណនីធនាគារដេប៉ូរបស់អ្នក!"
+                : "Go to Depot Settings → Depot Payment QR to import your KHQR or upload your bank QR image."}
             </p>
           </div>
         ) : qrResult.error ? (
@@ -224,7 +242,6 @@ export default function DepotKhqrModal({
             {qrResult.error}
           </div>
         ) : (
-          /* Official KHQR Red-Header Scannable Card */
           <div className="mx-auto max-w-[295px] rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white shadow-lg">
             <div className="bg-[#E1232E] text-white px-5 py-3 flex items-center justify-between">
               <span className="font-black tracking-wider text-base">KHQR</span>
@@ -264,7 +281,6 @@ export default function DepotKhqrModal({
           </div>
         )}
 
-        {/* Verification status banner */}
         {verifyInfo && (
           <div
             className={`p-2.5 rounded-xl text-xs font-semibold text-center ${
@@ -279,7 +295,6 @@ export default function DepotKhqrModal({
           </div>
         )}
 
-        {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
           {qrResult?.qr ? (
             <div className="flex items-center gap-1.5">
