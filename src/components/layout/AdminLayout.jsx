@@ -99,6 +99,11 @@ export default function AdminLayout({
           badgeTone: "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-white",
         },
         {
+          id: "depot_pos",
+          label: isEnglish ? "Depot POS" : "គិតលុយដេប៉ូ (POS)",
+          icon: <FiZap size={18} />,
+        },
+        {
           id: "invoices",
           label: t("depot.tabs.invoices", isEnglish ? "Quotes & Sales" : "សម្រង់តម្លៃ & លក់"),
           icon: <FiFileText size={18} />,
@@ -459,8 +464,13 @@ export default function AdminLayout({
           badgeTone: "bg-slate-700 text-white",
         },
         {
+          id: "depot_pos",
+          label: isEnglish ? "POS" : "គិតលុយ",
+          icon: <FiZap size={19} />,
+        },
+        {
           id: "invoices",
-          label: isEnglish ? "Sales" : "លក់/តម្លៃ",
+          label: isEnglish ? "Sales" : "វិក្កយបត្រ",
           icon: <FiFileText size={19} />,
           badge: depotPendingDeliveriesCount > 0 ? depotPendingDeliveriesCount : null,
           badgeTone: "bg-amber-500 text-white",
@@ -469,11 +479,6 @@ export default function AdminLayout({
           id: "contractors",
           label: isEnglish ? "Credit" : "មេជាង",
           icon: <FiUsers size={19} />,
-        },
-        {
-          id: isAdmin ? "depot_settings" : "depot_reports",
-          label: isEnglish ? "Settings" : "ការកំណត់",
-          icon: <FiSettings size={19} />,
         },
       ]
     : [
@@ -505,7 +510,7 @@ export default function AdminLayout({
         },
       ];
   const isMoreTabActive = isDepot
-    ? activeTab === "depot_reports"
+    ? activeTab === "depot_reports" || activeTab === "depot_settings"
     : activeTab === "overview" ||
       activeTab === "reports" ||
       activeTab === "settings";

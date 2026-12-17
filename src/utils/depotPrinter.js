@@ -1,7 +1,12 @@
 // Printable A5/A4 Khmer Construction Depot Documents, Driver Pick-List PNG & Khmer Telegram Formatters
 // Reuses printHtmlIsolated so printing works cleanly on Desktop AND Smartphones!
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "./currency";
-import { escapePrintHtml, printHtmlIsolated } from "./thermalPrinter";
+import {
+  escapePrintHtml,
+  loadPrinterPrefs,
+  printHtmlIsolated,
+  printReceiptBluetooth,
+} from "./thermalPrinter";
 import { formatCambodiaDateTime } from "./product";
 import { round2 } from "./depot";
 import {
@@ -165,6 +170,137 @@ export function printDepotOrderDocument(order, { paper = "A4", depotSettings = n
     bodyCss: BASE_DOC_CSS,
     html,
   });
+}
+
+/**
+ * Prints a compact 80mm/58mm Thermal POS Counter Receipt for Sokleang Depot walk-in sales.
+ */
+export function printDepotPosReceipt(
+  order,
+  {
+    depotSettings = null,
+    paperWidthMm = 80,
+    changeUsd = 0,
+    changeKhr = 0,
+  } = {},
+) {
+  if (!order) return;
+  const info = getHeaderInfo(depotSettings);
+  const items = Array.isArray(order.items) ? order.items : [];
+  const totalUsd = round2(Number(order.total_usd || 0));
+  const paidUsd = round2(Number(order.paid_usd || 0));
+  const balanceUsd = round2(Math.max(0, totalUsd - paidUsd));
+  const rate = getRuntimeExchangeRate();
+
+  const rowsHtml = items
+    .map(
+      (it) => `
+      <div class="it">
+        <div class="it-name">${escapePrintHtml(it.name || "")}</div>
+        <div class="it-line">
+          <span>${it.qty_ordered} ${escapePrintHtml(it.sale_unit || it.base_unit || "")} × ${escapePrintHtml(fmt(it.unit_price_usd))}</span>
+          <strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong>
+        </div>
+      </div>
+    `,
+    )
+    .join("");
+
+  const receiptCss = `
+    .pos-rc { width: ${paperWidthMm === 58 ? "52mm" : "72mm"}; margin: 0 auto; color: #000; font-size: 11px; line-height: 1.4; }
+    .c { text-align: center; }
+    .brand { font-size: 14px; font-weight: 800; }
+    .sub { font-size: 10px; color: #222; }
+    .hr { border-top: 1px dashed #000; margin: 6px 0; }
+    .it { margin-bottom: 5px; }
+    .it-name { font-weight: 700; }
+    .it-line { display: flex; justify-content: space-between; font-size: 10.5px; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+    .row.big { font-size: 13px; font-weight: 800; margin-top: 4px; }
+    .foot { margin-top: 8px; text-align: center; font-size: 10px; }
+  `;
+
+  const html = `
+    <div class="pos-rc">
+      <div class="c">
+        <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+        <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.phone)}</div>
+        <div class="sub">${escapePrintHtml(info.address)}</div>
+      </div>
+      <div class="hr"></div>
+      <div class="row"><span>លេខ៖ <strong>#${escapePrintHtml(order.id)}</strong></span><span>${escapePrintHtml(formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"))}</span></div>
+      <div class="row"><span>អតិថិជន៖ ${escapePrintHtml(order.customer_name || "អតិថិជនទូទៅ")}</span></div>
+      <div class="hr"></div>
+      ${rowsHtml}
+      <div class="hr"></div>
+      ${Number(order.discount_usd || 0) > 0 ? `<div class="row"><span>បញ្ចុះតម្លៃ</span><span>-${escapePrintHtml(fmt(order.discount_usd))}</span></div>` : ""}
+      ${Number(order.delivery_fee_usd || 0) > 0 ? `<div class="row"><span>ថ្លៃដឹកជញ្ជូន</span><span>${escapePrintHtml(fmt(order.delivery_fee_usd))}</span></div>` : ""}
+      <div class="row big"><span>សរុប (USD)</span><span>${escapePrintHtml(fmt(totalUsd))}</span></div>
+      <div class="row"><span>សរុប (KHR)</span><strong>${escapePrintHtml(fmtKHR(totalUsd, rate))}</strong></div>
+      <div class="row"><span>បានបង់ (${order.payment_method === "bank" ? "KHQR" : order.payment_method === "credit" ? "ជំពាក់" : "សាច់ប្រាក់"})</span><span>${escapePrintHtml(fmt(paidUsd))}</span></div>
+      ${balanceUsd > 0.009 ? `<div class="row"><strong>នៅខ្វះ (Due)</strong><strong>${escapePrintHtml(fmt(balanceUsd))}</strong></div>` : ""}
+      ${changeUsd > 0.004 ? `<div class="row"><span>ប្រាក់អាប់</span><strong>${escapePrintHtml(fmt(changeUsd))} (${Math.round(changeKhr).toLocaleString()}៛)</strong></div>` : ""}
+      <div class="hr"></div>
+      <div class="foot">${escapePrintHtml(info.footer)}</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: `@page { size: ${paperWidthMm}mm auto; margin: 2mm; }`,
+    bodyCss: receiptCss,
+    html,
+  });
+}
+
+/**
+ * Prints a Sokleang Depot POS receipt directly to a paired Bluetooth / USB ESC/POS
+ * thermal printer (58mm or 80mm) at 203 DPI with full Khmer & Riel (៛) support!
+ */
+export async function printDepotPosReceiptBluetooth(
+  order,
+  {
+    depotSettings = null,
+    paperWidth = null,
+    changeUsd = 0,
+    changeKhr = 0,
+  } = {},
+) {
+  if (!order) return;
+  const info = getHeaderInfo(depotSettings);
+  const prefs = loadPrinterPrefs();
+  const width = paperWidth || prefs.paperWidth || "80mm";
+  const rate = getRuntimeExchangeRate();
+  const totalUsd = round2(Number(order.total_usd || 0));
+  const paidUsd = round2(Number(order.paid_usd || 0));
+  const balanceDueUsd = round2(Math.max(0, totalUsd - paidUsd));
+
+  await printReceiptBluetooth(
+    {
+      id: order.id,
+      date: formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"),
+      storeName: info.nameKm,
+      storeSub: `${info.nameEn} • ${info.phone}`,
+      footerText: info.footer,
+      cashier: order.customer_name && order.customer_name !== "អតិថិជនទូទៅ" ? order.customer_name : "",
+      paymentMethod: order.payment_method || "cash",
+      creditCustomer: order.payment_method === "credit" ? order.customer_name : "",
+      subtotalUsd: round2(Number(order.subtotal_usd || totalUsd)),
+      discountUsd: round2(Number(order.discount_usd || 0)),
+      deliveryFeeUsd: round2(Number(order.delivery_fee_usd || 0)),
+      totalUsd,
+      totalKhr: Math.round((totalUsd * rate) / 100) * 100,
+      balanceDueUsd,
+      changeUsd,
+      changeKhr,
+      items: (order.items || []).map((it) => ({
+        name: it.name || "Material",
+        qty: Number(it.qty_ordered || 1),
+        unit: it.sale_unit || it.base_unit || "",
+        price: Number(it.unit_price_usd || 0),
+      })),
+    },
+    width,
+  );
 }
 
 /**

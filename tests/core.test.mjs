@@ -47,11 +47,14 @@ import {
   DEFAULT_PREY_VENG_ZONE_FEES,
   computeDepotExpenseTotals,
   buildRepeatOrderItems,
+  createCustomDepotLineItem,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
   getDepotCategoryLabel,
+  KH_WEIGHT_SECTION_TEMPLATE,
 } from "../src/data/depotCategories.js";
+import { DEPOT_STARTER_CATALOG } from "../src/data/depotStarterCatalog.js";
 import {
   DEFAULT_DEPOT_SETTINGS,
   normalizeDepotSettings,
@@ -915,4 +918,88 @@ test("Sokleang Depot settings, dedicated KHQR, Driver Pick-List & clean workflow
   assert.equal(repeatLines[0].line_total_usd, 48);
   assert.equal(repeatLines[0].spec, "50kg");
   assert.equal(repeatLines[1].line_total_usd, 24);
+});
+
+test("Depot POS fractional weight pricing (1 Kham / 0.5kg / 1kg) & 12-category starter catalog", () => {
+  assert.equal(KH_WEIGHT_SECTION_TEMPLATE.length, 4);
+
+  // Every single one of the 12 categories has starter items with unique SKUs
+  const coveredCats = new Set(DEPOT_STARTER_CATALOG.map((i) => i.category));
+  assert.equal(coveredCats.size, DEPOT_CATEGORIES.length);
+  const skus = new Set(DEPOT_STARTER_CATALOG.map((i) => i.sku));
+  assert.equal(skus.size, DEPOT_STARTER_CATALOG.length);
+
+  // Nails sold by 1 Kham (0.1kg) @ $0.25, Half Kilo (0.5kg) @ $1.00, Full Kilo (1kg) @ $1.75
+  const nails7 = DEPOT_STARTER_CATALOG.find((i) => i.sku === "NL-07");
+  assert.ok(nails7);
+
+  const oneKham = computeDepotLineItem({
+    material: nails7,
+    sectionId: "kham1",
+    qty: 1,
+    priceTier: "retail",
+  });
+  assert.equal(oneKham.unit_price_usd, 0.25);
+  assert.equal(oneKham.base_qty_ordered, 0.1);
+  assert.equal(oneKham.line_total_usd, 0.25);
+  assert.equal(oneKham.is_below_cost, false);
+
+  const halfKilo = computeDepotLineItem({
+    material: nails7,
+    sectionId: "halfkg",
+    qty: 1,
+    priceTier: "retail",
+  });
+  assert.equal(halfKilo.unit_price_usd, 1.0);
+  assert.equal(halfKilo.base_qty_ordered, 0.5);
+  assert.equal(halfKilo.line_total_usd, 1.0);
+
+  const fullKilo = computeDepotLineItem({
+    material: nails7,
+    sectionId: "kg1",
+    qty: 2,
+    priceTier: "retail",
+  });
+  assert.equal(fullKilo.unit_price_usd, 1.75);
+  assert.equal(fullKilo.base_qty_ordered, 2);
+  assert.equal(fullKilo.line_total_usd, 3.5);
+
+  // Order total & fractional cost calculation check
+  const posTotals = computeDepotOrderTotals({
+    items: [oneKham, halfKilo],
+    exchangeRate: 4000,
+  });
+  assert.equal(posTotals.totalUsd, 1.25);
+  assert.equal(posTotals.totalKhr, 5000);
+  // Cost = (0.1 + 0.5) * 1.30 = 0.78 -> gross profit = 1.25 - 0.78 = 0.47
+  assert.equal(posTotals.totalCostUsd, 0.78);
+  assert.equal(posTotals.grossProfitUsd, 0.47);
+
+  // Depot POS nav & thermal receipt helper wired
+  const layoutSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    "utf8",
+  );
+  assert.ok(layoutSrc.includes('id: "depot_pos"'));
+  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.ok(printerSrc.includes("export function printDepotPosReceipt"));
+  assert.ok(printerSrc.includes("export async function printDepotPosReceiptBluetooth"));
+
+  // Quick Custom Item line has null material_id (skips stock deduction) & accurate line total
+  const customLine = createCustomDepotLineItem({
+    name: "កាត់ដែកពិសេស",
+    unit: "កន្លះគីឡូ (0.5 Kg)",
+    qty: 2,
+    priceUsd: 1.25,
+  });
+  assert.equal(customLine.material_id, null);
+  assert.equal(customLine.is_custom, true);
+  assert.equal(customLine.line_total_usd, 2.5);
+
+  const posSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    "utf8",
+  );
+  assert.ok(posSrc.includes("handleParkCart") && posSrc.includes("handleResumeHeldCart"));
+  assert.ok(posSrc.includes("handlePrintBluetoothSale") && posSrc.includes("mobileView"));
 });

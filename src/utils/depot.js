@@ -244,7 +244,7 @@ export function computeDepotOrderTotals({
       const baseQty =
         it?.base_qty_ordered != null
           ? Number(it.base_qty_ordered)
-          : Number(it?.qty_ordered || 0) * Math.max(1, Number(it?.conversion || 1));
+          : Number(it?.qty_ordered || 0) * Math.max(0.001, Number(it?.conversion || 1));
       const baseCost = Math.max(0, Number(it?.base_cost_usd || 0));
       return sum + baseQty * baseCost;
     }, 0),
@@ -597,4 +597,41 @@ export function buildRepeatOrderItems(sourceItems = [], materials = [], priceTie
         line_total_usd: round2(Number(it.qty_ordered || 0) * Number(it.unit_price_usd || 0)),
       };
     });
+}
+
+/**
+ * Creates a normalized one-off Custom Item line for Depot POS (material_id = null so
+ * stock deduction is skipped cleanly while totals, receipts & invoices work identically).
+ */
+export function createCustomDepotLineItem({
+  name = "",
+  unit = "ដុំ",
+  qty = 1,
+  priceUsd = 0,
+} = {}) {
+  const cleanName = String(name || "").trim() || "ទំនិញផ្សេងៗ";
+  const cleanUnit = String(unit || "").trim() || "ដុំ";
+  const cleanQty = Math.max(0.01, round2(Number(qty || 1)));
+  const cleanPrice = Math.max(0, round4(Number(priceUsd || 0)));
+  return {
+    material_id: null,
+    is_custom: true,
+    name: cleanName,
+    spec: "",
+    sale_unit: cleanUnit,
+    base_unit: cleanUnit,
+    unit_mode: "custom",
+    section_id: `custom-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    conversion: 1,
+    qty_ordered: cleanQty,
+    qty_delivered: 0,
+    base_qty_ordered: cleanQty,
+    base_qty_delivered: 0,
+    unit_price_usd: cleanPrice,
+    base_cost_usd: 0,
+    sale_unit_cost_usd: 0,
+    line_total_usd: round2(cleanQty * cleanPrice),
+    line_cost_usd: 0,
+    is_below_cost: false,
+  };
 }

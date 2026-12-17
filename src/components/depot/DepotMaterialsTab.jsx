@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiPlus,
@@ -29,107 +29,7 @@ import { normalizeImageUrl } from "../../utils/product";
 import { sanitizeCsvCell } from "../../utils/security";
 import { depotApi } from "../../services/depotApi";
 
-const STARTER_CAMBODIA_MATERIALS = [
-  {
-    name: "ស៊ីម៉ង់ត៍ អូដ្ឋ 50kg (Camel Cement)",
-    sku: "CM-CAMEL-50",
-    category: "ស៊ីម៉ង់ត៍ & កំបោរ",
-    spec: "50kg",
-    brand: "Camel",
-    base_unit: "បាវ",
-    bulk_unit: "តោន",
-    units_per_bulk: 20,
-    stock_qty: 200,
-    low_stock_threshold: 40,
-    cost_usd: 4.35,
-    retail_price_usd: 4.85,
-    contractor_price_usd: 4.65,
-    wholesale_price_usd: 4.55,
-    bulk_price_usd: 91,
-  },
-  {
-    name: "ដែកថ្នាំងអំពៅ 12mm (Rebar SD390)",
-    sku: "RB-12MM",
-    category: "ដែកសំណង់ & ដែកទីប",
-    spec: "12mm × 11.7m",
-    brand: "V-Steel",
-    base_unit: "ដើម",
-    bulk_unit: "តោន",
-    units_per_bulk: 96,
-    stock_qty: 350,
-    low_stock_threshold: 50,
-    cost_usd: 6.4,
-    retail_price_usd: 7.2,
-    contractor_price_usd: 6.9,
-    wholesale_price_usd: 6.75,
-    bulk_price_usd: 650,
-  },
-  {
-    name: "ខ្សាច់ចាក់បេតុង (Coarse Sand)",
-    sku: "SD-CONC",
-    category: "ខ្សាច់ & ថ្ម",
-    spec: "ខ្សាច់គ្រើម",
-    base_unit: "ម៉ែត្រគូប",
-    bulk_unit: "ឡានតូច",
-    units_per_bulk: 2.5,
-    stock_qty: 45,
-    low_stock_threshold: 10,
-    cost_usd: 11.5,
-    retail_price_usd: 15,
-    contractor_price_usd: 14,
-    wholesale_price_usd: 13.5,
-    bulk_price_usd: 35,
-  },
-  {
-    name: "ថ្ម 1×2 ចាក់បេតុង (Gravel 1×2)",
-    sku: "GR-1X2",
-    category: "ខ្សាច់ & ថ្ម",
-    spec: "1×2 cm",
-    base_unit: "ម៉ែត្រគូប",
-    bulk_unit: "ឡានធំ",
-    units_per_bulk: 6,
-    stock_qty: 36,
-    low_stock_threshold: 10,
-    cost_usd: 15,
-    retail_price_usd: 19,
-    contractor_price_usd: 18,
-    wholesale_price_usd: 17.5,
-    bulk_price_usd: 105,
-  },
-  {
-    name: "ឥដ្ឋប្រហោង 4 រន្ធ (Hollow Clay Brick)",
-    sku: "BR-4H",
-    category: "ឥដ្ឋ & ក្បឿង",
-    spec: "8×8×18 cm",
-    base_unit: "ដុំ",
-    bulk_unit: "១,០០០ ដុំ",
-    units_per_bulk: 1000,
-    stock_qty: 12000,
-    low_stock_threshold: 2000,
-    cost_usd: 0.055,
-    retail_price_usd: 0.075,
-    contractor_price_usd: 0.068,
-    wholesale_price_usd: 0.065,
-    bulk_price_usd: 65,
-  },
-  {
-    name: "ស័ង្កសីពណ៌ 0.35mm (Color Roofing Sheet)",
-    sku: "RF-035",
-    category: "ស័ង្កសី & ដំបូល",
-    spec: "0.35mm × 1.07m",
-    brand: "ISI",
-    base_unit: "ម៉ែត្រ",
-    bulk_unit: "",
-    units_per_bulk: 1,
-    stock_qty: 180,
-    low_stock_threshold: 30,
-    cost_usd: 2.9,
-    retail_price_usd: 3.6,
-    contractor_price_usd: 3.35,
-    wholesale_price_usd: 3.2,
-    bulk_price_usd: null,
-  },
-];
+const DepotStarterCatalogModal = lazy(() => import("./DepotStarterCatalogModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
@@ -152,7 +52,7 @@ export default function DepotMaterialsTab({
   const [stockInMatId, setStockInMatId] = useState(null);
   const [deletingMat, setDeletingMat] = useState(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
-  const [seeding, setSeeding] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -273,25 +173,6 @@ export default function DepotMaterialsTab({
     onReload?.(true);
   };
 
-  const handleSeedStarterItems = async () => {
-    if (seeding || !isAdmin) return;
-    setSeeding(true);
-    try {
-      for (const item of STARTER_CAMBODIA_MATERIALS) {
-        await depotApi.addMaterial(item, actorEmail);
-      }
-      triggerToast?.(
-        isKm
-          ? "បានបញ្ចូលទំនិញគំរូគ្រឿងសំណង់ ៦ មុខរួចរាល់!"
-          : "Added 6 starter Cambodian construction materials!",
-        "success",
-      );
-      onReload?.(true);
-    } finally {
-      setSeeding(false);
-    }
-  };
-
   const handleExportCsv = () => {
     const header = [
       "ID",
@@ -363,6 +244,11 @@ export default function DepotMaterialsTab({
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
             <FiDownload size={14} /> CSV
           </Button>
+          {isAdmin && (
+            <Button small variant="secondary" onClick={() => setCatalogOpen(true)}>
+              <FiPackage size={14} /> {isKm ? "កាតាឡុកគំរូ (38)" : "Starter Catalog"}
+            </Button>
+          )}
           {materials.length > 0 && (
             <Button
               small
@@ -497,10 +383,10 @@ export default function DepotMaterialsTab({
               </Button>
               <Button
                 variant="secondary"
-                loading={seeding}
-                onClick={handleSeedStarterItems}
+                onClick={() => setCatalogOpen(true)}
               >
-                {isKm ? "បញ្ចូលទំនិញគំរូ ៦ មុខ" : "Load 6 Sample Materials"}
+                <FiPackage size={15} />{" "}
+                {isKm ? "ជ្រើសទំនិញគំរូ (ទាំង ១២ ប្រភេទ)" : "Browse 12-Category Starter Catalog"}
               </Button>
             </div>
           )}
@@ -828,6 +714,20 @@ export default function DepotMaterialsTab({
         onSuccess={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
+
+      {/* Lazy-Loaded 12-Category Starter Catalog Picker */}
+      {catalogOpen && (
+        <Suspense fallback={null}>
+          <DepotStarterCatalogModal
+            open={catalogOpen}
+            onClose={() => setCatalogOpen(false)}
+            existingMaterials={materials}
+            actorEmail={actorEmail}
+            onImported={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
 
       {/* Confirm Delete Material */}
       <ConfirmModal

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { FiDatabase, FiRefreshCw, FiLoader } from "react-icons/fi";
 import Button from "../ui/Button";
@@ -7,6 +7,8 @@ import DepotInvoicesTab from "./DepotInvoicesTab";
 import DepotContractorsTab from "./DepotContractorsTab";
 import DepotReportsTab from "./DepotReportsTab";
 import DepotSettingsTab from "./DepotSettingsTab";
+
+const DepotPosTab = lazy(() => import("./DepotPosTab"));
 import {
   depotApi,
   loadLocalDepotSnapshot,
@@ -180,6 +182,25 @@ export default function DepotWorkspace({
 
   return (
     <>
+      {resolvedTab === "depot_pos" && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-16 text-slate-500">
+              <FiLoader className="animate-spin" size={24} />
+            </div>
+          }
+        >
+          <DepotPosTab
+            materials={state.materials}
+            customers={state.customers}
+            deliveryZones={state.deliveryZones}
+            depotSettings={state.depotSettings}
+            actorEmail={actorEmail}
+            onReload={loadDepotData}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
       {resolvedTab === "materials" && (
         <DepotMaterialsTab
           materials={state.materials}

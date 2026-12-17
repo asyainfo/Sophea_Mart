@@ -440,8 +440,13 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
       : Math.round((totalUsd * getRuntimeExchangeRate()) / 100) * 100;
   const subtotalUsd = Number(receipt?.subtotalUsd ?? totalUsd);
   const discountUsd = Number(receipt?.discountUsd ?? receipt?.discount_usd ?? 0);
+  const deliveryFeeUsd = Number(receipt?.deliveryFeeUsd ?? receipt?.delivery_fee_usd ?? 0);
+  const balanceDueUsd = Number(receipt?.balanceDueUsd ?? 0);
   const changeUsd = Number(receipt?.changeUsd ?? 0);
   const changeKhr = Number(receipt?.changeKhr ?? 0);
+  const storeName = receipt?.storeName || "SOPHEA MART";
+  const storeSub = receipt?.storeSub || "Phnom Penh, Cambodia • +855 61 470 636";
+  const footerText = receipt?.footerText || "Thank you! សូមអរគុណសម្រាប់ការគាំទ្រ!";
 
   // First pass: measure height cleanly
   mctx.font = `600 ${baseFontSize}px ${fontFamily}`;
@@ -449,18 +454,21 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
   const itemRows = items.map((item) => {
     const name = item.name || item.product_name || "Item";
     const qty = Number(item.qty ?? item.quantity ?? 1);
+    const unit = item.unit ? String(item.unit).trim() : "";
     const price = Number(item.price || 0);
     const lineTotal = fmt(Math.round(price * qty * 100) / 100);
     const lines = wrapCanvasText(mctx, name, width - pad * 2);
     y += lines.length * lineHeight + lineHeight + 8;
-    return { lines, qty, price, lineTotal };
+    return { lines, qty, unit, price, lineTotal };
   });
 
   y += 28; // divider
   if (discountUsd > 0) y += lineHeight * 2;
+  if (deliveryFeeUsd > 0) y += lineHeight;
   y += lineHeight * 2 + 12; // Total USD + Total KHR
+  if (balanceDueUsd > 0.009) y += lineHeight + 4;
   if (changeUsd > 0) y += lineHeight + 6;
-  y += smallFontSize * 2 + 48; // payment & thank you
+  y += smallFontSize * 2 + 54; // payment & thank you
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -476,12 +484,12 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
   const centerX = width / 2;
 
   ctx.textAlign = "center";
-  ctx.font = `800 ${is58 ? 28 : 34}px ${fontFamily}`;
-  ctx.fillText("SOPHEA MART", centerX, cy);
+  ctx.font = `800 ${is58 ? 26 : 32}px ${fontFamily}`;
+  ctx.fillText(storeName, centerX, cy, width - pad * 2);
   cy += is58 ? 34 : 42;
 
   ctx.font = `500 ${smallFontSize}px ${fontFamily}`;
-  ctx.fillText("Phnom Penh, Cambodia • +855 61 470 636", centerX, cy);
+  ctx.fillText(storeSub, centerX, cy, width - pad * 2);
   cy += is58 ? 24 : 28;
 
   ctx.font = `700 ${smallFontSize}px ${fontFamily}`;
@@ -519,7 +527,7 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
     });
 
     ctx.font = `500 ${smallFontSize}px ${fontFamily}`;
-    ctx.fillText(`${row.qty} x ${fmt(row.price)}`, pad + 8, cy);
+    ctx.fillText(`${row.qty}${row.unit ? ` ${row.unit}` : ""} x ${fmt(row.price)}`, pad + 8, cy);
     ctx.textAlign = "right";
     ctx.font = `700 ${baseFontSize}px ${fontFamily}`;
     ctx.fillText(row.lineTotal, width - pad, cy - 2);
@@ -541,9 +549,16 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
     drawSummaryLine("Subtotal:", fmt(subtotalUsd), false, smallFontSize);
     drawSummaryLine("Discount:", `-${fmt(discountUsd)}`, false, smallFontSize);
   }
+  if (deliveryFeeUsd > 0) {
+    drawSummaryLine("Delivery:", fmt(deliveryFeeUsd), false, smallFontSize);
+  }
 
   drawSummaryLine("TOTAL USD:", fmt(totalUsd), true, is58 ? 24 : 28);
   drawSummaryLine("TOTAL KHR:", `${totalKhr.toLocaleString("en-US")} ៛`, true, baseFontSize);
+
+  if (balanceDueUsd > 0.009) {
+    drawSummaryLine("BALANCE DUE:", fmt(balanceDueUsd), true, smallFontSize);
+  }
 
   if (changeUsd > 0) {
     drawSummaryLine(
@@ -572,7 +587,7 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
   cy += 8;
   ctx.textAlign = "center";
   ctx.font = `600 ${smallFontSize}px ${fontFamily}`;
-  ctx.fillText("Thank you! សូមអរគុណសម្រាប់ការគាំទ្រ!", centerX, cy);
+  ctx.fillText(footerText, centerX, cy, width - pad * 2);
 
   return canvas;
 }

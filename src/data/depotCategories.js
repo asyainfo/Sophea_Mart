@@ -75,7 +75,7 @@ export const DEPOT_CATEGORY_PRESETS = {
     spec_hint: "50kg",
     sections: [
       { label: "១ បាវ (50kg)", factor: 1 },
-      { label: "កន្លះតោន (10 បាវ)", factor: 10 },
+      { label: "១០ បាវ (កន្លះតោន)", factor: 10 },
       { label: "១ តោន (20 បាវ)", factor: 20 },
     ],
   },
@@ -87,8 +87,7 @@ export const DEPOT_CATEGORY_PRESETS = {
     sections: [
       { label: "១ ដើម (11.7m)", factor: 1 },
       { label: "១ បាច់ (10 ដើម)", factor: 10 },
-      { label: "១ តោន (96 ដើម / 12mm)", factor: 96 },
-      { label: "១ គីឡូ (1 Kg)", factor: 0.1 },
+      { label: "១ តោន (96 ដើម)", factor: 96 },
     ],
   },
   "ខ្សាច់ & ថ្ម": {
@@ -97,11 +96,11 @@ export const DEPOT_CATEGORY_PRESETS = {
     units_per_bulk: 2.5,
     spec_hint: "ខ្សាច់គ្រើម / ថ្ម 1×2",
     sections: [
+      { label: "១ បាវ (ច្រក)", factor: 0.04 },
       { label: "១ ម៉ែត្រគូប (1 m³)", factor: 1 },
       { label: "កន្លះឡាន (1.5 m³)", factor: 1.5 },
       { label: "១ ឡានតូច (2.5 m³)", factor: 2.5 },
       { label: "១ ឡានបែន (5 m³)", factor: 5 },
-      { label: "១ ឡានធំ (10 m³)", factor: 10 },
     ],
   },
   "ឥដ្ឋ & ក្បឿង": {
@@ -110,11 +109,10 @@ export const DEPOT_CATEGORY_PRESETS = {
     units_per_bulk: 1000,
     spec_hint: "8×8×18 cm",
     sections: [
-      { label: "១ ដុំ (1 pc)", factor: 1 },
+      { label: "១ ដុំ", factor: 1 },
       { label: "១០០ ដុំ", factor: 100 },
       { label: "៥០០ ដុំ", factor: 500 },
       { label: "១,០០០ ដុំ", factor: 1000 },
-      { label: "១ ឡាន (5,000 ដុំ)", factor: 5000 },
     ],
   },
   "ស័ង្កសី & ដំបូល": {
@@ -139,7 +137,7 @@ export const DEPOT_CATEGORY_PRESETS = {
       { label: "កំប៉ុងតូច (1L)", factor: 1 },
       { label: "កំប៉ុង 3.5L (1 Gal)", factor: 3.5 },
       { label: "ធុងកណ្តាល (5L)", factor: 5 },
-      { label: "ធុងធំ (18L Bucket)", factor: 18 },
+      { label: "ធុងធំ (18L)", factor: 18 },
     ],
   },
   "ការ៉ូ & ថ្មម៉ាប": {
@@ -158,10 +156,11 @@ export const DEPOT_CATEGORY_PRESETS = {
     base_unit: "ដើម",
     bulk_unit: "បាច់",
     units_per_bulk: 10,
-    spec_hint: "Ø27 / Ø34 / Ø60 × 4m",
+    spec_hint: "Ø27 / Ø34 / Ø90 × 4m",
     sections: [
-      { label: "១ ដើម (4m)", factor: 1 },
+      { label: "១ ម៉ែត្រ (កាត់លក់)", factor: 0.25 },
       { label: "កន្លះដើម (2m)", factor: 0.5 },
+      { label: "១ ដើម (4m)", factor: 1 },
       { label: "១ បាច់ (10 ដើម)", factor: 10 },
     ],
   },
@@ -171,8 +170,9 @@ export const DEPOT_CATEGORY_PRESETS = {
     units_per_bulk: 100,
     spec_hint: "2×1.5 / 2×2.5 mm",
     sections: [
-      { label: "១ ម៉ែត្រ", factor: 1 },
-      { label: "១ ដុំ / គ្រឿង", factor: 1 },
+      { label: "១ ម៉ែត្រ (1m)", factor: 1 },
+      { label: "៥ ម៉ែត្រ (5m)", factor: 5 },
+      { label: "១០ ម៉ែត្រ (10m)", factor: 10 },
       { label: "១ រមូរ (100m)", factor: 100 },
     ],
   },
@@ -182,20 +182,23 @@ export const DEPOT_CATEGORY_PRESETS = {
     units_per_bulk: 50,
     spec_hint: "4×8 ft • 12mm / 18mm",
     sections: [
+      { label: "កន្លះសន្លឹក (0.5)", factor: 0.5 },
       { label: "១ សន្លឹក (4×8)", factor: 1 },
       { label: "១០ សន្លឹក", factor: 10 },
-      { label: "១ ម៉ែត្រគូប (ឈើ)", factor: 1 },
     ],
   },
   "សោ វីស & ដែកគោល": {
     base_unit: "គីឡូ",
     bulk_unit: "កេស",
     units_per_bulk: 25,
-    spec_hint: "ដែកគោល 5ហ៊ុន / 7ហ៊ុន",
+    spec_hint: "ដែកគោល 5ហ៊ុន / 7ហ៊ុន / 1តឹក / លួស",
     sections: [
+      { label: "១ ខាំ (100g)", factor: 0.1 },
+      { label: "២.៥ ខាំ (250g)", factor: 0.25 },
+      { label: "កន្លះគីឡូ (0.5 Kg)", factor: 0.5 },
       { label: "១ គីឡូ (1 Kg)", factor: 1 },
       { label: "៥ គីឡូ (5 Kg)", factor: 5 },
-      { label: "១ កេស / បាវ (25 Kg)", factor: 25 },
+      { label: "១ កេស (25 Kg)", factor: 25 },
     ],
   },
   "ឧបករណ៍ជាង & ទូទៅ": {
@@ -204,11 +207,20 @@ export const DEPOT_CATEGORY_PRESETS = {
     units_per_bulk: 12,
     spec_hint: "ទំហំ / ម៉ូដែល",
     sections: [
-      { label: "១ ដុំ / ឈុត", factor: 1 },
-      { label: "១ កេស (12 ដុំ)", factor: 12 },
+      { label: "១ ដុំ / គ្រឿង", factor: 1 },
+      { label: "១ ប្រអប់ / ១២ ដុំ", factor: 12 },
     ],
   },
 };
+
+// Reusable 1-Click Fractional Weight Template (1 Kham / 0.5 Kg / 1 Kg / 5 Kg)
+// Note: In Cambodia hardware shops, small weights carry a higher retail markup than 1kg full!
+export const KH_WEIGHT_SECTION_TEMPLATE = [
+  { label: "១ ខាំ (100g)", factor: 0.1, markup: 1.35 },
+  { label: "កន្លះគីឡូ (0.5 Kg)", factor: 0.5, markup: 1.12 },
+  { label: "១ គីឡូ (1 Kg)", factor: 1, markup: 1.0 },
+  { label: "៥ គីឡូ (5 Kg)", factor: 5, markup: 0.96 },
+];
 
 export function getDepotCategoryPreset(dbValue) {
   return DEPOT_CATEGORY_PRESETS[dbValue] || DEPOT_CATEGORY_PRESETS["ឧបករណ៍ជាង & ទូទៅ"];

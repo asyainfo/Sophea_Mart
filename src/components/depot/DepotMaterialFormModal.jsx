@@ -13,6 +13,7 @@ import {
   DEPOT_CATEGORIES,
   DEPOT_BASE_UNITS,
   DEPOT_BULK_UNITS,
+  KH_WEIGHT_SECTION_TEMPLATE,
   getDepotCategoryPreset,
 } from "../../data/depotCategories";
 import { depotApi } from "../../services/depotApi";
@@ -183,7 +184,32 @@ export default function DepotMaterialFormModal({
       buildSectionsFromPreset(form.category, {
         retail: form.retail_price_usd,
         contractor: form.contractor_price_usd,
-        wholesale: form.wholesale_price_usd,
+        wholesale: form.contractor_price_usd || form.retail_price_usd,
+      }),
+    );
+  };
+
+  // 1-Click Cambodian Weight-Fraction Pricing (1 Kham 100g / 0.5 Kg / 1 Kg / 5 Kg with higher small-pack markup)
+  const handleLoadWeightFractionSections = () => {
+    const rBase = Number(form.retail_price_usd || 0);
+    const cBase = Number(form.contractor_price_usd || rBase);
+    const roundNice = (v) => (v > 0 ? Math.max(0.05, Math.ceil(v * 20) / 20) : 0);
+    setForm((prev) => ({ ...prev, base_unit: "គីឡូ" }));
+    setSections(
+      KH_WEIGHT_SECTION_TEMPLATE.map((t, idx) => {
+        const r = rBase > 0 ? roundNice(rBase * t.factor * t.markup) : "";
+        const c =
+          cBase > 0
+            ? roundNice(cBase * t.factor * (t.factor < 1 ? Math.max(1, t.markup - 0.05) : t.markup))
+            : "";
+        return {
+          id: `wt-${Date.now()}-${idx}`,
+          label: t.label,
+          factor: String(t.factor),
+          retail_usd: r !== "" ? String(round2(r)) : "",
+          contractor_usd: c !== "" ? String(round2(c)) : "",
+          wholesale_usd: c !== "" ? String(round2(c)) : "",
+        };
       }),
     );
   };
@@ -701,9 +727,17 @@ export default function DepotMaterialFormModal({
                 type="button"
                 small
                 variant="secondary"
+                onClick={handleLoadWeightFractionSections}
+              >
+                {isKm ? "⚖️ ១ខាំ / 0.5kg / 1kg" : "⚖️ 100g / 0.5kg / 1kg"}
+              </Button>
+              <Button
+                type="button"
+                small
+                variant="secondary"
                 onClick={handleLoadCategoryPresetSections}
               >
-                {isKm ? "⚡ យកគំរូតាមប្រភេទ" : "⚡ Load Category Preset"}
+                {isKm ? "⚡ យកគំរូតាមប្រភេទ" : "⚡ Category Preset"}
               </Button>
               {sections.length > 0 && retailNum > 0 && (
                 <Button
