@@ -770,7 +770,11 @@ export function computeDepotAnalytics({
   };
 
   const periodInvoices = (orders || []).filter(
-    (o) => o.doc_type === "invoice" && o.status !== "voided" && inRange(o.created_at),
+    (o) =>
+      o.doc_type === "invoice" &&
+      o.status !== "voided" &&
+      !isLegacyCreditOrder(o) &&
+      inRange(o.created_at),
   );
   const periodPayments = (payments || []).filter((p) => inRange(p.created_at));
   const periodExpenses = (expenses || []).filter((e) =>
@@ -867,7 +871,7 @@ export function computeDepotAnalytics({
   let cashUsd = 0;
   let bankUsd = 0;
   for (const p of periodPayments) {
-    const amt = round2(Number(p.amount_usd || 0));
+    const amt = getSignedDepotPaymentAmount(p);
     collectedUsd = round2(collectedUsd + amt);
     if (p.payment_method === "bank") bankUsd = round2(bankUsd + amt);
     else cashUsd = round2(cashUsd + amt);
@@ -925,12 +929,29 @@ export function computeDepotAnalytics({
 }
 
 /**
+ * Identifies refund rows stored in depot_payments with positive amount_usd (compatible with
+ * Supabase CHECK (amount_usd > 0)) tagged with "[REFUND]", or legacy negative amounts.
+ */
+export function isDepotRefundPayment(payment) {
+  if (!payment) return false;
+  if (Number(payment.amount_usd || 0) < 0) return true;
+  const note = String(payment.reference_note || "").trim();
+  return note.startsWith("[REFUND]") || note.startsWith("[សងប្រាក់វិញ]");
+}
+
+export function getSignedDepotPaymentAmount(payment) {
+  const absAmt = round2(Math.abs(Number(payment?.amount_usd || 0)));
+  return isDepotRefundPayment(payment) ? -absAmt : absAmt;
+}
+
+/**
  * Computes a Cambodian Construction Depot Material Return / Credit Note plan.
- * Supports partial & fractional returns (e.g. leftover cement bags, rebar bars, tiles):
- *  - Clamps each line's return qty to (qty_ordered - qty_returned)
- *  - Converts exact sale-unit return qty into base_qty to restore into depot stock
- *  - Automatically applies credit against unpaid invoice balance FIRST, then calculates cash/bank refund
- *    for any excess credit so paid_usd never exceeds the new order total.
+ * Supports multiple sequential partial & fractional returns (e.g. leftover cement bags, rebar, tiles):
+ *  - qty_ordered always represents current net remaining qty on the invoice, so subsequent
+ *    returns clamp cleanly to [0, qty_ordered] without double-subtracting previous returns.
+ *  - Converts exact sale-unit return qty into base_qty to restore into depot stock.
+ *  - Automatically applies credit against unpaid invoice balance FIRST, then calculates cash/bank
+ *    refund for any excess credit so paid_usd never exceeds the new order total.
  */
 export function computeDepotReturnPlan(order, returnQtyMap = {}) {
   const items = Array.isArray(order?.items) ? order.items : [];
@@ -941,9 +962,9 @@ export function computeDepotReturnPlan(order, returnQtyMap = {}) {
   let totalRemainingOrderQty = 0;
 
   items.forEach((it, idx) => {
-    const ordered = round2(Number(it.qty_ordered || 0));
-    const prevReturned = round2(Number(it.qty_returned || 0));
-    const maxReturnable = round2(Math.max(0, ordered - prevReturned));
+    const netRemaining = round2(Math.max(0, Number(it.qty_ordered || 0)));
+    const prevReturned = round2(Math.max(0, Number(it.qty_returned || 0)));
+    const maxReturnable = netRemaining;
     const rawReq = Number(returnQtyMap[idx] ?? 0);
     const qtyReturn = round2(
       Math.min(maxReturnable, Math.max(0, Number.isFinite(rawReq) ? rawReq : 0)),
@@ -954,7 +975,7 @@ export function computeDepotReturnPlan(order, returnQtyMap = {}) {
     const baseReturn = round2(qtyReturn * conv);
 
     const nextReturned = round2(prevReturned + qtyReturn);
-    const nextNetQty = round2(Math.max(0, ordered - nextReturned));
+    const nextNetQty = round2(Math.max(0, netRemaining - qtyReturn));
     const nextBaseNetQty = round2(nextNetQty * conv);
     const nextLineTotal = round2(nextNetQty * unitPrice);
     const nextBaseReturned = round2(Number(it.base_qty_returned || 0) + baseReturn);
@@ -1024,5 +1045,324 @@ export function computeDepotReturnPlan(order, returnQtyMap = {}) {
     debtReducedUsd,
     cashRefundUsd,
     isFullReturn: totalRemainingOrderQty <= 0.0001 && returnedLines.length > 0,
+  };
+}
+
+// ============================================================================
+// CAMBODIAN MULTI-YEAR DEPOT CREDIT & DEBT BOOK LOGIC (1 TO 5+ YEARS)
+// ============================================================================
+
+export function isLegacyCreditOrder(order) {
+  if (!order) return false;
+  const firstItem = Array.isArray(order.items) ? order.items[0] : null;
+  return Boolean(firstItem?.is_legacy_credit) || String(order.id || "").startsWith("CR-");
+}
+
+export function extractDepotCreditMeta(order) {
+  const firstItem = Array.isArray(order?.items) ? order.items[0] : null;
+  const meta = firstItem?.credit_meta || {};
+  return {
+    isLegacyBook: isLegacyCreditOrder(order),
+    dueDate: String(meta.dueDate || "").trim(),
+    guarantorName: String(meta.guarantorName || "").trim(),
+    guarantorPhone: String(meta.guarantorPhone || "").trim(),
+    interestRateMonthly: Math.max(0, Number(meta.interestRateMonthly || 0)),
+    repaymentNote: String(meta.repaymentNote || "").trim(),
+  };
+}
+
+export const CREDIT_AGING_BUCKETS = [
+  { id: "0_30", km: "0–30 ថ្ងៃ", en: "0–30 Days", tone: "slate" },
+  { id: "31_90", km: "1–3 ខែ", en: "1–3 Months", tone: "amber" },
+  { id: "3_12m", km: "3–12 ខែ", en: "3–12 Months", tone: "amber" },
+  { id: "1_2y", km: "1–2 ឆ្នាំ", en: "1–2 Years", tone: "rose" },
+  { id: "2_5y", km: "2–5 ឆ្នាំ+", en: "2–5+ Years", tone: "rose" },
+];
+
+export function getCreditAgingBucket(days = 0) {
+  const d = Math.max(0, Number(days || 0));
+  if (d <= 30) return CREDIT_AGING_BUCKETS[0];
+  if (d <= 90) return CREDIT_AGING_BUCKETS[1];
+  if (d <= 365) return CREDIT_AGING_BUCKETS[2];
+  if (d <= 730) return CREDIT_AGING_BUCKETS[3];
+  return CREDIT_AGING_BUCKETS[4];
+}
+
+export function formatDebtAgeHuman(days = 0, isKm = true) {
+  const d = Math.max(0, Math.floor(Number(days || 0)));
+  if (d === 0) return isKm ? "ថ្ងៃនេះ" : "Today";
+  if (d < 30) return isKm ? `${d} ថ្ងៃ` : `${d}d`;
+  const years = Math.floor(d / 365);
+  const remDaysAfterYears = d % 365;
+  const months = Math.floor(remDaysAfterYears / 30);
+  if (years > 0) {
+    if (months > 0) {
+      return isKm ? `${years} ឆ្នាំ ${months} ខែ` : `${years}y ${months}m`;
+    }
+    return isKm ? `${years} ឆ្នាំ` : `${years}y`;
+  }
+  return isKm ? `${months} ខែ` : `${months}mo`;
+}
+
+/**
+ * Optional agreed simple monthly interest (0% default = standard interest-free Cambodian depot credit).
+ */
+export function computeAccruedCreditInterest({
+  principalUsd = 0,
+  daysElapsed = 0,
+  monthlyRatePct = 0,
+} = {}) {
+  const p = Math.max(0, Number(principalUsd || 0));
+  const rate = Math.max(0, Number(monthlyRatePct || 0));
+  const d = Math.max(0, Number(daysElapsed || 0));
+  if (p <= 0 || rate <= 0 || d <= 0) return 0;
+  return round2(p * (rate / 100) * (d / 30));
+}
+
+/**
+ * Builds complete Cambodian Multi-Year Credit & Debit Accounts (supports both saved customers
+ * AND walk-in / 1-to-5-year legacy paper-book debtors) with chronological Running Balance Ledger.
+ */
+export function buildDepotCreditBook({
+  customers = [],
+  orders = [],
+  payments = [],
+  nowMs = Date.now(),
+  todayKey = "",
+} = {}) {
+  const refToday = todayKey || new Date(nowMs).toISOString().slice(0, 10);
+  const custById = new Map((customers || []).map((c) => [Number(c.id), c]));
+  const accountsMap = new Map();
+
+  const ensureAccount = (order) => {
+    const hasCid = order.customer_id && custById.has(Number(order.customer_id));
+    const cust = hasCid ? custById.get(Number(order.customer_id)) : null;
+    const cleanName = String(cust?.name || order.customer_name || "អតិថិជនជំពាក់").trim();
+    const key = cust ? `id:${cust.id}` : `name:${cleanName.toLowerCase()}`;
+    if (!accountsMap.has(key)) {
+      accountsMap.set(key, {
+        accountKey: key,
+        customerId: cust?.id || null,
+        customer: cust,
+        name: cleanName,
+        phone: cust?.phone || order.customer_phone || "",
+        siteLocation: cust?.site_location || order.site_location || "",
+        customerType: cust?.customer_type || "retail",
+        creditLimitUsd: Math.max(0, round2(Number(cust?.credit_limit_usd || 0))),
+        allOrders: [],
+        unpaidOrders: [],
+        orderIdSet: new Set(),
+      });
+    }
+    const acc = accountsMap.get(key);
+    if (!acc.phone && order.customer_phone) acc.phone = order.customer_phone;
+    if (!acc.siteLocation && order.site_location) acc.siteLocation = order.site_location;
+    return acc;
+  };
+
+  // Include all non-voided credit-relevant invoices (any order that is credit, legacy book, or has/had unpaid balance)
+  for (const o of orders || []) {
+    if (o.doc_type !== "invoice" || o.status === "voided") continue;
+    const tot = round2(Number(o.total_usd || 0));
+    const paid = round2(Number(o.paid_usd || 0));
+    const bal = round2(Math.max(0, tot - paid));
+    const isCreditDoc =
+      o.payment_method === "credit" || isLegacyCreditOrder(o) || bal > 0.009;
+    if (!isCreditDoc) continue;
+    const acc = ensureAccount(o);
+    acc.allOrders.push(o);
+    acc.orderIdSet.add(o.id);
+    if (bal > 0.009) {
+      acc.unpaidOrders.push(o);
+    }
+  }
+
+  const bucketStats = {};
+  for (const b of CREDIT_AGING_BUCKETS) {
+    bucketStats[b.id] = { ...b, count: 0, totalUsd: 0 };
+  }
+  const yearSet = new Set();
+
+  let totalReceivablesUsd = 0;
+  let totalInterestUsd = 0;
+  let overduePromiseCount = 0;
+  let longTerm1YrPlusUsd = 0;
+  let longTerm1YrPlusCount = 0;
+  let unpaidAccountsCount = 0;
+
+  const accounts = [];
+
+  for (const acc of accountsMap.values()) {
+    acc.allOrders.sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+    acc.unpaidOrders.sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+
+    let totalDebitUsd = 0;
+    let totalCreditPaidUsd = 0;
+    let balanceDueUsd = 0;
+    let accruedInterestUsd = 0;
+    let oldestUnpaidMs = null;
+    let oldestUnpaidDate = "";
+    let nextDueDate = "";
+    let guarantorName = "";
+    let guarantorPhone = "";
+    let repaymentNote = "";
+    let hasLegacyDebt = false;
+
+    for (const o of acc.allOrders) {
+      const tot = round2(Number(o.total_usd || 0));
+      const paid = round2(Number(o.paid_usd || 0));
+      const bal = round2(Math.max(0, tot - paid));
+      totalDebitUsd = round2(totalDebitUsd + tot);
+      totalCreditPaidUsd = round2(totalCreditPaidUsd + paid);
+      balanceDueUsd = round2(balanceDueUsd + bal);
+
+      const meta = extractDepotCreditMeta(o);
+      if (meta.isLegacyBook) hasLegacyDebt = true;
+      if (meta.guarantorName && !guarantorName) guarantorName = meta.guarantorName;
+      if (meta.guarantorPhone && !guarantorPhone) guarantorPhone = meta.guarantorPhone;
+      if (meta.repaymentNote && !repaymentNote) repaymentNote = meta.repaymentNote;
+
+      const createdMs = Date.parse(o.created_at || "");
+      const yearStr = Number.isFinite(createdMs) ? new Date(createdMs).getUTCFullYear().toString() : "";
+      if (yearStr) yearSet.add(yearStr);
+
+      if (bal > 0.009) {
+        if (Number.isFinite(createdMs) && (oldestUnpaidMs === null || createdMs < oldestUnpaidMs)) {
+          oldestUnpaidMs = createdMs;
+          oldestUnpaidDate = String(o.created_at || "").slice(0, 10);
+        }
+        if (meta.dueDate && (!nextDueDate || meta.dueDate < nextDueDate)) {
+          nextDueDate = meta.dueDate;
+        }
+        if (meta.interestRateMonthly > 0 && Number.isFinite(createdMs)) {
+          const daysElapsed = Math.max(0, Math.floor((nowMs - createdMs) / 86400000));
+          accruedInterestUsd = round2(
+            accruedInterestUsd +
+              computeAccruedCreditInterest({
+                principalUsd: bal,
+                daysElapsed,
+                monthlyRatePct: meta.interestRateMonthly,
+              }),
+          );
+        }
+      }
+    }
+
+    const oldestUnpaidDays =
+      oldestUnpaidMs !== null && balanceDueUsd > 0.009
+        ? Math.max(0, Math.floor((nowMs - oldestUnpaidMs) / 86400000))
+        : 0;
+    const oldestUnpaidYear = oldestUnpaidDate ? oldestUnpaidDate.slice(0, 4) : "";
+    const agingBucket = getCreditAgingBucket(oldestUnpaidDays);
+    const isPromiseOverdue = Boolean(
+      balanceDueUsd > 0.009 && nextDueDate && nextDueDate < refToday,
+    );
+
+    // Match payments linked to these credit orders
+    const accountPayments = (payments || [])
+      .filter((p) => p.order_id && acc.orderIdSet.has(p.order_id))
+      .sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+
+    // Build chronological Debit / Credit Running Balance Statement
+    const rawEvents = [];
+    for (const o of acc.allOrders) {
+      const meta = extractDepotCreditMeta(o);
+      const itemSummary = (o.items || [])
+        .slice(0, 3)
+        .map((it) => `${it.name}${it.qty_ordered > 1 ? ` ×${it.qty_ordered}` : ""}`)
+        .join(", ");
+      rawEvents.push({
+        id: `dr-${o.id}`,
+        at: o.created_at || "",
+        ms: Date.parse(o.created_at || 0) || 0,
+        type: "debit",
+        refCode: o.id,
+        description: meta.isLegacyBook
+          ? `[សៀវភៅចាស់] ${itemSummary || o.notes || "បំណុលចាស់"}`
+          : itemSummary || "វិក្កយបត្រទិញជំពាក់",
+        debitUsd: round2(Number(o.total_usd || 0)),
+        creditUsd: 0,
+        method: o.payment_method || "credit",
+      });
+    }
+    for (const p of accountPayments) {
+      const signed = getSignedDepotPaymentAmount(p);
+      rawEvents.push({
+        id: `cr-${p.id || p.created_at}`,
+        at: p.created_at || "",
+        ms: (Date.parse(p.created_at || 0) || 0) + 1, // payments appear right after invoice at same timestamp
+        type: signed < 0 ? "refund" : "credit",
+        refCode: p.order_id || "",
+        description: p.reference_note || (p.payment_method === "bank" ? "បង់តាម ABA/KHQR" : "បង់សាច់ប្រាក់"),
+        debitUsd: signed < 0 ? Math.abs(signed) : 0,
+        creditUsd: signed > 0 ? signed : 0,
+        method: p.payment_method || "cash",
+      });
+    }
+    rawEvents.sort((a, b) => a.ms - b.ms);
+    let running = 0;
+    const ledgerEntries = rawEvents.map((ev) => {
+      running = round2(Math.max(0, running + ev.debitUsd - ev.creditUsd));
+      return { ...ev, runningBalanceUsd: running };
+    });
+
+    if (balanceDueUsd > 0.009) {
+      unpaidAccountsCount += 1;
+      totalReceivablesUsd = round2(totalReceivablesUsd + balanceDueUsd);
+      totalInterestUsd = round2(totalInterestUsd + accruedInterestUsd);
+      bucketStats[agingBucket.id].count += 1;
+      bucketStats[agingBucket.id].totalUsd = round2(
+        bucketStats[agingBucket.id].totalUsd + balanceDueUsd,
+      );
+      if (isPromiseOverdue) overduePromiseCount += 1;
+      if (oldestUnpaidDays > 365) {
+        longTerm1YrPlusCount += 1;
+        longTerm1YrPlusUsd = round2(longTerm1YrPlusUsd + balanceDueUsd);
+      }
+    }
+
+    accounts.push({
+      ...acc,
+      totalDebitUsd,
+      totalCreditPaidUsd,
+      balanceDueUsd,
+      accruedInterestUsd,
+      totalPayableWithInterestUsd: round2(balanceDueUsd + accruedInterestUsd),
+      oldestUnpaidDate,
+      oldestUnpaidYear,
+      oldestUnpaidDays,
+      agingBucket,
+      nextDueDate,
+      isPromiseOverdue,
+      guarantorName,
+      guarantorPhone,
+      repaymentNote,
+      hasLegacyDebt,
+      accountPayments,
+      ledgerEntries,
+      isOverLimit: acc.creditLimitUsd > 0 && balanceDueUsd > acc.creditLimitUsd,
+    });
+  }
+
+  accounts.sort((a, b) => {
+    if (b.balanceDueUsd !== a.balanceDueUsd) return b.balanceDueUsd - a.balanceDueUsd;
+    return b.oldestUnpaidDays - a.oldestUnpaidDays;
+  });
+
+  const years = [...yearSet].sort((a, b) => b.localeCompare(a));
+
+  return {
+    accounts,
+    summary: {
+      totalAccounts: accounts.length,
+      unpaidAccountsCount,
+      totalReceivablesUsd,
+      totalInterestUsd,
+      overduePromiseCount,
+      longTerm1YrPlusUsd,
+      longTerm1YrPlusCount,
+      buckets: bucketStats,
+      years,
+    },
   };
 }

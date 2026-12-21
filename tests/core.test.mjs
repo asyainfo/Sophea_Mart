@@ -51,6 +51,15 @@ import {
   allocateFifoPayment,
   computeDepotAnalytics,
   computeDepotReturnPlan,
+  isDepotRefundPayment,
+  getSignedDepotPaymentAmount,
+  isLegacyCreditOrder,
+  extractDepotCreditMeta,
+  CREDIT_AGING_BUCKETS,
+  getCreditAgingBucket,
+  formatDebtAgeHuman,
+  computeAccruedCreditInterest,
+  buildDepotCreditBook,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
@@ -1182,6 +1191,45 @@ test("Material Return accounting (restock, debt credit & cash refund), Hardware 
     { material_id: 22, delta_base_qty: 10 },
   ]);
 
+  // 1b. Sequential 2nd partial return works cleanly on the already-updated order (never double-subtracts qty_returned!)
+  const orderAfterReturn1 = {
+    ...order,
+    items: plan.updatedItems,
+    subtotal_usd: plan.nextSubtotalUsd,
+    total_usd: plan.nextTotalUsd,
+    paid_usd: plan.nextPaidUsd,
+  };
+  const plan2 = computeDepotReturnPlan(orderAfterReturn1, { 0: 4 });
+  assert.equal(plan2.totalCreditUsd, 20);
+  assert.equal(plan2.cashRefundUsd, 20);
+  assert.equal(plan2.nextTotalUsd, 60);
+  assert.equal(plan2.nextPaidUsd, 60);
+  assert.equal(plan2.updatedItems[0].qty_ordered, 6);
+  assert.equal(plan2.updatedItems[0].qty_returned, 14);
+  assert.deepEqual(plan2.stockRestorations, [{ material_id: 11, delta_base_qty: 4 }]);
+
+  // 1c. Positive [REFUND] payment rows satisfy Supabase CHECK (amount_usd > 0) and subtract in analytics
+  const refundRow = {
+    amount_usd: 20,
+    payment_method: "cash",
+    reference_note: "[REFUND] សងប្រាក់វិញ",
+    created_at: "2026-12-21T05:00:00Z",
+  };
+  assert.equal(isDepotRefundPayment(refundRow), true);
+  assert.equal(getSignedDepotPaymentAmount(refundRow), -20);
+  const netColl = computeDepotAnalytics({
+    orders: [],
+    payments: [
+      { amount_usd: 100, payment_method: "cash", reference_note: "Full", created_at: "2026-12-21T04:00:00Z" },
+      refundRow,
+    ],
+    expenses: [],
+    period: "today",
+    todayKey: "2026-12-21",
+  });
+  assert.equal(netColl.collectedUsd, 80);
+  assert.equal(netColl.cashUsd, 80);
+
   // 2. Over-return clamping never restores more than ordered qty and marks full return cleanly
   const overPlan = computeDepotReturnPlan(order, { 0: 999, 1: 999 });
   assert.equal(overPlan.totalCreditUsd, 150);
@@ -1210,4 +1258,184 @@ test("Material Return accounting (restock, debt credit & cash refund), Hardware 
   assert.ok(matTabSrc.includes('import("./DepotBarcodeLabelsModal")'));
   assert.ok(matTabSrc.includes('import("./DepotPriceListModal")'));
   assert.ok(invTabSrc.includes('import("./DepotReturnModal")'));
+
+  // 5. Smooth Mart <-> Depot workspace switching: memCache init, Cmd+K scoped to mart, positive refund insert
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"),
+    "utf8",
+  );
+  const dashSrc = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8");
+  const apiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(wsSrc.includes("getDepotMemCache"));
+  assert.ok(dashSrc.includes('if (workspace === "depot") setDepotPaletteSignal'));
+  assert.equal(apiSrc.includes("amount_usd: -plan.cashRefundUsd"), false);
+  assert.ok(apiSrc.includes("[REFUND]"));
+});
+
+test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, Offline POS & Daily Brief", () => {
+  // 1. Multi-year aging buckets & human Khmer/English duration formatting
+  assert.equal(CREDIT_AGING_BUCKETS.length, 5);
+  assert.equal(getCreditAgingBucket(15).id, "0_30");
+  assert.equal(getCreditAgingBucket(60).id, "31_90");
+  assert.equal(getCreditAgingBucket(200).id, "3_12m");
+  assert.equal(getCreditAgingBucket(500).id, "1_2y");
+  assert.equal(getCreditAgingBucket(1100).id, "2_5y");
+  assert.equal(formatDebtAgeHuman(800, true), "2 ឆ្នាំ 2 ខែ");
+  assert.equal(formatDebtAgeHuman(800, false), "2y 2m");
+
+  // 2. Optional agreed simple interest (default 0% interest-free!)
+  assert.equal(
+    computeAccruedCreditInterest({ principalUsd: 1000, daysElapsed: 730, monthlyRatePct: 0 }),
+    0,
+  );
+  assert.equal(
+    computeAccruedCreditInterest({ principalUsd: 1000, daysElapsed: 360, monthlyRatePct: 1.5 }),
+    180,
+  );
+
+  // 3. Legacy paper-book detection & exclusion from current P&L sales revenue
+  const legacyOrder = {
+    id: "CR-20230515-0001",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_id: 9,
+    customer_name: "ពូ សុខា (មេជាង)",
+    customer_phone: "012 888 999",
+    site_location: "ភូមិព្រៃវែង, ស្រុកពាមរក៍",
+    total_usd: 1500,
+    paid_usd: 500,
+    payment_method: "credit",
+    delivery_status: "delivered",
+    created_at: "2023-05-15T05:00:00.000Z",
+    items: [
+      {
+        is_custom: true,
+        is_legacy_credit: true,
+        name: "បំណុលសៀវភៅចាស់ ២០២៣ (ដែក + ស៊ីម៉ង់ត៍)",
+        qty_ordered: 1,
+        unit_price_usd: 1500,
+        line_total_usd: 1500,
+        credit_meta: {
+          dueDate: "2026-10-01",
+          guarantorName: "មីង ស្រីមុំ",
+          guarantorPhone: "096 555 444",
+          interestRateMonthly: 1,
+          repaymentNote: "សងពេលប្រមូលផលស្រូវ",
+        },
+      },
+    ],
+  };
+  const recentOrder = {
+    id: "DP-20261210-1002",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_id: 9,
+    customer_name: "ពូ សុខា (មេជាង)",
+    customer_phone: "012 888 999",
+    total_usd: 300,
+    paid_usd: 100,
+    payment_method: "credit",
+    delivery_status: "delivered",
+    created_at: "2026-12-10T05:00:00.000Z",
+    items: [{ name: "ស៊ីម៉ង់ត៍", qty_ordered: 60, unit_price_usd: 5, base_cost_usd: 4.5, base_qty_ordered: 60, line_total_usd: 300 }],
+  };
+  const walkinOldCredit = {
+    id: "CR-20250201-0003",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_id: null,
+    customer_name: "បង ដារ៉ា (ភូមិកណ្តាល)",
+    customer_phone: "088 222 333",
+    total_usd: 400,
+    paid_usd: 0,
+    payment_method: "credit",
+    delivery_status: "delivered",
+    created_at: "2025-02-01T05:00:00.000Z",
+    items: [{ is_custom: true, is_legacy_credit: true, name: "បំណុលចាស់ ២០២៥", qty_ordered: 1, unit_price_usd: 400, line_total_usd: 400 }],
+  };
+  const payments = [
+    { id: 1, order_id: "CR-20230515-0001", customer_id: 9, amount_usd: 500, payment_method: "cash", reference_note: "សងប្រាក់ដំណាក់ទី១", created_at: "2024-06-01T05:00:00.000Z" },
+    { id: 2, order_id: "DP-20261210-1002", customer_id: 9, amount_usd: 100, payment_method: "bank", reference_note: "ប្រាក់កក់", created_at: "2026-12-10T05:01:00.000Z" },
+  ];
+
+  assert.equal(isLegacyCreditOrder(legacyOrder), true);
+  assert.equal(isLegacyCreditOrder(recentOrder), false);
+  assert.equal(extractDepotCreditMeta(legacyOrder).guarantorName, "មីង ស្រីមុំ");
+
+  // 4. Full multi-year Credit Book: chronological Debit/Credit running balance + aging stats
+  const book = buildDepotCreditBook({
+    customers: [{ id: 9, name: "ពូ សុខា (មេជាង)", phone: "012 888 999", customer_type: "contractor", credit_limit_usd: 2000 }],
+    orders: [legacyOrder, recentOrder, walkinOldCredit],
+    payments,
+    nowMs: Date.parse("2026-12-21T12:00:00+07:00"),
+    todayKey: "2026-12-21",
+  });
+
+  assert.equal(book.accounts.length, 2); // Contractor #9 + Walk-in villager
+  assert.equal(book.summary.totalReceivablesUsd, 1600); // (1500-500)+(300-100) + 400 = 1600
+  assert.equal(book.summary.unpaidAccountsCount, 2);
+  assert.equal(book.summary.longTerm1YrPlusCount, 2); // Both older than 365 days!
+  assert.equal(book.summary.longTerm1YrPlusUsd, 1600);
+  assert.equal(book.summary.overduePromiseCount, 1); // 2026-10-01 < 2026-12-21
+  assert.deepEqual(book.summary.years, ["2026", "2025", "2023"]);
+
+  const sokha = book.accounts.find((a) => a.customerId === 9);
+  assert.ok(sokha);
+  assert.equal(sokha.balanceDueUsd, 1200);
+  assert.equal(sokha.agingBucket.id, "2_5y");
+  assert.equal(sokha.isPromiseOverdue, true);
+  assert.equal(sokha.hasLegacyDebt, true);
+  assert.equal(sokha.guarantorName, "មីង ស្រីមុំ");
+  assert.ok(sokha.accruedInterestUsd > 0);
+  // Chronological ledger: +1500 -> -500 (=1000) -> +300 (=1300) -> -100 (=1200)
+  assert.equal(sokha.ledgerEntries.length, 4);
+  assert.equal(sokha.ledgerEntries[0].runningBalanceUsd, 1500);
+  assert.equal(sokha.ledgerEntries[1].runningBalanceUsd, 1000);
+  assert.equal(sokha.ledgerEntries[2].runningBalanceUsd, 1300);
+  assert.equal(sokha.ledgerEntries[3].runningBalanceUsd, 1200);
+
+  // 5. Legacy paper-book credits never inflate P&L Sales Revenue in computeDepotAnalytics
+  const pnlAll = computeDepotAnalytics({
+    orders: [legacyOrder, recentOrder],
+    payments,
+    expenses: [],
+    period: "all",
+    todayKey: "2026-12-21",
+  });
+  assert.equal(pnlAll.salesUsd, 300); // Only recentOrder ($300), NOT legacy $1500!
+  assert.equal(pnlAll.invoicesCount, 1);
+  assert.equal(pnlAll.collectedUsd, 600); // Both cash/bank payments still count as collected cash!
+
+  // 6. Clean separation of Credit Book vs Contractors, Command Palette, Stocktake, Offline POS & Daily Brief
+  const layoutSrc = fs.readFileSync(path.join(ROOT, "src/components/layout/AdminLayout.jsx"), "utf8");
+  assert.ok(layoutSrc.includes('id: "depot_credits"'));
+  assert.ok(layoutSrc.includes('id: "contractors"'));
+  assert.ok(layoutSrc.includes("depotUnpaidCreditsCount"));
+  assert.ok(layoutSrc.includes("depotOfflinePosCount"));
+
+  const wsSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"), "utf8");
+  assert.ok(wsSrc2.includes('import("./DepotCreditBookTab")'));
+  assert.ok(wsSrc2.includes('import("./DepotCommandPalette")'));
+
+  const matTabSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
+  assert.ok(matTabSrc2.includes('import("./DepotStocktakeModal")'));
+
+  const posTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
+  assert.ok(posTabSrc.includes("loadDepotOfflinePosQueue"));
+  assert.ok(posTabSrc.includes("queueOfflinePosOrder"));
+  assert.ok(posTabSrc.includes("flushOfflinePosQueue"));
+
+  const repTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotReportsTab.jsx"), "utf8");
+  assert.ok(repTabSrc.includes("isLegacyCreditOrder"));
+
+  const printerSrc2 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.equal((printerSrc2.match(/export function formatKhmerCreditReminderText/g) || []).length, 1);
+  assert.equal((printerSrc2.match(/export function printDepotRunningCreditLedger/g) || []).length, 1);
+  assert.equal((printerSrc2.match(/export function printDepotDebtAgreement/g) || []).length, 1);
+
+  const dailyReportSrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  assert.ok(dailyReportSrc.includes("[REFUND]"));
+  assert.ok(dailyReportSrc.includes("depot_expenses"));
+  assert.ok(dailyReportSrc.includes("longTermReceivablesUsd"));
+  assert.ok(dailyReportSrc.includes("សរុបប្រាក់ចូលទាំង ២ ហាងថ្ងៃនេះ"));
 });

@@ -2115,3 +2115,232 @@ export async function shareOrDownloadDepotPriceListImage({
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   return { shared: false, downloaded: true };
 }
+
+
+/**
+ * Polite Khmer Debt Reminder Message ready to copy/paste into Messenger, Telegram, or SMS.
+ */
+export function formatKhmerCreditReminderText(account, depotSettings = null) {
+  if (!account) return "";
+  const info = getHeaderInfo(depotSettings);
+  const bal = round2(Number(account.balanceDueUsd || 0));
+  const rate = getRuntimeExchangeRate();
+  const lines = [
+    `ជម្រាបសួរ បង/ពូ ${account.name} 🙏`,
+    `នេះគឺជាសារជូនដំណឹងតារាងសមតុល្យបំណុលពី ${info.nameKm} (${info.phone})៖`,
+    `• ទិញជំពាក់សរុប (Debit)៖ ${fmt(account.totalDebitUsd)}`,
+    `• បានទូទាត់សរុប (Credit)៖ ${fmt(account.totalCreditPaidUsd)}`,
+    `• នៅជំពាក់សរុប (Balance)៖ ${fmt(bal)} (${fmtKHR(bal, rate)})`,
+    account.accruedInterestUsd > 0.009
+      ? `• ការប្រាក់តាមកិច្ចព្រមព្រៀង៖ ${fmt(account.accruedInterestUsd)} (សរុបរួម៖ ${fmt(account.totalPayableWithInterestUsd)})`
+      : null,
+    account.nextDueDate ? `• ថ្ងៃសន្យាទូទាត់៖ ${account.nextDueDate}` : null,
+    `សូមអរគុណច្រើនសម្រាប់ការគាំទ្រដេប៉ូយើងខ្ញុំ! អាចវេរតាម ABA/KHQR ឬមកទូទាត់ផ្ទាល់នៅដេប៉ូបាន។`,
+  ].filter(Boolean);
+  return lines.join("\n");
+}
+
+/**
+ * Prints an Official A4 Cambodian Running Debit / Credit Statement (តារាង ឥណពន្ធ-ឥណទាន និងសមតុល្យ)
+ * showing every credit purchase (+Debit), every payment (-Credit), and exact running balance across 1–5+ years.
+ */
+export function printDepotRunningCreditLedger(account, depotSettings = null) {
+  if (!account) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+
+  const rowsHtml = (account.ledgerEntries || [])
+    .map(
+      (ev, i) => `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td style="white-space:nowrap">${escapePrintHtml(String(ev.at || "").slice(0, 10))}</td>
+        <td style="font-family:ui-monospace,monospace;font-size:10px">${escapePrintHtml(ev.refCode || "")}</td>
+        <td>${escapePrintHtml(ev.description || "")}</td>
+        <td class="num" style="color:${ev.debitUsd > 0 ? "#0f172a" : "#94a3b8"}">${ev.debitUsd > 0 ? fmt(ev.debitUsd) : "—"}</td>
+        <td class="num" style="color:${ev.creditUsd > 0 ? "#047857" : "#94a3b8"}">${ev.creditUsd > 0 ? fmt(ev.creditUsd) : "—"}</td>
+        <td class="num"><strong>${fmt(ev.runningBalanceUsd)}</strong></td>
+      </tr>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
+          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">តារាងសៀវភៅបំណុល (ឥណពន្ធ / ឥណទាន)</div>
+          <div class="doc-code">DEBIT / CREDIT RUNNING LEDGER</div>
+          <div class="sub" style="text-align:right">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div>
+          <div><strong>អតិថិជន / កូនបំណុល៖</strong> ${escapePrintHtml(account.name)}</div>
+          ${account.phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(account.phone)}</div>` : ""}
+          ${account.siteLocation ? `<div><strong>អាសយដ្ឋាន / ការដ្ឋាន៖</strong> ${escapePrintHtml(account.siteLocation)}</div>` : ""}
+        </div>
+        <div>
+          ${account.guarantorName ? `<div><strong>អ្នកធានា៖</strong> ${escapePrintHtml(account.guarantorName)} ${account.guarantorPhone ? `(${escapePrintHtml(account.guarantorPhone)})` : ""}</div>` : ""}
+          ${account.nextDueDate ? `<div><strong>ថ្ងៃសន្យាទូទាត់៖</strong> ${escapePrintHtml(account.nextDueDate)}</div>` : ""}
+          ${account.oldestUnpaidDate ? `<div><strong>បំណុលចាស់បំផុតតាំងពី៖</strong> ${escapePrintHtml(account.oldestUnpaidDate)}</div>` : ""}
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="center" style="width:24px">#</th>
+            <th>កាលបរិច្ឆេទ</th>
+            <th>លេខកូដ</th>
+            <th>បរិយាយ (ទំនិញ / ការសងប្រាក់)</th>
+            <th class="num">ឥណពន្ធ (ទិញ +)</th>
+            <th class="num">ឥណទាន (សង −)</th>
+            <th class="num">សមតុល្យនៅសល់</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml || `<tr><td colspan="7" class="center">មិនទាន់មានប្រតិបត្តិការទេ</td></tr>`}
+        </tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row"><span>ឥណពន្ធសរុប (Total Debit)</span><span>${fmt(account.totalDebitUsd)}</span></div>
+        <div class="t-row" style="color:#047857"><span>ឥណទានសរុប (Total Paid)</span><span>-${fmt(account.totalCreditPaidUsd)}</span></div>
+        ${
+          account.accruedInterestUsd > 0.009
+            ? `<div class="t-row"><span>ការប្រាក់តាមកិច្ចព្រមព្រៀង</span><span>+${fmt(account.accruedInterestUsd)}</span></div>`
+            : ""
+        }
+        <div class="t-row due">
+          <span>សមតុល្យនៅជំពាក់សរុប</span>
+          <span>${fmt(account.totalPayableWithInterestUsd ?? account.balanceDueUsd)}</span>
+        </div>
+        <div class="t-row">
+          <span>គិតជារៀល</span>
+          <span>${fmtKHR(account.totalPayableWithInterestUsd ?? account.balanceDueUsd, rate)}</span>
+        </div>
+      </div>
+
+      <div class="sigs">
+        <div><div class="sig-line">ស្នាមមេដៃ / ហត្ថលេខា កូនបំណុល</div></div>
+        <div><div class="sig-line">អ្នកធានា / សាក្សី</div></div>
+        <div><div class="sig-line">ម្ចាស់ដេប៉ូ (${escapePrintHtml(info.nameEn)})</div></div>
+      </div>
+      <div class="foot-note">${escapePrintHtml(info.footer)}</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+/**
+ * Prints a Formal Cambodian Debt Acknowledgment / Repayment Agreement (លិខិតទទួលស្គាល់បំណុល)
+ * tailored for long-term 1–5 year construction material credits, with thumbprint boxes.
+ */
+export function printDepotDebtAgreement(account, depotSettings = null) {
+  if (!account) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const bal = round2(Number(account.totalPayableWithInterestUsd ?? account.balanceDueUsd ?? 0));
+  const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" });
+
+  const unpaidRows = (account.unpaidOrders || [])
+    .map(
+      (o, i) => `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td>${escapePrintHtml(String(o.created_at || "").slice(0, 10))}</td>
+        <td style="font-family:ui-monospace,monospace">${escapePrintHtml(o.id)}</td>
+        <td>${escapePrintHtml((o.items || []).map((it) => it.name).join(", ").slice(0, 80))}</td>
+        <td class="num"><strong>${fmt(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)))}</strong></td>
+      </tr>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div style="text-align:center;margin-bottom:12px">
+        <div style="font-size:13px;font-weight:800">ព្រះរាជាណាចក្រកម្ពុជា</div>
+        <div style="font-size:11px;font-weight:700;margin-bottom:8px">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
+        <div style="font-size:16px;font-weight:800;border-top:2px solid #0f172a;border-bottom:2px solid #0f172a;padding:6px 0;margin:4px 0">
+          លិខិតទទួលស្គាល់បំណុលទិញគ្រឿងសំណង់
+        </div>
+        <div class="sub">DEBT ACKNOWLEDGMENT &amp; REPAYMENT AGREEMENT • ${escapePrintHtml(info.nameKm)}</div>
+      </div>
+
+      <div style="font-size:11.5px;line-height:1.7;margin-bottom:10px">
+        <p style="margin:4px 0">
+          ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ <strong>${escapePrintHtml(account.name)}</strong>
+          លេខទូរស័ព្ទ <strong>${escapePrintHtml(account.phone || "................................")}</strong>
+          អាសយដ្ឋាន <strong>${escapePrintHtml(account.siteLocation || "................................................................")}</strong>
+        </p>
+        <p style="margin:4px 0">
+          សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្តថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់ពី <strong>${escapePrintHtml(info.nameKm)}</strong>
+          (${escapePrintHtml(info.address)} • ទូរស័ព្ទ ${escapePrintHtml(info.phone)}) នូវទឹកប្រាក់នៅជំពាក់សរុបចំនួន៖
+        </p>
+        <div style="margin:8px 0;padding:8px 12px;border:1.5px solid #0f172a;border-radius:6px;background:#f8fafc;text-align:center;font-size:14px;font-weight:800">
+          ${fmt(bal)} USD  (ស្មើនឹង ${fmtKHR(bal, rate)})
+        </div>
+        <p style="margin:4px 0">
+          ខ្ញុំបាទ / នាងខ្ញុំ សូមសន្យាថានឹងទូទាត់ប្រាក់ជំពាក់ខាងលើជូនម្ចាស់ដេប៉ូគ្រប់ចំនួនវិញត្រឹមថ្ងៃទី
+          <strong>${escapePrintHtml(account.nextDueDate || "........ / ........ / 20........")}</strong>
+          ${account.repaymentNote ? ` (${escapePrintHtml(account.repaymentNote)})` : ""}។
+          ${
+            account.guarantorName
+              ? ` ដោយមានអ្នកធានាឈ្មោះ <strong>${escapePrintHtml(account.guarantorName)}</strong> (${escapePrintHtml(account.guarantorPhone || "—")}) ទទួលខុសត្រូវរួមគ្នា។`
+              : ""
+          }
+          ដើម្បីជាសក្ខីភាព ខ្ញុំបាទ/នាងខ្ញុំ សូមផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាងចំពោះមុខច្បាប់។
+        </p>
+      </div>
+
+      ${
+        unpaidRows
+          ? `<div style="font-size:11px;font-weight:800;margin-bottom:4px">បញ្ជីវិក្កយបត្រ / បំណុលដែលនៅជំពាក់៖</div>
+             <table>
+               <thead><tr><th class="center">#</th><th>កាលបរិច្ឆេទ</th><th>លេខកូដ</th><th>បរិយាយ</th><th class="num">នៅខ្វះ</th></tr></thead>
+               <tbody>${unpaidRows}</tbody>
+             </table>`
+          : ""
+      }
+
+      <div style="text-align:right;margin-top:12px;font-size:11px">
+        ធ្វើនៅខេត្តព្រៃវែង ថ្ងៃទី ${escapePrintHtml(todayStr)}
+      </div>
+
+      <div class="sigs" style="margin-top:14px">
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">ស្នាមមេដៃស្តាំ កូនបំណុល</div>
+          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
+          <div>${escapePrintHtml(account.name)}</div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី</div>
+          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
+          <div>${escapePrintHtml(account.guarantorName || "........................")}</div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)</div>
+          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
+          <div>${escapePrintHtml(info.nameKm)}</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 10mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}

@@ -14,6 +14,7 @@ import {
   FiTruck,
   FiTag,
   FiList,
+  FiClipboard,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import ConfirmModal from "../ui/ConfirmModal";
@@ -34,6 +35,7 @@ import { depotApi } from "../../services/depotApi";
 const DepotStarterCatalogModal = lazy(() => import("./DepotStarterCatalogModal"));
 const DepotBarcodeLabelsModal = lazy(() => import("./DepotBarcodeLabelsModal"));
 const DepotPriceListModal = lazy(() => import("./DepotPriceListModal"));
+const DepotStocktakeModal = lazy(() => import("./DepotStocktakeModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
@@ -61,6 +63,7 @@ export default function DepotMaterialsTab({
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [labelsMatId, setLabelsMatId] = useState(null);
   const [priceListOpen, setPriceListOpen] = useState(false);
+  const [stocktakeOpen, setStocktakeOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -264,6 +267,11 @@ export default function DepotMaterialsTab({
               >
                 <FiTag size={14} /> {isKm ? "ស្លាកបាកូដ" : "Barcodes"}
               </Button>
+              {isAdmin && (
+                <Button small variant="secondary" onClick={() => setStocktakeOpen(true)}>
+                  <FiClipboard size={14} /> {isKm ? "រាប់ស្តុកឃ្លាំង" : "Stocktake"}
+                </Button>
+              )}
             </>
           )}
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
@@ -792,6 +800,20 @@ export default function DepotMaterialsTab({
             onClose={() => setPriceListOpen(false)}
             materials={materials}
             depotSettings={depotSettings}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Physical Yard Stocktake Modal */}
+      {stocktakeOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <DepotStocktakeModal
+            open={stocktakeOpen}
+            onClose={() => setStocktakeOpen(false)}
+            materials={materials}
+            actorEmail={actorEmail}
+            onSuccess={() => onReload?.(true)}
             triggerToast={triggerToast}
           />
         </Suspense>

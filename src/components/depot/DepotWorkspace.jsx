@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { FiDatabase, FiRefreshCw, FiLoader } from "react-icons/fi";
 import Button from "../ui/Button";
@@ -9,29 +9,63 @@ import DepotReportsTab from "./DepotReportsTab";
 import DepotSettingsTab from "./DepotSettingsTab";
 
 const DepotPosTab = lazy(() => import("./DepotPosTab"));
+const DepotCreditBookTab = lazy(() => import("./DepotCreditBookTab"));
+const DepotCommandPalette = lazy(() => import("./DepotCommandPalette"));
 import {
   depotApi,
+  getDepotMemCache,
+  loadDepotOfflinePosQueue,
   loadLocalDepotSnapshot,
   loadLocalDeliveryZones,
 } from "../../services/depotApi";
 import { loadLocalDepotSettings } from "../../utils/depotSettings";
-import { getDepotStockHealth } from "../../utils/depot";
+import { buildDepotCreditBook, getDepotStockHealth } from "../../utils/depot";
 
 export default function DepotWorkspace({
   activeTab = "materials",
+  onSelectTab,
   isAdmin = false,
   actorEmail = "",
   refreshSignal = 0,
+  paletteSignal = 0,
   onBadgesChange,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getDepotMemCache());
   const [missingSchema, setMissingSchema] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [offlinePosCount, setOfflinePosCount] = useState(
+    () => loadDepotOfflinePosQueue().length,
+  );
+
+  useEffect(() => {
+    const syncOff = () => setOfflinePosCount(loadDepotOfflinePosQueue().length);
+    window.addEventListener("depot-offline-queue-changed", syncOff);
+    return () => window.removeEventListener("depot-offline-queue-changed", syncOff);
+  }, []);
+
+  useEffect(() => {
+    if (paletteSignal > 0) setPaletteOpen((prev) => !prev);
+  }, [paletteSignal]);
 
   const [state, setState] = useState(() => {
+    const cached = getDepotMemCache();
+    if (cached) {
+      return {
+        materials: cached.materials || [],
+        customers: cached.customers || [],
+        orders: cached.orders || [],
+        deliveries: cached.deliveries || [],
+        payments: cached.payments || [],
+        stockReceipts: cached.stockReceipts || [],
+        expenses: cached.expenses || [],
+        deliveryZones: cached.deliveryZones || loadLocalDeliveryZones(),
+        depotSettings: cached.depotSettings || loadLocalDepotSettings(),
+      };
+    }
     const snap = loadLocalDepotSnapshot();
     return {
       materials: snap?.materials || [],
@@ -45,6 +79,8 @@ export default function DepotWorkspace({
       depotSettings: loadLocalDepotSettings(),
     };
   });
+  const hasMaterialsRef = useRef(state.materials.length > 0);
+  hasMaterialsRef.current = state.materials.length > 0;
 
   const handleZonesUpdated = useCallback((nextZones) => {
     setState((prev) => ({ ...prev, deliveryZones: nextZones }));
@@ -56,7 +92,7 @@ export default function DepotWorkspace({
 
   const loadDepotData = useCallback(
     async (forceRefresh = false) => {
-      setLoading((prev) => (state.materials.length === 0 ? true : prev));
+      if (!hasMaterialsRef.current) setLoading(true);
       const res = await depotApi.fetchAll(forceRefresh);
       setMissingSchema(Boolean(res.missingSchema));
       if (!res.missingSchema && !res.error) {
@@ -81,18 +117,18 @@ export default function DepotWorkspace({
       }
       setLoading(false);
     },
-    [isKm, triggerToast, state.materials.length],
+    [isKm, triggerToast],
   );
 
   useEffect(() => {
     loadDepotData(false);
-  }, []);
+  }, [loadDepotData]);
 
   useEffect(() => {
     if (refreshSignal > 0) {
       loadDepotData(true);
     }
-  }, [refreshSignal]);
+  }, [refreshSignal, loadDepotData]);
 
   const badges = useMemo(() => {
     const lowStockCount = state.materials.filter((m) => {
@@ -105,14 +141,29 @@ export default function DepotWorkspace({
         o.status !== "voided" &&
         (o.delivery_status === "pending" || o.delivery_status === "partial"),
     ).length;
-    return { lowStockCount, pendingDeliveriesCount };
-  }, [state.materials, state.orders]);
+    const creditSummary = buildDepotCreditBook({
+      customers: state.customers,
+      orders: state.orders,
+      payments: state.payments,
+    }).summary;
+    return {
+      lowStockCount,
+      pendingDeliveriesCount,
+      unpaidCreditsCount: creditSummary.unpaidAccountsCount,
+      offlinePosCount,
+    };
+  }, [state.materials, state.customers, state.orders, state.payments, offlinePosCount]);
 
   useEffect(() => {
     onBadgesChange?.(badges);
   }, [badges, onBadgesChange]);
 
-  const resolvedTab = activeTab === "deliveries" ? "invoices" : activeTab;
+  const resolvedTab =
+    activeTab === "deliveries"
+      ? "invoices"
+      : !isAdmin && (activeTab === "depot_reports" || activeTab === "depot_settings")
+        ? "materials"
+        : activeTab;
 
   if (loading && state.materials.length === 0 && !missingSchema) {
     return (
@@ -225,6 +276,25 @@ export default function DepotWorkspace({
           triggerToast={triggerToast}
         />
       )}
+      {resolvedTab === "depot_credits" && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-16 text-slate-500">
+              <FiLoader className="animate-spin" size={24} />
+            </div>
+          }
+        >
+          <DepotCreditBookTab
+            customers={state.customers}
+            orders={state.orders}
+            payments={state.payments}
+            depotSettings={state.depotSettings}
+            actorEmail={actorEmail}
+            onReload={loadDepotData}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
       {resolvedTab === "contractors" && (
         <DepotContractorsTab
           customers={state.customers}
@@ -233,6 +303,7 @@ export default function DepotWorkspace({
           depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
+          onOpenCreditBook={() => onSelectTab?.("depot_credits")}
           onReload={loadDepotData}
           triggerToast={triggerToast}
         />
@@ -266,6 +337,19 @@ export default function DepotWorkspace({
           onZonesUpdated={handleZonesUpdated}
           triggerToast={triggerToast}
         />
+      )}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <DepotCommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            materials={state.materials}
+            customers={state.customers}
+            orders={state.orders}
+            payments={state.payments}
+            onSelectTab={onSelectTab}
+          />
+        </Suspense>
       )}
     </>
   );

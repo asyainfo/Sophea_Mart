@@ -24,6 +24,7 @@ import {
   FiLayers,
   FiTruck,
   FiRepeat,
+  FiBookOpen,
 } from "react-icons/fi";
 import { useTheme } from "../../hooks/useTheme";
 import BrandLogo from "../ui/BrandLogo";
@@ -42,6 +43,8 @@ export default function AdminLayout({
   pendingOrdersCount = 0,
   depotLowStockCount = 0,
   depotPendingDeliveriesCount = 0,
+  depotUnpaidCreditsCount = 0,
+  depotOfflinePosCount = 0,
   offlineCount = 0,
   isRefreshing = false,
   onRefresh,
@@ -102,6 +105,8 @@ export default function AdminLayout({
           id: "depot_pos",
           label: isEnglish ? "Depot POS" : "គិតលុយដេប៉ូ (POS)",
           icon: <FiZap size={18} />,
+          badge: depotOfflinePosCount > 0 ? depotOfflinePosCount : null,
+          badgeTone: "bg-amber-500 text-white",
         },
         {
           id: "invoices",
@@ -111,8 +116,15 @@ export default function AdminLayout({
           badgeTone: "bg-amber-500 text-white",
         },
         {
+          id: "depot_credits",
+          label: isEnglish ? "Credit & Debt Book" : "បញ្ជីជំពាក់ (Credit)",
+          icon: <FiBookOpen size={18} />,
+          badge: depotUnpaidCreditsCount > 0 ? depotUnpaidCreditsCount : null,
+          badgeTone: "bg-rose-600 text-white",
+        },
+        {
           id: "contractors",
-          label: t("depot.tabs.contractors", isEnglish ? "Contractors & Credit" : "មេជាង & បញ្ជីជំពាក់"),
+          label: isEnglish ? "Contractors & Sites" : "មេជាង & ការដ្ឋាន",
           icon: <FiUsers size={18} />,
         },
         isAdmin
@@ -199,7 +211,7 @@ export default function AdminLayout({
         <div className={`flex items-center gap-2.5 min-w-0 ${collapsed ? "justify-center" : ""}`}>
           <BrandLogo
             variant="icon"
-            alt="Sophea Mart"
+            alt={isDepot ? "Sokleang Depot" : "Sophea Mart"}
             className="w-9 h-9 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
           />
           {!collapsed && (
@@ -411,7 +423,11 @@ export default function AdminLayout({
           <>
             <div
               title={`${userEmail || t("nav.role_staff", "Staff")} (${roleDisplay})`}
-              className="w-11 h-10 mx-auto rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-center text-blue-600 dark:text-blue-400"
+              className={`w-11 h-10 mx-auto rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-center ${
+                isDepot
+                  ? "text-slate-700 dark:text-slate-200"
+                  : "text-blue-600 dark:text-blue-400"
+              }`}
             >
               <FiShield size={16} />
             </div>
@@ -428,7 +444,13 @@ export default function AdminLayout({
         ) : (
           <>
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <div
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  isDepot
+                    ? "bg-slate-900/10 text-slate-800 dark:bg-white/10 dark:text-slate-200"
+                    : "bg-blue-600/10 text-blue-600 dark:text-blue-400"
+                }`}
+              >
                 <FiShield size={16} />
               </div>
               <div className="min-w-0 flex-1">
@@ -467,6 +489,8 @@ export default function AdminLayout({
           id: "depot_pos",
           label: isEnglish ? "POS" : "គិតលុយ",
           icon: <FiZap size={19} />,
+          badge: depotOfflinePosCount > 0 ? depotOfflinePosCount : null,
+          badgeTone: "bg-amber-500 text-white",
         },
         {
           id: "invoices",
@@ -476,9 +500,11 @@ export default function AdminLayout({
           badgeTone: "bg-amber-500 text-white",
         },
         {
-          id: "contractors",
-          label: isEnglish ? "Credit" : "មេជាង",
-          icon: <FiUsers size={19} />,
+          id: "depot_credits",
+          label: isEnglish ? "Credits" : "បញ្ជីជំពាក់",
+          icon: <FiBookOpen size={19} />,
+          badge: depotUnpaidCreditsCount > 0 ? depotUnpaidCreditsCount : null,
+          badgeTone: "bg-rose-600 text-white",
         },
       ]
     : [
@@ -510,7 +536,9 @@ export default function AdminLayout({
         },
       ];
   const isMoreTabActive = isDepot
-    ? activeTab === "depot_reports" || activeTab === "depot_settings"
+    ? activeTab === "contractors" ||
+      activeTab === "depot_reports" ||
+      activeTab === "depot_settings"
     : activeTab === "overview" ||
       activeTab === "reports" ||
       activeTab === "settings";
@@ -588,11 +616,23 @@ export default function AdminLayout({
                 </kbd>
               </button>
             ) : (
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-2 px-3 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-extrabold truncate">
-                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                  {t("workspace.depot_title", "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង")}
-                </span>
+              <div className="flex items-center gap-2 min-w-0 flex-1 max-w-96">
+                <button
+                  type="button"
+                  onClick={onOpenCommandPalette}
+                  className="flex items-center gap-2 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-500 dark:text-slate-300 transition cursor-pointer flex-1 min-w-0 justify-between"
+                >
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                    <FiSearch size={14} className="text-slate-600 dark:text-slate-300 shrink-0" />
+                    <span className="truncate font-semibold">
+                      {isEnglish ? "Quick find material, debtor..." : "ស្វែងរកសម្ភារៈ មេជាង ឬបំណុល..."}
+                    </span>
+                  </span>
+                  <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 shrink-0">
+                    ⌘K
+                  </kbd>
+                </button>
               </div>
             )}
 
@@ -605,14 +645,14 @@ export default function AdminLayout({
                     ? t("workspace.switch_to_mart", "Switch to Sophea Mart")
                     : t("workspace.switch_to_depot", "Switch to Construction Depot")
                 }
-                className={`hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer shrink-0 ${
+                className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer shrink-0 ${
                   isDepot
                     ? "bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                     : "bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
                 }`}
               >
                 <FiRepeat size={13} />
-                <span>
+                <span className="max-w-20 sm:max-w-none truncate">
                   {isDepot
                     ? t("workspace.mart", "Mart")
                     : t("workspace.depot", "Depot")}
@@ -761,7 +801,9 @@ export default function AdminLayout({
               onClick={() => setMobileMenuOpen(true)}
               className={`relative flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
                 isMoreTabActive
-                  ? "text-blue-600 dark:text-blue-400"
+                  ? isDepot
+                    ? "text-slate-900 dark:text-white"
+                    : "text-blue-600 dark:text-blue-400"
                   : "text-slate-500 dark:text-slate-400"
               }`}
             >
@@ -770,7 +812,13 @@ export default function AdminLayout({
                 {isEnglish ? "More" : "ផ្សេងៗ"}
               </span>
               {isMoreTabActive && (
-                <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                <span
+                  className={`absolute top-0 inset-x-3 h-0.5 rounded-full ${
+                    isDepot
+                      ? "bg-slate-900 dark:bg-white"
+                      : "bg-blue-600 dark:bg-blue-400"
+                  }`}
+                />
               )}
             </button>
           </div>

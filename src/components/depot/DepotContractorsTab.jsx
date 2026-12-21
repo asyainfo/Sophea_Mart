@@ -25,6 +25,7 @@ import DepotKhqrModal from "./DepotKhqrModal";
 import {
   allocateFifoPayment,
   computeContractorAccountSummary,
+  isDepotRefundPayment,
   round2,
 } from "../../utils/depot";
 import {
@@ -53,6 +54,7 @@ export default function DepotContractorsTab({
   depotSettings = null,
   isAdmin = false,
   actorEmail = "",
+  onOpenCreditBook,
   onReload,
   triggerToast,
 }) {
@@ -381,22 +383,29 @@ export default function DepotContractorsTab({
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
             <FiUsers className="text-slate-700 dark:text-slate-300" />
-            {isKm ? "មេជាង ការដ្ឋាន & បញ្ជីជំពាក់" : "Contractors, Sites & Credit Ledger"}
+            {isKm ? "មេជាង & ការដ្ឋានសំណង់ (Directory)" : "Contractors & Construction Sites"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? "តាមដានបំណុលមេជាង អាយុបំណុល កម្រិតជំពាក់ បង់សរុប FIFO និងផ្ញើតារាងបំណុល PNG + KHQR"
-              : "Track contractor balances, aging days, credit limits, FIFO lump-sum payments & shareable PNG statements"}
+              ? "គ្រប់គ្រងឈ្មោះមេជាង ម្ចាស់ផ្ទះ លេខទូរស័ព្ទ ទីតាំងការដ្ឋាន ប្រភេទតម្លៃ និងប្រវត្តិទិញ • បំណុលរយៈពេលវែង (1–5 ឆ្នាំ) ស្ថិតនៅផ្ទាំង «បញ្ជីជំពាក់»"
+              : "Manage contractor & homeowner profiles, site addresses, price tiers & purchase volume • Manage 1–5 yr debts in Credit Book"}
           </p>
         </div>
 
-        <Button
-          small
-          onClick={() => openEditor(null)}
-          className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
-        >
-          <FiPlus size={15} /> {isKm ? "បន្ថែមមេជាង / ការដ្ឋាន" : "Add Contractor / Site"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenCreditBook && (
+            <Button small variant="secondary" onClick={onOpenCreditBook}>
+              <FiDollarSign size={14} /> {isKm ? "បើកបញ្ជីជំពាក់ (១–៥ ឆ្នាំ)" : "Open Credit Book"}
+            </Button>
+          )}
+          <Button
+            small
+            onClick={() => openEditor(null)}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
+            <FiPlus size={15} /> {isKm ? "បន្ថែមមេជាង / ការដ្ឋាន" : "Add Contractor / Site"}
+          </Button>
+        </div>
       </div>
 
       {/* Summary KPI Strip */}
@@ -967,7 +976,10 @@ export default function DepotContractorsTab({
                     {isKm ? "មិនទាន់មានប្រវត្តិបង់ប្រាក់ទេ" : "No recorded payments yet"}
                   </div>
                 ) : (
-                  activeLedger.custPayments.map((p) => (
+                  activeLedger.custPayments.map((p) => {
+                    const isRefund = isDepotRefundPayment(p);
+                    const absAmt = Math.abs(Number(p.amount_usd || 0));
+                    return (
                     <div
                       key={p.id || `${p.order_id}-${p.created_at}`}
                       className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
@@ -980,17 +992,29 @@ export default function DepotContractorsTab({
                           <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
                             {p.payment_method === "bank" ? "ABA / KHQR" : isKm ? "សាច់ប្រាក់" : "Cash"}
                           </span>
+                          {isRefund && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold">
+                              {isKm ? "សងប្រាក់វិញ" : "Refund"}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           {formatCambodiaDateTime(p.created_at, i18n.language)}
                           {p.reference_note ? ` • ${p.reference_note}` : ""}
                         </div>
                       </div>
-                      <div className="text-right font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        +{fmt(p.amount_usd)}
+                      <div
+                        className={`text-right font-black tabular-nums ${
+                          isRefund
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        }`}
+                      >
+                        {isRefund ? `-${fmt(absAmt)}` : `+${fmt(absAmt)}`}
                       </div>
                     </div>
-                  ))
+                  );
+                  })
                 )}
               </div>
             )}

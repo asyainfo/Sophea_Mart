@@ -24,6 +24,8 @@ import {
   computeDepotExpenseTotals,
   DEPOT_EXPENSE_CATEGORIES,
   getDepotStockHealth,
+  getSignedDepotPaymentAmount,
+  isLegacyCreditOrder,
   round2,
 } from "../../utils/depot";
 import {
@@ -115,7 +117,7 @@ export default function DepotReportsTab({
       const bal = round2(Math.max(0, tot - paid));
       totalReceivablesUsd = round2(totalReceivablesUsd + bal);
 
-      if (toCambodiaDateKey(o.created_at) === todayKey) {
+      if (!isLegacyCreditOrder(o) && toCambodiaDateKey(o.created_at) === todayKey) {
         todaySalesUsd = round2(todaySalesUsd + tot);
         todayOrdersCount += 1;
       }
@@ -131,7 +133,7 @@ export default function DepotReportsTab({
     let todayBankUsd = 0;
     for (const p of payments) {
       if (toCambodiaDateKey(p.created_at) === todayKey) {
-        const amt = round2(Number(p.amount_usd || 0));
+        const amt = getSignedDepotPaymentAmount(p);
         todayCollectedUsd = round2(todayCollectedUsd + amt);
         if (p.payment_method === "bank") todayBankUsd = round2(todayBankUsd + amt);
         else todayCashUsd = round2(todayCashUsd + amt);

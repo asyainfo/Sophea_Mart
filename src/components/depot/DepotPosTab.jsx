@@ -18,6 +18,8 @@ import {
   FiBluetooth,
   FiEdit3,
   FiCamera,
+  FiWifiOff,
+  FiRefreshCw,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -57,7 +59,7 @@ import {
   getRuntimeExchangeRate,
 } from "../../utils/currency";
 import { normalizeImageUrl } from "../../utils/product";
-import { depotApi } from "../../services/depotApi";
+import { depotApi, loadDepotOfflinePosQueue } from "../../services/depotApi";
 
 const HELD_CARTS_KEY = "sokleang_depot_held_carts_v1";
 
@@ -145,6 +147,91 @@ export default function DepotPosTab({
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanNotice, setScanNotice] = useState("");
   const scanNoticeTimerRef = useRef(null);
+
+  // Offline Sales Queue + Auto-Sync when network returns
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+  );
+  const [offlineQueue, setOfflineQueue] = useState(() => loadDepotOfflinePosQueue());
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const syncingOfflineRef = useRef(false);
+
+  const handleSyncOfflineQueue = async (silent = false) => {
+    if (syncingOfflineRef.current) return;
+    const current = loadDepotOfflinePosQueue();
+    if (!current.length) {
+      setOfflineQueue([]);
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (!silent) {
+        triggerToast?.(
+          isKm
+            ? "មិនទាន់មានអ៊ីនធឺណិតទេ — វិក្កយបត្រត្រូវបានរក្សាទុកសុវត្ថិភាពក្នុងម៉ាស៊ីន!"
+            : "Still offline — queued sales remain safely stored on this device.",
+          "warning",
+        );
+      }
+      return;
+    }
+    syncingOfflineRef.current = true;
+    setSyncingOffline(true);
+    try {
+      const res = await depotApi.flushOfflinePosQueue(actorEmail);
+      setOfflineQueue(loadDepotOfflinePosQueue());
+      if (res.synced > 0) {
+        triggerToast?.(
+          isKm
+            ? `✅ បាន Sync វិក្កយបត្រ Offline ចំនួន ${res.synced} ចូលប្រព័ន្ធរួចរាល់!`
+            : `✅ Synced ${res.synced} offline sale(s) to Supabase!`,
+          "success",
+        );
+        onReload?.(true);
+      } else if (!silent && res.remaining > 0) {
+        triggerToast?.(
+          isKm
+            ? `នៅសល់វិក្កយបត្រ ${res.remaining} មិនទាន់ Sync បាន — សូមពិនិត្យអ៊ីនធឺណិតម្តងទៀត`
+            : `${res.remaining} sale(s) still waiting for connection`,
+          "warning",
+        );
+      }
+    } finally {
+      syncingOfflineRef.current = false;
+      setSyncingOffline(false);
+    }
+  };
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      const q = loadDepotOfflinePosQueue();
+      setOfflineQueue(q);
+      if (q.length > 0) {
+        handleSyncOfflineQueue(true);
+      }
+    };
+    const onOffline = () => setIsOnline(false);
+    const onQueueChange = () => setOfflineQueue(loadDepotOfflinePosQueue());
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("depot-offline-queue-changed", onQueueChange);
+
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.onLine !== false &&
+      loadDepotOfflinePosQueue().length > 0
+    ) {
+      handleSyncOfflineQueue(true);
+    }
+
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("depot-offline-queue-changed", onQueueChange);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actorEmail]);
 
   useEffect(() => {
     return () => {
@@ -632,32 +719,74 @@ export default function DepotPosTab({
         ? Math.min(orderTotals.totalUsd, Math.max(0, round2(Number(creditDepositUsd || 0))))
         : orderTotals.totalUsd;
 
+    const orderPayload = {
+      doc_type: "invoice",
+      customer_id: selectedCustomerId ? Number(selectedCustomerId) : null,
+      customer_name: customerName.trim() || "អតិថិជនទូទៅ",
+      customer_phone: customerPhone.trim(),
+      site_location: needsDelivery ? siteLocation.trim() : "",
+      price_tier: priceTier,
+      items: cart,
+      subtotal_usd: orderTotals.subtotalUsd,
+      discount_usd: orderTotals.discountUsd,
+      delivery_fee_usd: orderTotals.deliveryFeeUsd,
+      total_usd: orderTotals.totalUsd,
+      paid_usd: paidNow,
+      payment_method: finalMethod,
+      notes: notes.trim(),
+    };
+    const orderOptions = {
+      deliverImmediately: !needsDelivery,
+      actorEmail,
+    };
+
+    const queueSaleOffline = () => {
+      const queued = depotApi.queueOfflinePosOrder(orderPayload, orderOptions);
+      setOfflineQueue(loadDepotOfflinePosQueue());
+      const offlineOrder = {
+        ...orderPayload,
+        id: `OFF-${String(queued.queueId).slice(-8).toUpperCase()}`,
+        created_at: queued.queuedAt,
+        status: "confirmed",
+        delivery_status: needsDelivery ? "pending" : "pickup",
+        is_offline_queued: true,
+      };
+      setCompletedSale({
+        order: offlineOrder,
+        changeUsd: finalMethod === "cash" ? cashCalc.changeUsd : 0,
+        changeKhr: finalMethod === "cash" ? cashCalc.changeKhr : 0,
+        needsDelivery,
+        offlineQueued: true,
+      });
+      resetCart();
+      triggerToast?.(
+        isKm
+          ? `📴 គ្មានអ៊ីនធឺណិត — បានរក្សាទុកវិក្កយបត្រ #${offlineOrder.id} ក្នុងម៉ាស៊ីន! នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ។`
+          : `📴 Offline — saved #${offlineOrder.id} locally! Auto-syncs when back online.`,
+        "warning",
+      );
+    };
+
     setCheckingOut(true);
     try {
-      const { data, error } = await depotApi.createOrder(
-        {
-          doc_type: "invoice",
-          customer_id: selectedCustomerId ? Number(selectedCustomerId) : null,
-          customer_name: customerName.trim() || "អតិថិជនទូទៅ",
-          customer_phone: customerPhone.trim(),
-          site_location: needsDelivery ? siteLocation.trim() : "",
-          price_tier: priceTier,
-          items: cart,
-          subtotal_usd: orderTotals.subtotalUsd,
-          discount_usd: orderTotals.discountUsd,
-          delivery_fee_usd: orderTotals.deliveryFeeUsd,
-          total_usd: orderTotals.totalUsd,
-          paid_usd: paidNow,
-          payment_method: finalMethod,
-          notes: notes.trim(),
-        },
-        {
-          deliverImmediately: !needsDelivery,
-          actorEmail,
-        },
-      );
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        queueSaleOffline();
+        return;
+      }
+
+      const { data, error } = await depotApi.createOrder(orderPayload, orderOptions);
 
       if (error) {
+        const errText = String(error?.message || error || "");
+        const isNetErr =
+          (typeof navigator !== "undefined" && navigator.onLine === false) ||
+          /failed to fetch|networkerror|load failed|network request failed|fetch failed|timeout|err_internet/i.test(
+            errText,
+          );
+        if (isNetErr) {
+          queueSaleOffline();
+          return;
+        }
         triggerToast?.(error.message || "Checkout failed", "error");
         return;
       }
@@ -667,6 +796,7 @@ export default function DepotPosTab({
         changeUsd: finalMethod === "cash" ? cashCalc.changeUsd : 0,
         changeKhr: finalMethod === "cash" ? cashCalc.changeKhr : 0,
         needsDelivery,
+        offlineQueued: false,
       });
       resetCart();
       triggerToast?.(
@@ -730,6 +860,58 @@ export default function DepotPosTab({
           )}
         </div>
       </div>
+
+      {/* Offline Status & Queued Sales Sync Banner */}
+      {(!isOnline || offlineQueue.length > 0) && (
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <FiWifiOff size={15} />
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                {!isOnline
+                  ? isKm
+                    ? "កំពុងប្រើប្រាស់ Offline — នៅតែអាចលក់ និងព្រីនវិក្កយបត្របានធម្មតា!"
+                    : "Offline Mode — You can keep selling & printing receipts normally!"
+                  : isKm
+                    ? `មានវិក្កយបត្រ Offline ចំនួន ${offlineQueue.length} រង់ចាំផ្ញើចូលប្រព័ន្ធ`
+                    : `${offlineQueue.length} offline sale(s) ready to sync to cloud`}
+              </div>
+              {offlineQueue.length > 0 && (
+                <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300/90">
+                  {isKm ? "សរុបកំពុងរង់ចាំ" : "Pending total"}:{" "}
+                  {fmt(
+                    offlineQueue.reduce(
+                      (s, q) => s + Number(q.orderPayload?.total_usd || 0),
+                      0,
+                    ),
+                  )}{" "}
+                  • {isKm ? "នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិត" : "Auto-syncs when online"}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {offlineQueue.length > 0 && (
+            <Button
+              small
+              disabled={syncingOffline || !isOnline}
+              onClick={() => handleSyncOfflineQueue(false)}
+              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900 shrink-0"
+            >
+              <FiRefreshCw size={13} className={syncingOffline ? "animate-spin" : ""} />
+              {syncingOffline
+                ? isKm
+                  ? "កំពុង Sync..."
+                  : "Syncing..."
+                : isKm
+                  ? `Sync ឥឡូវ (${offlineQueue.length})`
+                  : `Sync Now (${offlineQueue.length})`}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Parked / Held Carts Strip */}
       {heldCarts.length > 0 && (
@@ -1640,6 +1822,14 @@ export default function DepotPosTab({
               <div className="text-xs font-semibold text-slate-500">
                 {fmtKHR(completedSale.order.total_usd, exchangeRate)}
               </div>
+              {completedSale.offlineQueued && (
+                <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                  📴{" "}
+                  {isKm
+                    ? "បានរក្សាទុកក្នុងម៉ាស៊ីន (Offline) — នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ"
+                    : "Saved locally (Offline) — auto-syncs once internet reconnects"}
+                </div>
+              )}
               {completedSale.changeUsd > 0.004 && (
                 <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
                   {isKm ? "ប្រាក់អាប់" : "Change"}: {fmt(completedSale.changeUsd)} (

@@ -23,6 +23,25 @@ const LOCAL_SECTIONS_KEY = "sokleang_depot_price_sections_v1";
 const LOCAL_ZONES_KEY = "sokleang_depot_delivery_zones_v1";
 const LOCAL_STOCK_RECEIPTS_KEY = "sokleang_depot_stock_receipts_v1";
 const LOCAL_EXPENSES_KEY = "sokleang_depot_expenses_v1";
+const LOCAL_POS_OFFLINE_QUEUE_KEY = "sokleang_depot_pos_offline_queue_v1";
+
+export function loadDepotOfflinePosQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_POS_OFFLINE_QUEUE_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDepotOfflinePosQueue(list) {
+  try {
+    localStorage.setItem(LOCAL_POS_OFFLINE_QUEUE_KEY, JSON.stringify((list || []).slice(0, 50)));
+    window.dispatchEvent(new Event("depot-offline-queue-changed"));
+  } catch {
+    // Ignore storage quota error
+  }
+}
 
 function loadLocalExpenses() {
   try {
@@ -188,6 +207,11 @@ async function adjustMaterialStock(materialId, deltaBaseQty) {
       .update({ stock_qty: next })
       .eq("id", materialId);
   }
+}
+
+export function getDepotMemCache() {
+  if (!memCache.materials) return null;
+  return { ...memCache };
 }
 
 export const depotApi = {
@@ -1035,19 +1059,23 @@ export const depotApi = {
         ),
       );
 
-      // If cash/bank was refunded back to the customer, record a negative refund row in depot_payments
+      // If cash/bank was refunded back to the customer, record a positive [REFUND] row in
+      // depot_payments (satisfies existing Supabase CHECK (amount_usd > 0) with zero SQL migration!)
       if (plan.cashRefundUsd > 0.009) {
-        await supabase.from("depot_payments").insert([
+        const { error: refErr } = await supabase.from("depot_payments").insert([
           {
             order_id: order.id,
             customer_id: order.customer_id || null,
             customer_name: order.customer_name || "",
-            amount_usd: -plan.cashRefundUsd,
+            amount_usd: plan.cashRefundUsd,
             payment_method: refundMethod === "bank" ? "bank" : "cash",
-            reference_note: `សងប្រាក់វិញ (Return Refund)${reason.trim() ? `: ${reason.trim()}` : ""}`,
+            reference_note: `[REFUND] សងប្រាក់វិញ${reason.trim() ? `: ${reason.trim()}` : ""}`,
             recorded_by: actorEmail || "",
           },
         ]);
+        if (refErr) {
+          console.warn("Return refund ledger note failed:", refErr.message);
+        }
       }
 
       depotApi.clearCache();
@@ -1251,5 +1279,219 @@ export const depotApi = {
       memCache.expenses = memCache.expenses.filter((e) => e.id !== id);
     }
     return { error: error || null };
+  },
+
+  // ==========================================================================
+  // CAMBODIAN MULTI-YEAR CREDIT BOOK (LEGACY PAPER-BOOK DEBTS & PROMISE DATES)
+  // ==========================================================================
+  async recordLegacyCreditEntry({
+    customerId = null,
+    customerName = "",
+    customerPhone = "",
+    siteLocation = "",
+    description = "",
+    amountUsd = 0,
+    paidUsd = 0,
+    purchaseDate = "", // "YYYY-MM-DD" (can be 1-5 years ago!)
+    dueDate = "", // Promised repayment date ("YYYY-MM-DD")
+    guarantorName = "",
+    guarantorPhone = "",
+    interestRateMonthly = 0,
+    repaymentNote = "",
+    notes = "",
+    actorEmail = "",
+  }) {
+    const cleanAmt = round2(Math.max(0, Number(amountUsd || 0)));
+    if (cleanAmt <= 0) return { data: null, error: new Error("Credit amount must be > 0") };
+    const cleanPaid = Math.min(cleanAmt, round2(Math.max(0, Number(paidUsd || 0))));
+    const cleanName = String(customerName || "").trim();
+    if (!cleanName) return { data: null, error: new Error("Customer name is required") };
+
+    const cleanDate =
+      /^\d{4}-\d{2}-\d{2}$/.test(String(purchaseDate || "").trim())
+        ? String(purchaseDate).trim()
+        : new Date().toISOString().slice(0, 10);
+    const createdAtIso = `${cleanDate}T05:00:00.000Z`; // 12:00 ICT noon on the exact historical date
+    const id = `CR-${cleanDate.replace(/-/g, "")}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 10)}`;
+
+    const creditMeta = {
+      dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim()) ? String(dueDate).trim() : "",
+      guarantorName: String(guarantorName || "").trim(),
+      guarantorPhone: String(guarantorPhone || "").trim(),
+      interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
+      repaymentNote: String(repaymentNote || "").trim(),
+    };
+
+    const row = {
+      id,
+      doc_type: "invoice",
+      status: cleanPaid >= cleanAmt - 0.009 ? "completed" : "confirmed",
+      customer_id: customerId ? Number(customerId) : null,
+      customer_name: cleanName,
+      customer_phone: String(customerPhone || "").trim(),
+      site_location: String(siteLocation || "").trim(),
+      price_tier: "retail",
+      items: [
+        {
+          material_id: null,
+          is_custom: true,
+          is_legacy_credit: true,
+          name: String(description || "បំណុលសម្ភារៈសំណង់ (សៀវភៅចាស់)").trim(),
+          spec: creditMeta.repaymentNote || "",
+          sale_unit: "បំណុល",
+          base_unit: "បំណុល",
+          conversion: 1,
+          qty_ordered: 1,
+          qty_delivered: 1,
+          base_qty_ordered: 1,
+          base_qty_delivered: 1,
+          unit_price_usd: cleanAmt,
+          base_cost_usd: 0,
+          line_total_usd: cleanAmt,
+          credit_meta: creditMeta,
+        },
+      ],
+      subtotal_usd: cleanAmt,
+      discount_usd: 0,
+      delivery_fee_usd: 0,
+      total_usd: cleanAmt,
+      paid_usd: cleanPaid,
+      payment_method: "credit",
+      delivery_status: "delivered",
+      notes: String(notes || "").trim(),
+      created_by: actorEmail || "",
+      created_at: createdAtIso,
+    };
+
+    try {
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .insert([row])
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (cleanPaid > 0.009) {
+        await supabase.from("depot_payments").insert([
+          {
+            order_id: data.id,
+            customer_id: data.customer_id || null,
+            customer_name: data.customer_name,
+            amount_usd: cleanPaid,
+            payment_method: "cash",
+            reference_note: "ប្រាក់បានសងមុន (Opening Paid)",
+            recorded_by: actorEmail || "",
+            created_at: createdAtIso,
+          },
+        ]);
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "credit.create",
+        `[Depot Credit] Recorded ${data.id} for ${cleanName} ($${cleanAmt.toFixed(2)}, date ${cleanDate})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async updateCreditMetadata(order, metaPatch = {}, followUpNote = "") {
+    if (!order?.id) return { data: null, error: new Error("Missing order") };
+    try {
+      const currentItems = Array.isArray(order.items) && order.items.length > 0
+        ? [...order.items]
+        : [{ material_id: null, is_custom: true, name: "បំណុល", qty_ordered: 1, unit_price_usd: order.total_usd || 0, line_total_usd: order.total_usd || 0 }];
+      const first = { ...(currentItems[0] || {}) };
+      first.credit_meta = {
+        ...(first.credit_meta || {}),
+        ...metaPatch,
+      };
+      currentItems[0] = first;
+      const nextNotes = followUpNote.trim()
+        ? [order.notes, `[${new Date().toISOString().slice(0, 10)}] ${followUpNote.trim()}`]
+            .filter(Boolean)
+            .join(" | ")
+            .slice(0, 500)
+        : order.notes;
+
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({ items: currentItems, notes: nextNotes })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (error) throw error;
+      depotApi.clearCache();
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  // ==========================================================================
+  // PHYSICAL YARD STOCKTAKE BATCH ADJUSTMENT
+  // ==========================================================================
+  async applyYardStocktake(adjustments = [], actorEmail = "") {
+    const valid = (adjustments || []).filter(
+      (a) => a?.materialId && Number.isFinite(Number(a.nextQty)) && Number(a.nextQty) >= 0,
+    );
+    if (!valid.length) return { updatedCount: 0, error: null };
+    try {
+      await Promise.all(
+        valid.map((a) =>
+          supabase
+            .from("depot_materials")
+            .update({ stock_qty: round2(Math.max(0, Number(a.nextQty))) })
+            .eq("id", a.materialId),
+        ),
+      );
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Depot Stocktake] Adjusted ${valid.length} material(s) in physical yard count`,
+        actorEmail,
+      );
+      return { updatedCount: valid.length, error: null };
+    } catch (error) {
+      return { updatedCount: 0, error };
+    }
+  },
+
+  // ==========================================================================
+  // DEPOT POS OFFLINE SALES QUEUE (AUTO-SYNC WHEN BACK ONLINE)
+  // ==========================================================================
+  queueOfflinePosOrder(orderPayload, options = {}) {
+    const entry = {
+      queueId: `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      queuedAt: new Date().toISOString(),
+      orderPayload,
+      options,
+    };
+    const next = [...loadDepotOfflinePosQueue(), entry];
+    saveDepotOfflinePosQueue(next);
+    return entry;
+  },
+
+  async flushOfflinePosQueue(actorEmail = "") {
+    const queue = loadDepotOfflinePosQueue();
+    if (!queue.length) return { synced: 0, remaining: 0 };
+    const failed = [];
+    let synced = 0;
+    for (const entry of queue) {
+      const { error } = await depotApi.createOrder(entry.orderPayload, {
+        ...(entry.options || {}),
+        actorEmail: entry.options?.actorEmail || actorEmail,
+      });
+      if (error) {
+        failed.push(entry);
+      } else {
+        synced += 1;
+      }
+    }
+    saveDepotOfflinePosQueue(failed);
+    return { synced, remaining: failed.length };
   },
 };

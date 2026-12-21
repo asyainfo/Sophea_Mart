@@ -62,7 +62,7 @@ export default function DepotReturnModal({
   const handleReturnAll = () => {
     const next = {};
     items.forEach((it, idx) => {
-      const rem = round2(Math.max(0, Number(it.qty_ordered || 0) - Number(it.qty_returned || 0)));
+      const rem = round2(Math.max(0, Number(it.qty_ordered || 0)));
       if (rem > 0) next[idx] = String(rem);
     });
     setQtyMap(next);
@@ -213,16 +213,22 @@ export default function DepotReturnModal({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {items.map((it, idx) => {
-                  const maxRet = round2(
-                    Math.max(0, Number(it.qty_ordered || 0) - Number(it.qty_returned || 0)),
-                  );
+                  const maxRet = round2(Math.max(0, Number(it.qty_ordered || 0)));
+                  const prevRet = round2(Math.max(0, Number(it.qty_returned || 0)));
                   const val = qtyMap[idx] ?? "";
                   const unitLabel = it.sale_unit || it.base_unit || "";
                   return (
                     <tr key={idx}>
                       <td className="p-2.5">
                         <div className="font-bold text-slate-900 dark:text-white">{it.name}</div>
-                        {it.spec && <div className="text-[10.5px] text-slate-400">{it.spec}</div>}
+                        <div className="text-[10.5px] text-slate-400 flex flex-wrap gap-x-2">
+                          {it.spec && <span>{it.spec}</span>}
+                          {prevRet > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400 font-bold">
+                              {isKm ? `ធ្លាប់សង៖ ${prevRet} ${unitLabel}` : `Prev. returned: ${prevRet} ${unitLabel}`}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-2.5 text-right whitespace-nowrap tabular-nums">
                         <span className="font-bold">

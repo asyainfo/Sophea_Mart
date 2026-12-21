@@ -81,11 +81,19 @@ export default function AdminDashboard() {
   const [depotBadges, setDepotBadges] = useState({
     lowStockCount: 0,
     pendingDeliveriesCount: 0,
+    unpaidCreditsCount: 0,
+    offlinePosCount: 0,
   });
   const [depotRefreshSignal, setDepotRefreshSignal] = useState(0);
+  const [depotPaletteSignal, setDepotPaletteSignal] = useState(0);
 
   const handleSwitchWorkspace = useCallback((nextWorkspace) => {
     const clean = nextWorkspace === "depot" ? "depot" : "mart";
+    // Close any open Mart overlays cleanly when swapping workspaces
+    setPaletteOpen(false);
+    setInspectedProduct(null);
+    setShowAddModal(false);
+    setShowOrderModal(false);
     setWorkspace(clean);
     try {
       localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
@@ -159,14 +167,28 @@ export default function AdminDashboard() {
   const [ordersDateFilter, setOrdersDateFilter] = useState("all");
   const ORDERS_PAGE_SIZE = 25;
 
-  // Global Cmd+K / Ctrl+K shortcut for instant product lookup
+  // Smoothly reset scroll to top whenever swapping workspaces or tabs
+  useEffect(() => {
+    try {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } catch {
+      window.scrollTo(0, 0);
+    }
+  }, [workspace, tab, depotTab]);
+
+  // Global Cmd+K / Ctrl+K shortcut for instant lookup (opens Mart palette OR Depot palette!)
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (workspace === "depot") {
+          setDepotPaletteSignal((n) => n + 1);
+        } else {
+          setPaletteOpen((prev) => !prev);
+        }
       } else if (
         e.key === "/" &&
+        workspace === "mart" &&
         !showAddModal &&
         !inspectedProduct &&
         !paletteOpen
@@ -185,7 +207,7 @@ export default function AdminDashboard() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showAddModal, inspectedProduct, paletteOpen]);
+  }, [workspace, showAddModal, inspectedProduct, paletteOpen]);
 
   // Keep inspectedProduct synced when products update
   useEffect(() => {
@@ -1040,11 +1062,14 @@ export default function AdminDashboard() {
     [dbProducts],
   );
 
+  const effectiveMartTab =
+    !isAdmin && (tab === "reports" || tab === "settings") ? "products" : tab;
+
   return (
     <AdminLayout
       workspace={workspace}
       onSwitchWorkspace={handleSwitchWorkspace}
-      activeTab={workspace === "depot" ? depotTab : tab}
+      activeTab={workspace === "depot" ? depotTab : effectiveMartTab}
       onSelectTab={workspace === "depot" ? setDepotTab : setTab}
       isAdmin={isAdmin}
       userEmail={user?.email || ""}
@@ -1053,10 +1078,15 @@ export default function AdminDashboard() {
       pendingOrdersCount={pendingOrdersBadge}
       depotLowStockCount={depotBadges.lowStockCount}
       depotPendingDeliveriesCount={depotBadges.pendingDeliveriesCount}
+      depotUnpaidCreditsCount={depotBadges.unpaidCreditsCount}
+      depotOfflinePosCount={depotBadges.offlinePosCount}
       offlineCount={offlineQueueCount}
       isRefreshing={isRefreshing}
       onRefresh={handleRefreshAll}
-      onOpenCommandPalette={() => setPaletteOpen(true)}
+      onOpenCommandPalette={() => {
+        if (workspace === "depot") setDepotPaletteSignal((n) => n + 1);
+        else setPaletteOpen(true);
+      }}
       onOpenDailyClosing={() => setDailyClosingOpen(true)}
       onOpenShift={() => setShiftOpen(true)}
       hasActiveShift={Boolean(activeShift)}
@@ -1070,13 +1100,14 @@ export default function AdminDashboard() {
             isAdmin={isAdmin}
             actorEmail={user?.email || ""}
             refreshSignal={depotRefreshSignal}
+            paletteSignal={depotPaletteSignal}
             onBadgesChange={setDepotBadges}
             triggerToast={triggerGlobalToast}
           />
         </Suspense>
       ) : (
         <>
-      {tab === "products" && (
+      {effectiveMartTab === "products" && (
         <ProductsTable
           products={dbProducts}
           isAdmin={isAdmin}
