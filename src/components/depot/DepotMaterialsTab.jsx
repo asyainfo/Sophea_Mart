@@ -12,6 +12,8 @@ import {
   FiPackage,
   FiLayers,
   FiTruck,
+  FiTag,
+  FiList,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import ConfirmModal from "../ui/ConfirmModal";
@@ -30,9 +32,12 @@ import { sanitizeCsvCell } from "../../utils/security";
 import { depotApi } from "../../services/depotApi";
 
 const DepotStarterCatalogModal = lazy(() => import("./DepotStarterCatalogModal"));
+const DepotBarcodeLabelsModal = lazy(() => import("./DepotBarcodeLabelsModal"));
+const DepotPriceListModal = lazy(() => import("./DepotPriceListModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
+  depotSettings = null,
   isAdmin = false,
   actorEmail = "",
   onReload,
@@ -53,6 +58,9 @@ export default function DepotMaterialsTab({
   const [deletingMat, setDeletingMat] = useState(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [labelsMatId, setLabelsMatId] = useState(null);
+  const [priceListOpen, setPriceListOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -241,6 +249,23 @@ export default function DepotMaterialsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {materials.length > 0 && (
+            <>
+              <Button small variant="secondary" onClick={() => setPriceListOpen(true)}>
+                <FiList size={14} /> {isKm ? "តារាងតម្លៃ A4/PNG" : "Price List"}
+              </Button>
+              <Button
+                small
+                variant="secondary"
+                onClick={() => {
+                  setLabelsMatId(null);
+                  setLabelsOpen(true);
+                }}
+              >
+                <FiTag size={14} /> {isKm ? "ស្លាកបាកូដ" : "Barcodes"}
+              </Button>
+            </>
+          )}
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
             <FiDownload size={14} /> CSV
           </Button>
@@ -623,6 +648,17 @@ export default function DepotMaterialsTab({
                           <button
                             type="button"
                             onClick={() => {
+                              setLabelsMatId(mat.id);
+                              setLabelsOpen(true);
+                            }}
+                            title={isKm ? "បោះពុម្ពស្លាកបាកូដ" : "Print Barcode Label"}
+                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                          >
+                            <FiTag size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
                               setStockInMatId(mat.id);
                               setStockInOpen(true);
                             }}
@@ -724,6 +760,38 @@ export default function DepotMaterialsTab({
             existingMaterials={materials}
             actorEmail={actorEmail}
             onImported={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Hardware Bin Barcode Price Stickers Printer */}
+      {labelsOpen && (
+        <Suspense fallback={null}>
+          <DepotBarcodeLabelsModal
+            open={labelsOpen}
+            onClose={() => {
+              setLabelsOpen(false);
+              setLabelsMatId(null);
+            }}
+            materials={materials}
+            initialMaterialId={labelsMatId}
+            depotSettings={depotSettings}
+            actorEmail={actorEmail}
+            onSkusSaved={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Daily Price List Sheet Exporter (A4 / PNG / Text) */}
+      {priceListOpen && (
+        <Suspense fallback={null}>
+          <DepotPriceListModal
+            open={priceListOpen}
+            onClose={() => setPriceListOpen(false)}
+            materials={materials}
+            depotSettings={depotSettings}
             triggerToast={triggerToast}
           />
         </Suspense>

@@ -1272,3 +1272,846 @@ export function formatDepotDailyClosingTelegram({ dateKey, stats, depotSettings 
   ].filter(Boolean);
   return lines.join("\n");
 }
+
+/**
+ * Generates a crisp high-DPI Khmer Contractor Credit Statement PNG (with embedded ABA/Bakong KHQR
+ * for the total balance due!) so the depot owner can send it to a contractor via Telegram/Messenger.
+ */
+export async function shareOrDownloadContractorStatementImage(
+  customer,
+  orders = [],
+  summary = {},
+  depotSettings = null,
+) {
+  if (!customer || typeof document === "undefined") {
+    return { shared: false, downloaded: false };
+  }
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const custOrders = (orders || [])
+    .filter(
+      (o) =>
+        o.doc_type === "invoice" &&
+        o.status !== "voided" &&
+        Number(o.customer_id) === Number(customer.id),
+    )
+    .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+  const visibleOrders = custOrders.slice(0, 14);
+  const balanceUsd = round2(Number(summary.balanceDueUsd || 0));
+  const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
+  const qrAsset =
+    balanceUsd > 0.009
+      ? await buildQrCanvasForInvoice(khqrCfg, {
+          amountUsd: balanceUsd,
+          billNumber: `STMT-${customer.id}`,
+          customerName: customer.name || "",
+          depotPhone: info.phone,
+        })
+      : null;
+
+  const W = 780;
+  const PAD = 34;
+  const rowH = 44;
+  const bottomBlockH = qrAsset ? 248 : 165;
+  const H = 350 + Math.max(1, visibleOrders.length) * rowH + bottomBlockH + 60;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W * 2;
+  canvas.height = H * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
+
+  // Clean White Paper
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  // Monochrome Slate Header + Subtle Warm Amber Bar
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, W, 114);
+  ctx.fillStyle = "#d97706";
+  ctx.fillRect(0, 114, W, 5);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '800 24px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 46, 450);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 450);
+  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 450);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = '800 19px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("តារាងសរុបបំណុលការដ្ឋាន", W - PAD, 46);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("CONTRACTOR STATEMENT", W - PAD, 72);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '500 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(formatCambodiaDateTime(new Date().toISOString(), "en"), W - PAD, 98);
+  ctx.textAlign = "left";
+
+  // Contractor Info Card
+  let y = 140;
+  ctx.fillStyle = "#f8fafc";
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, 102, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '800 19px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `មេជាង / អតិថិជន៖ ${customer.name || ""}${customer.phone ? `  •  ${customer.phone}` : ""}`,
+    PAD + 18,
+    y + 34,
+    W - PAD * 2 - 36,
+  );
+  ctx.fillStyle = "#475569";
+  ctx.font = '500 15px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `📍 ការដ្ឋាន៖ ${customer.site_location || "—"}`,
+    PAD + 18,
+    y + 66,
+    W - PAD * 2 - 36,
+  );
+  ctx.fillText(
+    `🧾 វិក្កយបត្រសរុប៖ ${summary.ordersCount || custOrders.length}   •   នៅជំពាក់៖ ${summary.unpaidCount || 0} វិក្កយបត្រ`,
+    PAD + 18,
+    y + 90,
+    W - PAD * 2 - 36,
+  );
+
+  // Table Header
+  y += 126;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(PAD, y, W - PAD * 2, 40);
+  ctx.fillStyle = "#475569";
+  ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("លេខវិក្កយបត្រ / កាលបរិច្ឆេទ", PAD + 14, y + 26);
+  ctx.textAlign = "right";
+  ctx.fillText("សរុប", W - PAD - 220, y + 26);
+  ctx.fillText("បានបង់", W - PAD - 115, y + 26);
+  ctx.fillText("នៅខ្វះ", W - PAD - 14, y + 26);
+  ctx.textAlign = "left";
+  y += 40;
+
+  if (visibleOrders.length === 0) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = '500 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("មិនទាន់មានវិក្កយបត្រទេ", PAD + 14, y + 28);
+    y += rowH;
+  } else {
+    visibleOrders.forEach((o, idx) => {
+      if (idx % 2 === 1) {
+        ctx.fillStyle = "#fafafa";
+        ctx.fillRect(PAD, y, W - PAD * 2, rowH);
+      }
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(PAD, y + rowH);
+      ctx.lineTo(W - PAD, y + rowH);
+      ctx.stroke();
+
+      const t = round2(Number(o.total_usd || 0));
+      const p = round2(Number(o.paid_usd || 0));
+      const bal = round2(Math.max(0, t - p));
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "700 14px ui-monospace, monospace";
+      ctx.fillText(o.id || "", PAD + 14, y + 20);
+      ctx.fillStyle = "#64748b";
+      ctx.font = '500 12.5px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        formatCambodiaDateTime(o.created_at || "", "en"),
+        PAD + 14,
+        y + 37,
+      );
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "700 14.5px system-ui, sans-serif";
+      ctx.fillText(fmt(t), W - PAD - 220, y + 28);
+      ctx.fillStyle = "#059669";
+      ctx.fillText(fmt(p), W - PAD - 115, y + 28);
+      ctx.fillStyle = bal > 0.009 ? "#dc2626" : "#64748b";
+      ctx.fillText(fmt(bal), W - PAD - 14, y + 28);
+      ctx.textAlign = "left";
+      y += rowH;
+    });
+  }
+
+  // Bottom Totals + Optional Embedded KHQR
+  y += 22;
+  const qrSize = qrAsset ? 186 : 0;
+  const summaryRightW = qrAsset ? W - PAD * 2 - qrSize - 24 : W - PAD * 2;
+  const summaryX = PAD;
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.strokeStyle = balanceUsd > 0.009 ? "#fecdd3" : "#bbf7d0";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(summaryX, y, summaryRightW, qrAsset ? 210 : 148, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  const drawRow = (label, val, rowY, color = "#0f172a", bold = false) => {
+    ctx.fillStyle = "#475569";
+    ctx.font = `${bold ? "800 17px" : "600 15px"} "Noto Sans Khmer", system-ui, sans-serif`;
+    ctx.fillText(label, summaryX + 18, rowY);
+    ctx.textAlign = "right";
+    ctx.fillStyle = color;
+    ctx.font = `${bold ? "800 20px" : "700 16px"} system-ui, sans-serif`;
+    ctx.fillText(val, summaryX + summaryRightW - 18, rowY);
+    ctx.textAlign = "left";
+  };
+
+  drawRow("សរុបទិញទាំងអស់", fmt(summary.totalBilledUsd || 0), y + 38);
+  drawRow("បានទូទាត់សរុប", fmt(summary.totalPaidUsd || 0), y + 72, "#059669");
+
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.beginPath();
+  ctx.moveTo(summaryX + 18, y + 90);
+  ctx.lineTo(summaryX + summaryRightW - 18, y + 90);
+  ctx.stroke();
+
+  drawRow(
+    balanceUsd > 0.009 ? "នៅជំពាក់សរុប" : "ស្ថានភាពគណនី",
+    balanceUsd > 0.009 ? fmt(balanceUsd) : "ទូទាត់រួច 100%",
+    y + 124,
+    balanceUsd > 0.009 ? "#dc2626" : "#059669",
+    true,
+  );
+  if (balanceUsd > 0.009) {
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#64748b";
+    ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`≈ ${fmtKHR(balanceUsd, rate)}`, summaryX + summaryRightW - 18, y + 148);
+    ctx.textAlign = "left";
+  }
+
+  if (qrAsset) {
+    const qrX = W - PAD - qrSize;
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(qrX, y, qrSize, 210, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.drawImage(qrAsset.canvas, qrX + 11, y + 10, qrSize - 22, qrSize - 22);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '800 13px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("ស្កេន KHQR ដើម្បីទូទាត់", qrX + qrSize / 2, y + 196);
+    ctx.textAlign = "left";
+  }
+
+  // Footer
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText(`${info.nameKm} • ${info.phone} • ${info.footer}`, W / 2, H - 22);
+  ctx.textAlign = "left";
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return { shared: false, downloaded: false };
+  const safeName = String(customer.name || "contractor")
+    .replace(/[^a-zA-Z0-9\u1780-\u17FF_-]+/g, "-")
+    .slice(0, 32);
+  const fileName = `statement-${safeName}.png`;
+
+  try {
+    const file = new File([blob], fileName, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `${info.nameEn} — Statement (${customer.name})`,
+        text: `តារាងសរុបបំណុល ${customer.name} — នៅជំពាក់ ${fmt(balanceUsd)}`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return { shared: false, downloaded: false };
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { shared: false, downloaded: true };
+}
+
+/**
+ * Prints an Executive A4 Financial Profit & Loss Report for Sokleang Depot.
+ */
+export function printDepotFinancialReport({
+  periodLabel = "",
+  analytics = {},
+  stockStats = {},
+  depotSettings = null,
+} = {}) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const fmtSigned = (v) => {
+    const n = Number(v || 0);
+    return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);
+  };
+
+  const topMatRows = (analytics.topMaterials || [])
+    .map(
+      (m, i) => `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td><strong>${escapePrintHtml(m.name)}</strong></td>
+        <td class="num">${round2(m.baseQty ?? m.qty ?? 0)} ${escapePrintHtml(m.baseUnit || m.unit || "")}</td>
+        <td class="num"><strong>${fmt(m.revenueUsd)}</strong></td>
+        <td class="num" style="color:${Number(m.profitUsd || 0) < 0 ? "#b91c1c" : "#047857"}">${fmtSigned(m.profitUsd || 0)}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const topCustRows = (analytics.topCustomers || [])
+    .map(
+      (c, i) => `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td><strong>${escapePrintHtml(c.name)}</strong>${c.phone ? ` <span class="sub">(${escapePrintHtml(c.phone)})</span>` : ""}</td>
+        <td class="center">${c.ordersCount ?? c.orders ?? 0}</td>
+        <td class="num"><strong>${fmt(c.billedUsd ?? c.salesUsd ?? 0)}</strong></td>
+        <td class="num" style="color:${Number(c.unpaidUsd ?? c.dueUsd ?? 0) > 0 ? "#b91c1c" : "#047857"}">${fmt(c.unpaidUsd ?? c.dueUsd ?? 0)}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
+          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">របាយការណ៍ហិរញ្ញវត្ថុ & ចំណេញ-ខាត (P&amp;L)</div>
+          <div class="doc-code">${escapePrintHtml(periodLabel || "All Time")}</div>
+          <div class="sub" style="text-align:right">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div>
+          <div><strong>វិក្កយបត្រលក់៖</strong> ${analytics.invoicesCount || 0} វិក្កយបត្រ</div>
+          <div><strong>ប្រាក់ប្រមូលបានសរុប៖</strong> ${fmt(analytics.collectedUsd || 0)} (សាច់ប្រាក់ ${fmt(analytics.cashUsd || 0)} • ធនាគារ ${fmt(analytics.bankUsd || 0)})</div>
+        </div>
+        <div>
+          <div><strong>តម្លៃស្តុកក្នុងដេប៉ូ (ថ្លៃដើម)៖</strong> ${fmt(stockStats.stockCostValue || 0)} (${stockStats.materialsCount || 0} មុខ)</div>
+          <div><strong>បំណុលមេជាងមិនទាន់សង៖</strong> ${fmt(stockStats.totalReceivablesUsd || 0)} • <strong>ជំពាក់រោងចក្រ៖</strong> ${fmt(stockStats.totalSupplierPayable || 0)}</div>
+        </div>
+      </div>
+
+      <h3 style="margin:12px 0 4px;font-size:12.5px">១. តារាងចំណេញ-ខាត (Profit &amp; Loss Statement)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>បរិយាយ (Line Item)</th>
+            <th class="num">ទឹកប្រាក់ ($ USD)</th>
+            <th class="num">គិតជារៀល (KHR)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>ការលក់សរុប (Total Sales Revenue)</strong></td>
+            <td class="num"><strong>${fmt(analytics.salesUsd || 0)}</strong></td>
+            <td class="num">${fmtKHR(analytics.salesUsd || 0, rate)}</td>
+          </tr>
+          <tr>
+            <td>ដក៖ ថ្លៃដើមទំនិញលក់ (Cost of Goods Sold)</td>
+            <td class="num">-${fmt(analytics.costUsd || 0)}</td>
+            <td class="num">-${fmtKHR(analytics.costUsd || 0, rate)}</td>
+          </tr>
+          <tr style="background:#f8fafc">
+            <td><strong>ចំណេញដុល (Gross Profit • Margin ${analytics.grossMarginPct || 0}%)</strong></td>
+            <td class="num" style="font-weight:800;color:${(analytics.grossProfitUsd || 0) < 0 ? "#b91c1c" : "#047857"}">${fmtSigned(analytics.grossProfitUsd || 0)}</td>
+            <td class="num">${fmtKHR(Math.abs(analytics.grossProfitUsd || 0), rate)}</td>
+          </tr>
+          <tr>
+            <td>ដក៖ ចំណាយប្រតិបត្តិការដេប៉ូ (Operating Expenses: Fuel, Labor, Truck)</td>
+            <td class="num" style="color:#b91c1c">-${fmt(analytics.expensesUsd || 0)}</td>
+            <td class="num">-${fmtKHR(analytics.expensesUsd || 0, rate)}</td>
+          </tr>
+          <tr style="background:#f1f5f9">
+            <td><strong>ចំណេញសុទ្ធ (NET PROFIT)</strong></td>
+            <td class="num" style="font-size:13px;font-weight:800;color:${(analytics.netProfitUsd || 0) < 0 ? "#b91c1c" : "#047857"}">${fmtSigned(analytics.netProfitUsd || 0)}</td>
+            <td class="num" style="font-weight:700">${(analytics.netProfitUsd || 0) < 0 ? "-" : ""}${fmtKHR(Math.abs(analytics.netProfitUsd || 0), rate)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${
+        topMatRows
+          ? `<h3 style="margin:14px 0 4px;font-size:12.5px">២. សម្ភារៈលក់ដាច់ជាងគេ (Top Selling Materials)</h3>
+             <table>
+               <thead><tr><th class="center" style="width:28px">#</th><th>ឈ្មោះសម្ភារៈ</th><th class="num">បរិមាណ</th><th class="num">ចំណូលលក់</th><th class="num">ចំណេញដុល</th></tr></thead>
+               <tbody>${topMatRows}</tbody>
+             </table>`
+          : ""
+      }
+
+      ${
+        topCustRows
+          ? `<h3 style="margin:14px 0 4px;font-size:12.5px">៣. មេជាង / អតិថិជនទិញច្រើនជាងគេ (Top Contractors)</h3>
+             <table>
+               <thead><tr><th class="center" style="width:28px">#</th><th>ឈ្មោះមេជាង / អតិថិជន</th><th class="center">វិក្កយបត្រ</th><th class="num">ទិញសរុប</th><th class="num">នៅជំពាក់</th></tr></thead>
+               <tbody>${topCustRows}</tbody>
+             </table>`
+          : ""
+      }
+
+      <div class="sigs">
+        <div><div class="sig-line">អ្នករៀបចំរបាយការណ៍</div></div>
+        <div><div class="sig-line">គណនេយ្យ</div></div>
+        <div><div class="sig-line">ម្ចាស់ដេប៉ូ (${escapePrintHtml(info.nameEn)})</div></div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+/**
+ * Prints an A5 Khmer Material Return / Credit Note Slip for Sokleang Depot.
+ */
+export function printDepotReturnSlip({
+  order,
+  plan,
+  refundMethod = "cash",
+  reason = "",
+  depotSettings = null,
+} = {}) {
+  if (!order || !plan?.returnedLines?.length) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+
+  const rowsHtml = plan.returnedLines
+    .map(
+      (l, i) => `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td>
+          <strong>${escapePrintHtml(l.name)}</strong>
+          ${l.spec ? `<div class="sub">${escapePrintHtml(l.spec)}</div>` : ""}
+        </td>
+        <td class="num"><strong>${l.qty_returned} ${escapePrintHtml(l.sale_unit)}</strong></td>
+        <td class="num">${fmt(l.unit_price_usd)}</td>
+        <td class="num"><strong>-${fmt(l.credit_usd)}</strong></td>
+      </tr>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
+          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">ប័ណ្ណសងទំនិញចូលឃ្លាំង (RETURN SLIP)</div>
+          <div class="doc-code">REF: #${escapePrintHtml(order.id)}</div>
+          <div class="sub" style="text-align:right">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div>
+          <div><strong>អតិថិជន / មេជាង៖</strong> ${escapePrintHtml(order.customer_name || "អតិថិជនទូទៅ")}</div>
+          ${order.customer_phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(order.customer_phone)}</div>` : ""}
+        </div>
+        <div>
+          ${order.site_location ? `<div><strong>ការដ្ឋាន៖</strong> ${escapePrintHtml(order.site_location)}</div>` : ""}
+          ${reason ? `<div><strong>មូលហេតុ៖</strong> ${escapePrintHtml(reason)}</div>` : ""}
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="center" style="width:28px">#</th>
+            <th>ឈ្មោះសម្ភារៈសងចូលឃ្លាំង</th>
+            <th class="num">ចំនួនសង</th>
+            <th class="num">តម្លៃរាយ</th>
+            <th class="num">ទឹកប្រាក់កាត់/សង</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row bold">
+          <span>តម្លៃទំនិញសងសរុប</span>
+          <span>-${fmt(plan.totalCreditUsd)}</span>
+        </div>
+        <div class="t-row">
+          <span>គិតជារៀល</span>
+          <span>-${fmtKHR(plan.totalCreditUsd, rate)}</span>
+        </div>
+        ${
+          plan.debtReducedUsd > 0.009
+            ? `<div class="t-row"><span>កាត់បំណុលវិក្កយបត្រ</span><span>-${fmt(plan.debtReducedUsd)}</span></div>`
+            : ""
+        }
+        ${
+          plan.cashRefundUsd > 0.009
+            ? `<div class="t-row" style="color:#047857;font-weight:700"><span>សងប្រាក់វិញ (${refundMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់"})</span><span>${fmt(plan.cashRefundUsd)}</span></div>`
+            : ""
+        }
+        <div class="t-row due">
+          <span>បំណុលវិក្កយបត្រនៅសល់</span>
+          <span>${fmt(plan.nextBalanceDueUsd)}</span>
+        </div>
+      </div>
+
+      <div class="sigs">
+        <div><div class="sig-line">អ្នកទទួលទំនិញចូលឃ្លាំង</div></div>
+        <div><div class="sig-line">អ្នកត្រួតពិនិត្យ</div></div>
+        <div><div class="sig-line">អតិថិជន / មេជាង</div></div>
+      </div>
+      <div class="foot-note">${escapePrintHtml(info.footer)}</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A5 portrait; margin: 6mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+function getTierPrice(mat, tier = "retail") {
+  if (tier === "contractor") {
+    return Number(mat.contractor_price_usd ?? mat.retail_price_usd ?? 0);
+  }
+  return Number(mat.retail_price_usd ?? 0);
+}
+
+function formatSectionsBrief(mat, tier = "retail") {
+  const secs = Array.isArray(mat.price_sections) ? mat.price_sections : [];
+  if (!secs.length) {
+    if (mat.bulk_unit && Number(mat.bulk_price_usd || 0) > 0) {
+      return `1 ${mat.bulk_unit}: ${fmt(mat.bulk_price_usd)}`;
+    }
+    return "";
+  }
+  return secs
+    .slice(0, 4)
+    .map((s) => {
+      const p = tier === "contractor" ? Number(s.contractor_usd ?? s.retail_usd ?? 0) : Number(s.retail_usd ?? 0);
+      return `${s.label}: ${fmt(p)}`;
+    })
+    .join("  •  ");
+}
+
+/**
+ * Formats a clean Khmer text Daily Price List for Sokleang Depot to copy/paste into Telegram or Messenger.
+ */
+export function formatDepotPriceListText({
+  materials = [],
+  tier = "retail",
+  showSections = true,
+  depotSettings = null,
+} = {}) {
+  const info = getHeaderInfo(depotSettings);
+  const tierLabel = tier === "contractor" ? "តម្លៃមេជាង (Contractor)" : "តម្លៃលក់រាយ (Retail)";
+  const dateStr = formatCambodiaDateTime(new Date().toISOString(), "en");
+  const grouped = new Map();
+  for (const m of materials) {
+    const cat = m.category || "ទូទៅ";
+    if (!grouped.has(cat)) grouped.set(cat, []);
+    grouped.get(cat).push(m);
+  }
+
+  const lines = [
+    `🏗️ ${info.nameKm} (${info.nameEn})`,
+    `📋 តារាងតម្លៃសម្ភារៈសំណង់ — ${tierLabel}`,
+    `📅 ${dateStr} • 📞 ${info.phone}`,
+    `----------------------------------------`,
+  ];
+
+  for (const [cat, list] of grouped.entries()) {
+    lines.push(`\n▸ ${cat}`);
+    list.forEach((m) => {
+      const price = getTierPrice(m, tier);
+      const specTxt = m.spec ? ` (${m.spec})` : "";
+      lines.push(`• ${m.name}${specTxt}: ${fmt(price)} / ${m.base_unit} (${fmtKHR(price)})`);
+      if (showSections) {
+        const secTxt = formatSectionsBrief(m, tier);
+        if (secTxt) lines.push(`   ↳ ${secTxt}`);
+      }
+    });
+  }
+
+  lines.push(`\n📞 ទំនាក់ទំនងកម្ម៉ង់៖ ${info.phone} (${info.address})`);
+  return lines.join("\n");
+}
+
+/**
+ * Prints an Executive A4 Daily Price List Sheet for Sokleang Depot (Retail or Contractor tier).
+ */
+export function printDepotPriceList({
+  materials = [],
+  tier = "retail",
+  showSections = true,
+  showStock = false,
+  depotSettings = null,
+} = {}) {
+  if (!materials.length) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const tierTitle =
+    tier === "contractor"
+      ? "តារាងតម្លៃមេជាង (CONTRACTOR PRICE LIST)"
+      : "តារាងតម្លៃសម្ភារៈសំណង់ (RETAIL PRICE LIST)";
+
+  const grouped = new Map();
+  for (const m of materials) {
+    const cat = m.category || "ទូទៅ";
+    if (!grouped.has(cat)) grouped.set(cat, []);
+    grouped.get(cat).push(m);
+  }
+
+  let sectionsHtml = "";
+  for (const [cat, list] of grouped.entries()) {
+    const rows = list
+      .map((m, idx) => {
+        const price = getTierPrice(m, tier);
+        const secBrief = showSections ? formatSectionsBrief(m, tier) : "";
+        return `
+          <tr>
+            <td class="center" style="width:26px">${idx + 1}</td>
+            <td>
+              <strong>${escapePrintHtml(m.name)}</strong>
+              ${m.spec || m.brand ? `<span class="sub"> (${escapePrintHtml([m.spec, m.brand].filter(Boolean).join(" • "))})</span>` : ""}
+              ${secBrief ? `<div class="sub" style="margin-top:2px">${escapePrintHtml(secBrief)}</div>` : ""}
+            </td>
+            <td class="center">${escapePrintHtml(m.base_unit || "")}</td>
+            <td class="num"><strong>${fmt(price)}</strong></td>
+            <td class="num">${fmtKHR(price, rate)}</td>
+            ${showStock ? `<td class="num">${m.stock_qty ?? 0} ${escapePrintHtml(m.base_unit || "")}</td>` : ""}
+          </tr>`;
+      })
+      .join("");
+
+    sectionsHtml += `
+      <h3 style="margin:11px 0 4px;font-size:12px;color:#0f172a;border-left:3px solid #d97706;padding-left:6px">
+        ${escapePrintHtml(cat)} (${list.length})
+      </h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="center">#</th>
+            <th>ឈ្មោះសម្ភារៈ & ខ្នាត</th>
+            <th class="center">ឯកតា</th>
+            <th class="num">តម្លៃ ($ USD)</th>
+            <th class="num">តម្លៃ (KHR)</th>
+            ${showStock ? `<th class="num">ស្តុក</th>` : ""}
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+  }
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
+          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">${tierTitle}</div>
+          <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+          <div class="sub" style="text-align:right">សម្ភារៈសរុប ${materials.length} មុខ</div>
+        </div>
+      </div>
+      ${sectionsHtml}
+      <div class="foot-note">តម្លៃអាចប្រែប្រួលតាមទីផ្សារ • សូមទំនាក់ទំនង ${escapePrintHtml(info.phone)} មុនកម្ម៉ង់ឡានធំ — ${escapePrintHtml(info.nameKm)}</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+/**
+ * Generates a crisp high-DPI Khmer Daily Price List PNG image for Sokleang Depot
+ * and shares via mobile Share Sheet or downloads on desktop.
+ */
+export async function shareOrDownloadDepotPriceListImage({
+  materials = [],
+  tier = "retail",
+  showSections = true,
+  depotSettings = null,
+} = {}) {
+  if (!materials.length || typeof document === "undefined") {
+    return { shared: false, downloaded: false };
+  }
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const visible = materials.slice(0, 32);
+  const tierLabel = tier === "contractor" ? "តម្លៃមេជាង (CONTRACTOR)" : "តម្លៃលក់រាយ (RETAIL)";
+
+  const W = 820;
+  const PAD = 32;
+  const rowHeights = visible.map((m) => (showSections && formatSectionsBrief(m, tier) ? 62 : 44));
+  const bodyH = rowHeights.reduce((a, b) => a + b, 0);
+  const H = 190 + bodyH + 74;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W * 2;
+  canvas.height = H * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  // Executive Dark Slate Header + Warm Amber Accent Line
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, W, 114);
+  ctx.fillStyle = "#d97706";
+  ctx.fillRect(0, 114, W, 5);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '800 24px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 46, 460);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 460);
+  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 460);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = '800 18px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("តារាងតម្លៃសម្ភារៈសំណង់", W - PAD, 46);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(tierLabel, W - PAD, 74);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(formatCambodiaDateTime(new Date().toISOString(), "en"), W - PAD, 98);
+  ctx.textAlign = "left";
+
+  // Table Header
+  let y = 136;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(PAD, y, W - PAD * 2, 40);
+  ctx.fillStyle = "#475569";
+  ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("ឈ្មោះសម្ភារៈ & លក្ខណៈ", PAD + 14, y + 26);
+  ctx.textAlign = "right";
+  ctx.fillText("ឯកតា", W - PAD - 205, y + 26);
+  ctx.fillText("តម្លៃ USD", W - PAD - 108, y + 26);
+  ctx.fillText("គិតជារៀល", W - PAD - 14, y + 26);
+  ctx.textAlign = "left";
+  y += 40;
+
+  visible.forEach((m, idx) => {
+    const rH = rowHeights[idx];
+    if (idx % 2 === 1) {
+      ctx.fillStyle = "#fafafa";
+      ctx.fillRect(PAD, y, W - PAD * 2, rH);
+    }
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(PAD, y + rH);
+    ctx.lineTo(W - PAD, y + rH);
+    ctx.stroke();
+
+    const price = getTierPrice(m, tier);
+    const secBrief = showSections ? formatSectionsBrief(m, tier) : "";
+    const title = `${idx + 1}. ${m.name}${m.spec ? ` (${m.spec})` : ""}`;
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(title, PAD + 14, y + 26, W - PAD * 2 - 275);
+
+    if (secBrief) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = '500 12px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(secBrief, PAD + 14, y + 48, W - PAD * 2 - 275);
+    }
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#475569";
+    ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(m.base_unit || "", W - PAD - 205, y + 27);
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "800 15.5px system-ui, sans-serif";
+    ctx.fillText(fmt(price), W - PAD - 108, y + 27);
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(fmtKHR(price, rate), W - PAD - 14, y + 27);
+    ctx.textAlign = "left";
+    y += rH;
+  });
+
+  // Footer
+  ctx.fillStyle = "#64748b";
+  ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  const moreTxt =
+    materials.length > visible.length
+      ? ` (បង្ហាញ ${visible.length}/${materials.length} មុខ — ប្រើ Print A4 សម្រាប់បញ្ជីពេញ)`
+      : "";
+  ctx.fillText(
+    `${info.nameKm} • 📞 ${info.phone}${moreTxt}`,
+    W / 2,
+    H - 26,
+  );
+  ctx.textAlign = "left";
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return { shared: false, downloaded: false };
+  const fileName = `sokleang-depot-pricelist-${tier}-${new Date().toISOString().slice(0, 10)}.png`;
+
+  try {
+    const file = new File([blob], fileName, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `${info.nameEn} — Price List`,
+        text: `តារាងតម្លៃសម្ភារៈ ${info.nameKm} (${tierLabel})`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return { shared: false, downloaded: false };
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { shared: false, downloaded: true };
+}

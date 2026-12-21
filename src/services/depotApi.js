@@ -4,7 +4,9 @@ import { supabase } from "./supabase";
 import { adminApi } from "./adminApi";
 import { recordAdminActivity } from "../utils/security";
 import {
+  allocateFifoPayment,
   applyDeliveryTripToOrderItems,
+  computeDepotReturnPlan,
   computeWeightedAverageCost,
   DEFAULT_PREY_VENG_ZONE_FEES,
   generateDepotDocId,
@@ -42,8 +44,8 @@ function saveLocalExpenses(list) {
 export function loadLocalDeliveryZones() {
   try {
     const raw = JSON.parse(localStorage.getItem(LOCAL_ZONES_KEY) || "null");
-    if (raw && typeof raw === "object") {
-      return { ...DEFAULT_PREY_VENG_ZONE_FEES, ...raw };
+    if (raw && typeof raw === "object" && Object.keys(raw).length > 0) {
+      return raw;
     }
   } catch {
     // Ignore storage error
@@ -292,8 +294,10 @@ export const depotApi = {
       }
 
       const zonesMerged =
-        zonesRes?.value && typeof zonesRes.value === "object"
-          ? { ...DEFAULT_PREY_VENG_ZONE_FEES, ...zonesRes.value }
+        zonesRes?.value &&
+        typeof zonesRes.value === "object" &&
+        Object.keys(zonesRes.value).length > 0
+          ? zonesRes.value
           : loadLocalDeliveryZones();
       saveLocalDeliveryZones(zonesMerged);
 
@@ -914,14 +918,148 @@ export const depotApi = {
   },
 
   // ==========================================================================
-  // PREY VENG DISTRICT DELIVERY FEE ZONES
+  // DELIVERY FEE ZONES (CUSTOMIZABLE PLACES / COMMUNES / DISTRICTS)
   // ==========================================================================
   async saveDeliveryZones(zonesMap, actorEmail = "") {
-    const clean = { ...DEFAULT_PREY_VENG_ZONE_FEES, ...(zonesMap || {}) };
+    const clean =
+      zonesMap && typeof zonesMap === "object" && Object.keys(zonesMap).length > 0
+        ? zonesMap
+        : { ...DEFAULT_PREY_VENG_ZONE_FEES };
+    if (!clean.other) {
+      clean.other = { ...DEFAULT_PREY_VENG_ZONE_FEES.other };
+    }
     saveLocalDeliveryZones(clean);
     memCache.deliveryZones = clean;
     const res = await adminApi.updateSetting("depot_delivery_zones", clean, actorEmail);
     return { zones: clean, synced: Boolean(res?.success) };
+  },
+
+  async recordContractorLumpSumPayment({
+    unpaidOrders = [],
+    amountUsd = 0,
+    paymentMethod = "cash",
+    referenceNote = "",
+    actorEmail = "",
+  }) {
+    const plan = allocateFifoPayment(unpaidOrders, amountUsd);
+    if (!plan.allocations.length) {
+      return {
+        settledCount: 0,
+        appliedUsd: 0,
+        totalPaidUsd: 0,
+        allocations: [],
+        error: new Error("No unpaid balance to settle"),
+      };
+    }
+    const settled = [];
+    let appliedUsd = 0;
+    for (const step of plan.allocations) {
+      const { error } = await depotApi.recordPayment({
+        order: step.order,
+        amountUsd: step.applyUsd,
+        paymentMethod,
+        referenceNote: referenceNote || "បង់សរុប FIFO (Lump-Sum)",
+        actorEmail,
+      });
+      if (error) {
+        return {
+          settledCount: settled.length,
+          appliedUsd,
+          totalPaidUsd: appliedUsd,
+          allocations: settled,
+          error,
+        };
+      }
+      settled.push(step);
+      appliedUsd = round2(appliedUsd + step.applyUsd);
+    }
+    return {
+      settledCount: settled.length,
+      appliedUsd,
+      totalPaidUsd: appliedUsd,
+      allocations: settled,
+      error: null,
+    };
+  },
+
+  // ==========================================================================
+  // MATERIAL RETURN / CREDIT NOTE (RESTOCKS INVENTORY + ADJUSTS DEBT / REFUND)
+  // ==========================================================================
+  async processMaterialReturn({
+    order,
+    returnQtyMap = {},
+    refundMethod = "cash",
+    reason = "",
+    actorEmail = "",
+  }) {
+    if (!order?.id) return { data: null, error: new Error("Missing order") };
+    const plan = computeDepotReturnPlan(order, returnQtyMap);
+    if (!plan.returnedLines.length) {
+      return { data: null, error: new Error("Select at least 1 item quantity to return") };
+    }
+
+    try {
+      const returnSummaryText = plan.returnedLines
+        .map((l) => `${l.name} ×${l.qty_returned} ${l.sale_unit}`)
+        .join(", ");
+      const tag = `[សងទំនិញ -$${plan.totalCreditUsd.toFixed(2)}: ${returnSummaryText}${reason.trim() ? ` • ${reason.trim()}` : ""}]`;
+      const nextNotes = [order.notes, tag].filter(Boolean).join(" | ").slice(0, 500);
+
+      const isDeliveredOrPickup =
+        order.delivery_status === "delivered" || order.delivery_status === "pickup";
+      const nextStatus = plan.isFullReturn
+        ? "voided"
+        : plan.nextBalanceDueUsd <= 0.009 && isDeliveredOrPickup
+          ? "completed"
+          : order.status;
+
+      const { data: updatedOrder, error: ordErr } = await supabase
+        .from("depot_orders")
+        .update({
+          items: plan.updatedItems,
+          subtotal_usd: plan.nextSubtotalUsd,
+          total_usd: plan.nextTotalUsd,
+          paid_usd: plan.nextPaidUsd,
+          status: nextStatus,
+          notes: nextNotes,
+        })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (ordErr) throw ordErr;
+
+      // Restore exact base units returned into Depot inventory
+      await Promise.all(
+        plan.stockRestorations.map((s) =>
+          adjustMaterialStock(s.material_id, +Number(s.delta_base_qty)),
+        ),
+      );
+
+      // If cash/bank was refunded back to the customer, record a negative refund row in depot_payments
+      if (plan.cashRefundUsd > 0.009) {
+        await supabase.from("depot_payments").insert([
+          {
+            order_id: order.id,
+            customer_id: order.customer_id || null,
+            customer_name: order.customer_name || "",
+            amount_usd: -plan.cashRefundUsd,
+            payment_method: refundMethod === "bank" ? "bank" : "cash",
+            reference_note: `សងប្រាក់វិញ (Return Refund)${reason.trim() ? `: ${reason.trim()}` : ""}`,
+            recorded_by: actorEmail || "",
+          },
+        ]);
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Depot] Return on ${order.id} (-$${plan.totalCreditUsd.toFixed(2)}, restocked ${plan.returnedLines.length} item(s))`,
+        actorEmail,
+      );
+      return { data: { order: updatedOrder, plan }, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
   },
 
   // ==========================================================================

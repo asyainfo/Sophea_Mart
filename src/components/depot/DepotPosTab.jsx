@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiSearch,
@@ -17,12 +17,15 @@ import {
   FiPlay,
   FiBluetooth,
   FiEdit3,
+  FiCamera,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
 import CambodiaLocationPicker from "./CambodiaLocationPicker";
 import DepotKhqrModal from "./DepotKhqrModal";
 import DriverPickListModal from "./DriverPickListModal";
+
+const BarcodeScanner = lazy(() => import("../scanner/BarcodeScanner"));
 import {
   computeDepotLineItem,
   computeDepotOrderTotals,
@@ -138,6 +141,17 @@ export default function DepotPosTab({
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [sharingPng, setSharingPng] = useState(false);
 
+  // Fast Smartphone Camera Barcode Scanner (lazy-loaded!)
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanNotice, setScanNotice] = useState("");
+  const scanNoticeTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (scanNoticeTimerRef.current) clearTimeout(scanNoticeTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     const onStatus = (ev) => {
       setBtStatus(ev?.detail || getPrinterStatus());
@@ -238,6 +252,51 @@ export default function DepotPosTab({
     triggerToast?.(
       isKm ? `បានបន្ថែម "${line.name}" ចូលកន្ត្រក!` : `Added "${line.name}" to cart!`,
       "success",
+    );
+  };
+
+  const handleBarcodeScanned = (rawCode) => {
+    const clean = String(rawCode || "").trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+
+    const exactSku = materials.find(
+      (m) => m.is_active !== false && m.sku && String(m.sku).trim().toLowerCase() === lower,
+    );
+    const partialMatch =
+      exactSku ||
+      materials.find(
+        (m) =>
+          m.is_active !== false &&
+          ((m.sku && String(m.sku).toLowerCase().includes(lower)) ||
+            String(m.name || "").toLowerCase() === lower),
+      );
+
+    if (partialMatch) {
+      addToCart(partialMatch);
+      const unitP =
+        priceTier === "contractor"
+          ? Number(partialMatch.contractor_price_usd || partialMatch.retail_price_usd || 0)
+          : Number(partialMatch.retail_price_usd || 0);
+      const msg = `✓ +1 ${partialMatch.name} (${fmt(unitP)})`;
+      setScanNotice(msg);
+      if (scanNoticeTimerRef.current) clearTimeout(scanNoticeTimerRef.current);
+      scanNoticeTimerRef.current = setTimeout(() => setScanNotice(""), 2200);
+      triggerToast?.(msg, "success");
+      return;
+    }
+
+    // Not found in catalog: close scanner, prefill search so user can 1-tap "+ Custom Item"
+    setScannerOpen(false);
+    setScanNotice("");
+    setSearch(clean);
+    setCatFilter("all");
+    setMobileView("catalog");
+    triggerToast?.(
+      isKm
+        ? `រកមិនឃើញកូដ "${clean}" ក្នុងបញ្ជីស្តុកទេ — អាចចុច «+ ទំនិញផ្សេង» ដើម្បីលក់ភ្លាមៗ!`
+        : `Barcode "${clean}" not in catalog — tap "+ Custom Item" to sell immediately.`,
+      "warning",
     );
   };
 
@@ -639,6 +698,13 @@ export default function DepotPosTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            small
+            onClick={() => setScannerOpen(true)}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
+            <FiCamera size={14} /> {isKm ? "ស្កេនកូដ" : "Scan Barcode"}
+          </Button>
           <Button small variant="secondary" onClick={() => openCustomItemModal("")}>
             <FiEdit3 size={14} /> {isKm ? "+ ទំនិញផ្សេង" : "+ Custom Item"}
           </Button>
@@ -739,34 +805,45 @@ export default function DepotPosTab({
             mobileView === "cart" ? "hidden lg:block" : "block"
           }`}
         >
-          {/* Search + Category Pills */}
+          {/* Search + Fast Camera Scan + Category Pills */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 space-y-2.5 shadow-sm">
-            <div className="relative">
-              <FiSearch
-                size={15}
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder={
-                  isKm
-                    ? "ស្វែងរក ដែកគោល, សោ, លួស, ស៊ីម៉ង់ត៍ ឬស្កេន SKU..."
-                    : "Search nails, locks, wire, cement or scan SKU..."
-                }
-                className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-sm outline-none focus:border-slate-900 dark:focus:border-slate-400"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  <FiX size={15} />
-                </button>
-              )}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <FiSearch
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={handleSearchKeyDown}
+                  placeholder={
+                    isKm
+                      ? "ស្វែងរក ដែកគោល, ទុយោ, សោ ឬស្កេន SKU..."
+                      : "Search nails, pipes, locks or scan SKU..."
+                  }
+                  className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-sm outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <FiX size={15} />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                aria-label={isKm ? "ស្កេនបាកូដ" : "Scan Barcode"}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.97] dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 font-extrabold text-xs flex items-center gap-1.5 shrink-0 transition cursor-pointer"
+              >
+                <FiCamera size={16} />
+                <span className="hidden sm:inline">{isKm ? "ស្កេនកូដ" : "Scan"}</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scroll">
@@ -1669,6 +1746,24 @@ export default function DepotPosTab({
         onOrderUpdated={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
+
+      {/* Lazy-Loaded Continuous Smartphone Barcode Scanner */}
+      <Suspense fallback={null}>
+        {scannerOpen && (
+          <BarcodeScanner
+            continuous
+            brandTitle="SOKLEANG"
+            brandAccent="DEPOT"
+            brandAccentColor="#f59e0b"
+            lastScanNotice={scanNotice}
+            onScanSuccess={handleBarcodeScanned}
+            onClose={() => {
+              setScannerOpen(false);
+              setScanNotice("");
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

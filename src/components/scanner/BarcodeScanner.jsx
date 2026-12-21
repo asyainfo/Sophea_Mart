@@ -10,10 +10,12 @@ const SCANNER_CONFIG = {
   disableFlip: true,
   formatsToSupport: [
     Html5QrcodeSupportedFormats.CODE_128,
+    Html5QrcodeSupportedFormats.CODE_39,
     Html5QrcodeSupportedFormats.EAN_13,
     Html5QrcodeSupportedFormats.EAN_8,
     Html5QrcodeSupportedFormats.UPC_A,
     Html5QrcodeSupportedFormats.UPC_E,
+    Html5QrcodeSupportedFormats.QR_CODE,
   ],
 };
 
@@ -122,25 +124,37 @@ const stopScannerSafe = async (scanner) => {
 };
 
 // --- Main Component ---
-const BarcodeScanner = ({ onClose, onScanSuccess }) => {
+const BarcodeScanner = ({
+  onClose,
+  onScanSuccess,
+  continuous = false,
+  brandTitle = "SOPHEA",
+  brandAccent = "MART",
+  brandAccentColor = "#3b82f6",
+  lastScanNotice = "",
+}) => {
   const { t } = useTranslation();
 
   const [isInitializing, setIsInitializing] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [errorType, setErrorType] = useState("");
+  const [scanCount, setScanCount] = useState(0);
 
   const scannerRef = useRef(null);
   const isProcessingRef = useRef(false);
+  const lastScanRef = useRef({ code: "", at: 0 });
   const isMountedRef = useRef(true);
   const onScanSuccessRef = useRef(onScanSuccess);
   const onCloseRef = useRef(onClose);
+  const continuousRef = useRef(continuous);
 
   // Keep callback refs fresh so parent re-renders never restart the camera hardware
   useEffect(() => {
     onScanSuccessRef.current = onScanSuccess;
     onCloseRef.current = onClose;
-  }, [onScanSuccess, onClose]);
+    continuousRef.current = continuous;
+  }, [onScanSuccess, onClose, continuous]);
 
   const handleClose = useCallback(() => {
     isMountedRef.current = false;
@@ -191,6 +205,23 @@ const BarcodeScanner = ({ onClose, onScanSuccess }) => {
         if (!cleanCode || isProcessingRef.current || !isMountedRef.current) {
           return;
         }
+
+        if (continuousRef.current) {
+          const now = Date.now();
+          if (
+            lastScanRef.current.code === cleanCode &&
+            now - lastScanRef.current.at < 1400
+          ) {
+            return;
+          }
+          lastScanRef.current = { code: cleanCode, at: now };
+          playBeepSound();
+          if (navigator.vibrate) navigator.vibrate(75);
+          setScanCount((c) => c + 1);
+          if (onScanSuccessRef.current) onScanSuccessRef.current(cleanCode);
+          return;
+        }
+
         isProcessingRef.current = true;
         setIsProcessing(true);
 
@@ -324,20 +355,57 @@ const BarcodeScanner = ({ onClose, onScanSuccess }) => {
         <p style={styles.instructionText}>
           {t("scanner.instruction", "Point camera at a barcode to scan")}
         </p>
+        {continuous && lastScanNotice && (
+          <div
+            style={{
+              marginTop: "14px",
+              padding: "8px 16px",
+              borderRadius: "999px",
+              background: "rgba(16, 185, 129, 0.92)",
+              color: "#fff",
+              fontSize: "13px",
+              fontWeight: 700,
+              maxWidth: "85vw",
+              textAlign: "center",
+            }}
+          >
+            {lastScanNotice}
+          </div>
+        )}
       </div>
 
       <div className="scanner-header-wrapper">
         <h2 style={styles.logo}>
-          SOPHEA <span style={{ color: "#3b82f6" }}>MART</span>
+          {brandTitle} <span style={{ color: brandAccentColor }}>{brandAccent}</span>
         </h2>
-        <button
-          type="button"
-          onClick={handleClose}
-          className="header-icon-btn"
-          aria-label="Close"
-        >
-          <FiX size={24} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          {continuous && scanCount > 0 && (
+            <button
+              type="button"
+              onClick={handleClose}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "999px",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontWeight: 800,
+                fontSize: "13px",
+                border: "none",
+                cursor: "pointer",
+              }}
+            >
+              Done ({scanCount})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleClose}
+            className="header-icon-btn"
+            aria-label="Close"
+          >
+            <FiX size={24} />
+          </button>
+        </div>
       </div>
 
       {renderStatusOverlay()}

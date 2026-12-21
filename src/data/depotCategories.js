@@ -153,15 +153,17 @@ export const DEPOT_CATEGORY_PRESETS = {
     ],
   },
   "ទុយោ & ប្រព័ន្ធទឹក": {
-    base_unit: "ដើម",
-    bulk_unit: "បាច់",
-    units_per_bulk: 10,
-    spec_hint: "Ø27 / Ø34 / Ø90 × 4m",
+    base_unit: "ម៉ែត្រ",
+    bulk_unit: "ដើម",
+    units_per_bulk: 4,
+    spec_hint: "Ø21 / Ø27 / Ø34 / Ø90 (កាត់ម៉ែត្រ ឬដើម 4m)",
     sections: [
-      { label: "១ ម៉ែត្រ (កាត់លក់)", factor: 0.25 },
-      { label: "កន្លះដើម (2m)", factor: 0.5 },
-      { label: "១ ដើម (4m)", factor: 1 },
-      { label: "១ បាច់ (10 ដើម)", factor: 10 },
+      { label: "កន្លះម៉ែត្រ (0.5m)", factor: 0.5 },
+      { label: "១ ម៉ែត្រ (1m)", factor: 1 },
+      { label: "១ ដើម (4m)", factor: 4 },
+      { label: "៥ ម៉ែត្រ (5m)", factor: 5 },
+      { label: "១០ ម៉ែត្រ (10m)", factor: 10 },
+      { label: "២០ ម៉ែត្រ (20m)", factor: 20 },
     ],
   },
   "សម្ភារៈអគ្គិសនី": {
@@ -221,6 +223,68 @@ export const KH_WEIGHT_SECTION_TEMPLATE = [
   { label: "១ គីឡូ (1 Kg)", factor: 1, markup: 1.0 },
   { label: "៥ គីឡូ (5 Kg)", factor: 5, markup: 0.96 },
 ];
+
+// Universal 1-Tap Measurement & Fraction Pricing Templates for ALL Depot Item Types
+export const DEPOT_QUICK_SECTION_TEMPLATES = {
+  weight: {
+    id: "weight",
+    km: "⚖️ ទម្ងន់ (1ខាំ / 0.5kg / 1kg)",
+    en: "⚖️ Weight (100g / 0.5kg / 1kg)",
+    base_unit: "គីឡូ",
+    sections: KH_WEIGHT_SECTION_TEMPLATE,
+  },
+  length: {
+    id: "length",
+    km: "📏 ប្រវែង (0.5m / 1m / 5m / 10m / 20m)",
+    en: "📏 Length (0.5m / 1m / 5m / 10m / 20m)",
+    base_unit: "ម៉ែត្រ",
+    sections: [
+      { label: "កន្លះម៉ែត្រ (0.5m)", factor: 0.5, markup: 1.15 },
+      { label: "១ ម៉ែត្រ (1m)", factor: 1, markup: 1.0 },
+      { label: "២ ម៉ែត្រ (2m)", factor: 2, markup: 1.0 },
+      { label: "៥ ម៉ែត្រ (5m)", factor: 5, markup: 0.98 },
+      { label: "១០ ម៉ែត្រ (10m)", factor: 10, markup: 0.95 },
+      { label: "២០ ម៉ែត្រ (20m)", factor: 20, markup: 0.92 },
+    ],
+  },
+  liquid: {
+    id: "liquid",
+    km: "🪣 លីត្រ / ធុង (1L / 3.5L / 5L / 18L)",
+    en: "🪣 Paint/Liquid (1L / 3.5L / 5L / 18L)",
+    base_unit: "លីត្រ",
+    sections: [
+      { label: "កំប៉ុង 1L", factor: 1, markup: 1.1 },
+      { label: "កំប៉ុង 3.5L (1 Gal)", factor: 3.5, markup: 1.0 },
+      { label: "ធុង 5L", factor: 5, markup: 0.98 },
+      { label: "ធុងធំ 18L", factor: 18, markup: 0.92 },
+    ],
+  },
+  volume: {
+    id: "volume",
+    km: "🚚 ម៉ែត្រគូប (1m³ / 2.5m³ / 5m³)",
+    en: "🚚 Volume (1m³ / 2.5m³ / 5m³)",
+    base_unit: "ម៉ែត្រគូប",
+    sections: [
+      { label: "១ បាវ (ច្រក)", factor: 0.04, markup: 1.6 },
+      { label: "១ ម៉ែត្រគូប (1m³)", factor: 1, markup: 1.0 },
+      { label: "កន្លះឡាន (1.5m³)", factor: 1.5, markup: 0.98 },
+      { label: "១ ឡានតូច (2.5m³)", factor: 2.5, markup: 0.96 },
+      { label: "១ ឡានបែន (5m³)", factor: 5, markup: 0.93 },
+    ],
+  },
+  count: {
+    id: "count",
+    km: "📦 ដុំ / ចំនួន (1 / 10 / 100 / 1,000)",
+    en: "📦 Pieces (1 / 10 / 100 / 1,000)",
+    base_unit: "ដុំ",
+    sections: [
+      { label: "១ ដុំ", factor: 1, markup: 1.0 },
+      { label: "១០ ដុំ", factor: 10, markup: 0.97 },
+      { label: "១០០ ដុំ", factor: 100, markup: 0.95 },
+      { label: "១,០០០ ដុំ", factor: 1000, markup: 0.92 },
+    ],
+  },
+};
 
 export function getDepotCategoryPreset(dbValue) {
   return DEPOT_CATEGORY_PRESETS[dbValue] || DEPOT_CATEGORY_PRESETS["ឧបករណ៍ជាង & ទូទៅ"];

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiUploadCloud,
@@ -6,6 +6,7 @@ import {
   FiPlus,
   FiTrash2,
   FiSliders,
+  FiCamera,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -13,9 +14,11 @@ import {
   DEPOT_CATEGORIES,
   DEPOT_BASE_UNITS,
   DEPOT_BULK_UNITS,
-  KH_WEIGHT_SECTION_TEMPLATE,
+  DEPOT_QUICK_SECTION_TEMPLATES,
   getDepotCategoryPreset,
 } from "../../data/depotCategories";
+
+const BarcodeScanner = lazy(() => import("../scanner/BarcodeScanner"));
 import { depotApi } from "../../services/depotApi";
 import { round2 } from "../../utils/depot";
 import { validateImageFile } from "../../utils/security";
@@ -76,6 +79,7 @@ export default function DepotMaterialFormModal({
   const [previewUrl, setPreviewUrl] = useState("");
   const previewRef = useRef(null);
   const [saving, setSaving] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const isEditing = Boolean(material?.id);
 
@@ -189,21 +193,23 @@ export default function DepotMaterialFormModal({
     );
   };
 
-  // 1-Click Cambodian Weight-Fraction Pricing (1 Kham 100g / 0.5 Kg / 1 Kg / 5 Kg with higher small-pack markup)
-  const handleLoadWeightFractionSections = () => {
+  // 1-Click Universal Measurement / Fraction Pricing Template (Weight, Length 0.5m–20m, Liquid, Volume, Pieces)
+  const handleLoadQuickTemplate = (template) => {
+    if (!template) return;
     const rBase = Number(form.retail_price_usd || 0);
     const cBase = Number(form.contractor_price_usd || rBase);
     const roundNice = (v) => (v > 0 ? Math.max(0.05, Math.ceil(v * 20) / 20) : 0);
-    setForm((prev) => ({ ...prev, base_unit: "គីឡូ" }));
+    setForm((prev) => ({ ...prev, base_unit: template.base_unit || prev.base_unit }));
     setSections(
-      KH_WEIGHT_SECTION_TEMPLATE.map((t, idx) => {
-        const r = rBase > 0 ? roundNice(rBase * t.factor * t.markup) : "";
+      (template.sections || []).map((t, idx) => {
+        const mk = Number(t.markup ?? 1);
+        const r = rBase > 0 ? roundNice(rBase * t.factor * mk) : "";
         const c =
           cBase > 0
-            ? roundNice(cBase * t.factor * (t.factor < 1 ? Math.max(1, t.markup - 0.05) : t.markup))
+            ? roundNice(cBase * t.factor * (t.factor < 1 ? Math.max(1, mk - 0.05) : mk))
             : "";
         return {
-          id: `wt-${Date.now()}-${idx}`,
+          id: `${template.id}-${Date.now()}-${idx}`,
           label: t.label,
           factor: String(t.factor),
           retail_usd: r !== "" ? String(round2(r)) : "",
@@ -211,6 +217,12 @@ export default function DepotMaterialFormModal({
           wholesale_usd: c !== "" ? String(round2(c)) : "",
         };
       }),
+    );
+    triggerToast?.(
+      isKm
+        ? `បានបញ្ចូលគំរូ៖ ${template.km}`
+        : `Applied template: ${template.en}`,
+      "info",
     );
   };
 
@@ -369,9 +381,10 @@ export default function DepotMaterialFormModal({
   const activePreset = getDepotCategoryPreset(form.category);
 
   return (
+    <>
     <Modal
       open={open}
-      onClose={() => !saving && onClose?.()}
+      onClose={() => !saving && !scannerOpen && onClose?.()}
       title={
         isEditing
           ? isKm
@@ -477,15 +490,25 @@ export default function DepotMaterialFormModal({
           </div>
           <div>
             <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-              {isKm ? "កូដទំនិញ / SKU" : "Item Code / SKU"}
+              {isKm ? "កូដទំនិញ / បាកូដ (SKU)" : "Item Code / Barcode"}
             </label>
-            <input
-              type="text"
-              value={form.sku}
-              onChange={(e) => setForm({ ...form, sku: e.target.value })}
-              placeholder="CM-50, SD-01, PN-18L"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono outline-none focus:border-amber-500"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={form.sku}
+                onChange={(e) => setForm({ ...form, sku: e.target.value })}
+                placeholder="CM-50, 8850123..."
+                className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono outline-none focus:border-amber-500"
+              />
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                title={isKm ? "ស្កេនបាកូដដោយកាមេរ៉ា" : "Scan Barcode with Camera"}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center shrink-0 transition cursor-pointer"
+              >
+                <FiCamera size={16} />
+              </button>
+            </div>
           </div>
           <div>
             <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
@@ -713,13 +736,13 @@ export default function DepotMaterialFormModal({
               <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <FiSliders size={13} />
                 {isKm
-                  ? "កំណត់តម្លៃតាមផ្នែក / ទំហំ / ទម្ងន់ (ឧ. 1m³, ឡាន, ធុង 18L, 1 តោន, សន្លឹក 4m)"
-                  : "Custom Section / Measurement Pricing (e.g. 1 m³, Truck, 18L Bucket, 1 Ton, 4m Sheet)"}
+                  ? "កំណត់តម្លៃតាមផ្នែក / ប្រវែង / ទម្ងន់ (ឧ. 0.5m–20m, 0.5kg/1kg, ធុង 18L, 1m³)"
+                  : "Custom Section / Measurement Pricing (e.g. 0.5m–20m, 0.5kg/1kg, 18L, 1m³)"}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isKm
-                  ? "អនុញ្ញាតឱ្យកំណត់តម្លៃដាច់ដោយឡែកសម្រាប់ខ្នាតនីមួយៗ ហើយពេលលក់ប្រព័ន្ធគណនា និងកាត់ស្តុកស្វ័យប្រវត្តិ។"
-                  : "Set exact prices per measurement section; invoices automatically convert & deduct base stock."}
+                  ? "ជ្រើសគំរូខ្នាតខាងក្រោម ឬបន្ថែមផ្នែកផ្ទាល់ខ្លួន — ពេលលក់ប្រព័ន្ធគណនា និងកាត់ស្តុកស្វ័យប្រវត្តិ។"
+                  : "Pick any measurement preset below or add custom rows; sales auto-convert & deduct base stock."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -727,17 +750,9 @@ export default function DepotMaterialFormModal({
                 type="button"
                 small
                 variant="secondary"
-                onClick={handleLoadWeightFractionSections}
-              >
-                {isKm ? "⚖️ ១ខាំ / 0.5kg / 1kg" : "⚖️ 100g / 0.5kg / 1kg"}
-              </Button>
-              <Button
-                type="button"
-                small
-                variant="secondary"
                 onClick={handleLoadCategoryPresetSections}
               >
-                {isKm ? "⚡ យកគំរូតាមប្រភេទ" : "⚡ Category Preset"}
+                {isKm ? "⚡ គំរូតាមប្រភេទ" : "⚡ Category Preset"}
               </Button>
               {sections.length > 0 && retailNum > 0 && (
                 <Button
@@ -753,6 +768,20 @@ export default function DepotMaterialFormModal({
                 <FiPlus size={13} /> {isKm ? "បន្ថែមផ្នែក" : "Add Section"}
               </Button>
             </div>
+          </div>
+
+          {/* 1-Tap Quick Measurement Presets (Weight, Length 0.5m–20m, Paint/Liquid, Volume m³, Pieces) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {Object.values(DEPOT_QUICK_SECTION_TEMPLATES).map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => handleLoadQuickTemplate(tpl)}
+                className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-900 hover:text-white dark:hover:bg-white dark:hover:text-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+              >
+                {isKm ? tpl.km : tpl.en}
+              </button>
+            ))}
           </div>
 
           {sections.length > 0 && (
@@ -900,5 +929,26 @@ export default function DepotMaterialFormModal({
         </div>
       </form>
     </Modal>
+
+    <Suspense fallback={null}>
+      {scannerOpen && (
+        <BarcodeScanner
+          brandTitle="SOKLEANG"
+          brandAccent="DEPOT"
+          brandAccentColor="#f59e0b"
+          onScanSuccess={(code) => {
+            const clean = String(code || "").trim();
+            setForm((prev) => ({ ...prev, sku: clean }));
+            setScannerOpen(false);
+            triggerToast?.(
+              isKm ? `📷 បានស្កេនកូដ៖ ${clean}` : `📷 Scanned SKU: ${clean}`,
+              "success",
+            );
+          }}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
+    </Suspense>
+    </>
   );
 }

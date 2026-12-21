@@ -635,6 +635,7 @@ export async function printBarcodeLabelsBluetooth(
   labels = [],
   {
     showStoreName = true,
+    storeName = "SOPHEA MART",
     showSize = true,
     showKhr = true,
     paperWidth = "58mm",
@@ -673,7 +674,7 @@ export async function printBarcodeLabelsBluetooth(
 
     if (showStoreName) {
       ctx.font = `800 15px ${fontFamily}`;
-      ctx.fillText("SOPHEA MART", cx, cy);
+      ctx.fillText(storeName || "SOPHEA MART", cx, cy);
       cy += 20;
     }
 
@@ -1119,6 +1120,7 @@ export function printBarcodeSheetSystem({
   labels = [],
   labelWidth = "40x30", // "40x30" | "50x30" | "58mm" | "shelf" | "compact"
   showStoreName = true,
+  storeName = "SOPHEA MART",
   showSize = true,
   showKhr = true,
   renderedImages = new Map(),
@@ -1139,7 +1141,7 @@ export function printBarcodeSheetSystem({
       const dataUrl = renderedImages.get(code) || "";
       return `
         <div class="label-card">
-          ${showStoreName ? `<div class="store">SOPHEA MART</div>` : ""}
+          ${showStoreName ? `<div class="store">${escapePrintHtml(storeName || "SOPHEA MART")}</div>` : ""}
           <div class="name">${escapePrintHtml(product?.name || "Product")}</div>
           ${showSize && sizeStr ? `<div class="size">${escapePrintHtml(sizeStr)}</div>` : ""}
           <div class="price">

@@ -399,6 +399,8 @@ export function computeContractorAccountSummary(customer, orders = []) {
   let totalPaidUsd = 0;
   let unpaidCount = 0;
   let heldDeliveryCount = 0;
+  let oldestUnpaidMs = null;
+  let lastOrderAt = null;
 
   for (const o of customerOrders) {
     const tot = round2(Number(o.total_usd || 0));
@@ -406,6 +408,15 @@ export function computeContractorAccountSummary(customer, orders = []) {
     const bal = round2(Math.max(0, tot - paid));
     totalBilledUsd = round2(totalBilledUsd + tot);
     totalPaidUsd = round2(totalPaidUsd + paid);
+    const createdMs = o.created_at ? Date.parse(o.created_at) : NaN;
+    if (Number.isFinite(createdMs)) {
+      if (!lastOrderAt || createdMs > Date.parse(lastOrderAt)) {
+        lastOrderAt = o.created_at;
+      }
+      if (bal > 0.009 && (oldestUnpaidMs === null || createdMs < oldestUnpaidMs)) {
+        oldestUnpaidMs = createdMs;
+      }
+    }
     if (bal > 0.009) unpaidCount += 1;
     if (o.delivery_status === "pending" || o.delivery_status === "partial") {
       heldDeliveryCount += 1;
@@ -416,6 +427,10 @@ export function computeContractorAccountSummary(customer, orders = []) {
   const limit = Math.max(0, round2(Number(customer?.credit_limit_usd || 0)));
   const isOverLimit = limit > 0 && balanceDueUsd > limit;
   const limitUsagePct = limit > 0 ? Math.min(100, Math.round((balanceDueUsd / limit) * 100)) : 0;
+  const oldestUnpaidDays =
+    oldestUnpaidMs !== null && balanceDueUsd > 0.009
+      ? Math.max(0, Math.floor((Date.now() - oldestUnpaidMs) / (1000 * 60 * 60 * 24)))
+      : 0;
 
   return {
     ordersCount: customerOrders.length,
@@ -427,6 +442,8 @@ export function computeContractorAccountSummary(customer, orders = []) {
     creditLimitUsd: limit,
     isOverLimit,
     limitUsagePct,
+    oldestUnpaidDays,
+    lastOrderAt,
   };
 }
 
@@ -469,23 +486,66 @@ export const DEFAULT_PREY_VENG_ZONE_FEES = {
 };
 
 /**
- * Looks up configured delivery truck fee ($ USD) by district code or matched Khmer/English district name.
+ * Looks up configured delivery truck fee ($ USD) across custom nearby places (villages,
+ * communes, markets, custom zones) AND districts. Most specific custom place match wins first,
+ * followed by district code, district name, and "other" fallback.
  */
 export function lookupDeliveryZoneFee(zoneFeesMap = {}, { districtCode = "", addressText = "" } = {}) {
-  const merged = { ...DEFAULT_PREY_VENG_ZONE_FEES, ...(zoneFeesMap || {}) };
-  if (districtCode && merged[districtCode]) {
+  const hasCustomMap = zoneFeesMap && typeof zoneFeesMap === "object" && Object.keys(zoneFeesMap).length > 0;
+  const activeZones = hasCustomMap ? zoneFeesMap : DEFAULT_PREY_VENG_ZONE_FEES;
+  const entries = Object.entries(activeZones).filter(([k, v]) => k !== "other" && v);
+
+  const cleanAddr = String(addressText || "").toLowerCase();
+
+  // 1. Check custom / specific local place names first (e.g. commune, village, nearby market)
+  // Custom keys (non-4-digit district codes) are prioritized over broad district matches!
+  if (cleanAddr) {
+    const sortedBySpecificity = [...entries].sort(([kA, a], [kB, b]) => {
+      const aIsDistrictCode = /^\d{4}$/.test(kA);
+      const bIsDistrictCode = /^\d{4}$/.test(kB);
+      if (aIsDistrictCode !== bIsDistrictCode) return aIsDistrictCode ? 1 : -1;
+      return String(b.nameKm || "").length - String(a.nameKm || "").length;
+    });
+
+    for (const [code, entry] of sortedBySpecificity) {
+      if (/^\d{4}$/.test(code)) continue; // District codes checked in step 2/3
+      const tokens = [entry.nameKm, entry.nameEn, entry.matchText]
+        .filter(Boolean)
+        .flatMap((t) => String(t).split(/[,/|]+/))
+        .map((t) =>
+          t
+            .replace(/^(ភូមិ|ឃុំ|សង្កាត់|ស្រុក|ក្រុង|ខេត្ត)\s*/g, "")
+            .replace(/\s*\(.*\)$/, "")
+            .trim()
+            .toLowerCase(),
+        )
+        .filter((t) => t.length >= 2);
+
+      if (tokens.some((tok) => cleanAddr.includes(tok))) {
+        return {
+          feeUsd: Math.max(0, round2(Number(entry.feeUsd ?? 0))),
+          zoneLabel: entry.nameKm || entry.nameEn || code,
+          matchedKey: code,
+        };
+      }
+    }
+  }
+
+  // 2. Exact district code match (e.g. "1401" Ba Phnum)
+  if (districtCode && activeZones[districtCode]) {
+    const hit = activeZones[districtCode];
     return {
-      feeUsd: Math.max(0, round2(Number(merged[districtCode].feeUsd ?? 0))),
-      zoneLabel: merged[districtCode].nameKm || merged[districtCode].nameEn || districtCode,
+      feeUsd: Math.max(0, round2(Number(hit.feeUsd ?? 0))),
+      zoneLabel: hit.nameKm || hit.nameEn || districtCode,
       matchedKey: districtCode,
     };
   }
-  const cleanAddr = String(addressText || "").toLowerCase();
+
+  // 3. District name substring match from addressText
   if (cleanAddr) {
-    for (const [code, entry] of Object.entries(merged)) {
-      if (code === "other" || !entry) continue;
+    for (const [code, entry] of entries) {
       const kmKey = String(entry.nameKm || "")
-        .replace(/^(ស្រុក|ក្រុង)\s*/g, "")
+        .replace(/^(ភូមិ|ឃុំ|សង្កាត់|ស្រុក|ក្រុង)\s*/g, "")
         .replace(/\s*\(.*\)$/, "")
         .trim()
         .toLowerCase();
@@ -502,9 +562,11 @@ export function lookupDeliveryZoneFee(zoneFeesMap = {}, { districtCode = "", add
       }
     }
   }
+
+  const fallback = activeZones.other || DEFAULT_PREY_VENG_ZONE_FEES.other;
   return {
-    feeUsd: Math.max(0, round2(Number(merged.other?.feeUsd ?? 0))),
-    zoneLabel: merged.other?.nameKm || "Other",
+    feeUsd: Math.max(0, round2(Number(fallback?.feeUsd ?? 0))),
+    zoneLabel: fallback?.nameKm || "Other",
     matchedKey: "other",
   };
 }
@@ -633,5 +695,334 @@ export function createCustomDepotLineItem({
     line_total_usd: round2(cleanQty * cleanPrice),
     line_cost_usd: 0,
     is_below_cost: false,
+  };
+}
+
+/**
+ * Allocates a lump-sum contractor payment across multiple unpaid invoices using FIFO
+ * (oldest unpaid invoice settled first), returning exact per-order payment amounts.
+ */
+export function allocateFifoPayment(unpaidOrders = [], totalPayUsd = 0) {
+  let remaining = Math.max(0, round2(Number(totalPayUsd || 0)));
+  if (remaining <= 0.009) {
+    return { appliedUsd: 0, unappliedUsd: 0, allocations: [] };
+  }
+
+  const sorted = [...(unpaidOrders || [])].sort(
+    (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0),
+  );
+
+  const allocations = [];
+  let appliedUsd = 0;
+  for (const order of sorted) {
+    if (remaining <= 0.009) break;
+    const due = round2(Math.max(0, Number(order.total_usd || 0) - Number(order.paid_usd || 0)));
+    if (due <= 0.009) continue;
+    const applyUsd = round2(Math.min(due, remaining));
+    if (applyUsd > 0) {
+      const remainingAfterUsd = round2(Math.max(0, due - applyUsd));
+      allocations.push({
+        order,
+        orderId: order.id,
+        applyUsd,
+        remainingAfterUsd,
+        willSettle: remainingAfterUsd <= 0.009,
+      });
+      appliedUsd = round2(appliedUsd + applyUsd);
+      remaining = round2(Math.max(0, remaining - applyUsd));
+    }
+  }
+  return { appliedUsd, unappliedUsd: remaining, allocations };
+}
+
+/**
+ * Computes comprehensive period-filtered Depot financial analytics (P&L, Cash vs KHQR,
+ * daily trend series, Top 5 materials, Top 5 contractors) purely in memory (0 DB queries).
+ */
+export function computeDepotAnalytics({
+  orders = [],
+  payments = [],
+  expenses = [],
+  period = "all", // "today" | "7d" | "month" | "custom_month" | "all"
+  selectedMonth = "", // "YYYY-MM"
+  todayKey = "",
+  toDateKey = (v) => String(v || "").slice(0, 10),
+} = {}) {
+  const refToday = todayKey || new Date().toISOString().slice(0, 10);
+  const currentMonth = refToday.slice(0, 7);
+  const targetMonth = selectedMonth || currentMonth;
+
+  const sevenDaysAgo = (() => {
+    const d = new Date(`${refToday}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 6);
+    return d.toISOString().slice(0, 10);
+  })();
+
+  const inRange = (dateStr) => {
+    const k = toDateKey(dateStr);
+    if (!k) return period === "all";
+    if (period === "all") return true;
+    if (period === "today") return k === refToday;
+    if (period === "7d") return k >= sevenDaysAgo && k <= refToday;
+    if (period === "month") return k.slice(0, 7) === currentMonth;
+    if (period === "custom_month") return k.slice(0, 7) === targetMonth;
+    return true;
+  };
+
+  const periodInvoices = (orders || []).filter(
+    (o) => o.doc_type === "invoice" && o.status !== "voided" && inRange(o.created_at),
+  );
+  const periodPayments = (payments || []).filter((p) => inRange(p.created_at));
+  const periodExpenses = (expenses || []).filter((e) =>
+    inRange(e.expense_date || e.created_at),
+  );
+
+  let salesUsd = 0;
+  let costUsd = 0;
+  let deliveryFeesUsd = 0;
+  let discountsUsd = 0;
+  const matMap = new Map();
+  const custMap = new Map();
+  const dailyMap = new Map();
+
+  const touchDay = (k) => {
+    if (!dailyMap.has(k)) {
+      dailyMap.set(k, { date: k, sales: 0, profit: 0, expenses: 0 });
+    }
+    return dailyMap.get(k);
+  };
+
+  for (const o of periodInvoices) {
+    const tot = round2(Number(o.total_usd || 0));
+    const paid = round2(Number(o.paid_usd || 0));
+    const bal = round2(Math.max(0, tot - paid));
+    const deliv = round2(Number(o.delivery_fee_usd || 0));
+    const disc = round2(Number(o.discount_usd || 0));
+
+    const orderCost = round2(
+      (o.items || []).reduce((s, it) => {
+        const baseQty =
+          it?.base_qty_ordered != null
+            ? Number(it.base_qty_ordered)
+            : Number(it?.qty_ordered || 0) * Math.max(0.001, Number(it?.conversion || 1));
+        return s + baseQty * Math.max(0, Number(it?.base_cost_usd || 0));
+      }, 0),
+    );
+
+    salesUsd = round2(salesUsd + tot);
+    costUsd = round2(costUsd + orderCost);
+    deliveryFeesUsd = round2(deliveryFeesUsd + deliv);
+    discountsUsd = round2(discountsUsd + disc);
+
+    const dk = toDateKey(o.created_at);
+    if (dk) {
+      const bucket = touchDay(dk);
+      bucket.sales = round2(bucket.sales + tot);
+      bucket.profit = round2(bucket.profit + (tot - orderCost));
+    }
+
+    // Aggregate top materials
+    for (const it of o.items || []) {
+      const mKey = String(it.material_id || it.name || "other");
+      const prev = matMap.get(mKey) || {
+        key: mKey,
+        name: it.name || "Material",
+        baseUnit: it.base_unit || it.sale_unit || "",
+        revenueUsd: 0,
+        profitUsd: 0,
+        baseQty: 0,
+        linesCount: 0,
+      };
+      const lineRev = Number(it.line_total_usd || 0);
+      const lineBaseQty =
+        it?.base_qty_ordered != null
+          ? Number(it.base_qty_ordered)
+          : Number(it?.qty_ordered || 0) * Math.max(0.001, Number(it?.conversion || 1));
+      const lineCost = lineBaseQty * Math.max(0, Number(it?.base_cost_usd || 0));
+      prev.revenueUsd = round2(prev.revenueUsd + lineRev);
+      prev.profitUsd = round2(prev.profitUsd + (lineRev - lineCost));
+      prev.baseQty = round2(prev.baseQty + lineBaseQty);
+      prev.linesCount += 1;
+      matMap.set(mKey, prev);
+    }
+
+    // Aggregate top customers / contractors
+    const cKey = o.customer_id ? `id:${o.customer_id}` : `name:${o.customer_name || "Walk-in"}`;
+    const cPrev = custMap.get(cKey) || {
+      key: cKey,
+      name: o.customer_name || "អតិថិជនទូទៅ",
+      phone: o.customer_phone || "",
+      ordersCount: 0,
+      billedUsd: 0,
+      unpaidUsd: 0,
+    };
+    if (!cPrev.phone && o.customer_phone) cPrev.phone = o.customer_phone;
+    cPrev.ordersCount += 1;
+    cPrev.billedUsd = round2(cPrev.billedUsd + tot);
+    cPrev.unpaidUsd = round2(cPrev.unpaidUsd + bal);
+    custMap.set(cKey, cPrev);
+  }
+
+  let collectedUsd = 0;
+  let cashUsd = 0;
+  let bankUsd = 0;
+  for (const p of periodPayments) {
+    const amt = round2(Number(p.amount_usd || 0));
+    collectedUsd = round2(collectedUsd + amt);
+    if (p.payment_method === "bank") bankUsd = round2(bankUsd + amt);
+    else cashUsd = round2(cashUsd + amt);
+  }
+
+  let expensesUsd = 0;
+  for (const e of periodExpenses) {
+    const amt = round2(Number(e.amount_usd || 0));
+    expensesUsd = round2(expensesUsd + amt);
+    const dk = toDateKey(e.expense_date || e.created_at);
+    if (dk) {
+      const bucket = touchDay(dk);
+      bucket.expenses = round2(bucket.expenses + amt);
+    }
+  }
+
+  const grossProfitUsd = round2(salesUsd - costUsd);
+  const netProfitUsd = round2(grossProfitUsd - expensesUsd);
+  const grossMarginPct = salesUsd > 0 ? Math.round((grossProfitUsd / salesUsd) * 1000) / 10 : 0;
+
+  const dailySeries = [...dailyMap.values()]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-14)
+    .map((d) => ({
+      ...d,
+      label: d.date.slice(5), // MM-DD
+      net: round2(d.profit - d.expenses),
+    }));
+
+  const topMaterials = [...matMap.values()]
+    .sort((a, b) => b.revenueUsd - a.revenueUsd)
+    .slice(0, 6);
+
+  const topCustomers = [...custMap.values()]
+    .sort((a, b) => b.billedUsd - a.billedUsd)
+    .slice(0, 6);
+
+  return {
+    invoicesCount: periodInvoices.length,
+    salesUsd,
+    costUsd,
+    deliveryFeesUsd,
+    discountsUsd,
+    grossProfitUsd,
+    grossMarginPct,
+    expensesUsd,
+    netProfitUsd,
+    collectedUsd,
+    cashUsd,
+    bankUsd,
+    dailySeries,
+    topMaterials,
+    topCustomers,
+  };
+}
+
+/**
+ * Computes a Cambodian Construction Depot Material Return / Credit Note plan.
+ * Supports partial & fractional returns (e.g. leftover cement bags, rebar bars, tiles):
+ *  - Clamps each line's return qty to (qty_ordered - qty_returned)
+ *  - Converts exact sale-unit return qty into base_qty to restore into depot stock
+ *  - Automatically applies credit against unpaid invoice balance FIRST, then calculates cash/bank refund
+ *    for any excess credit so paid_usd never exceeds the new order total.
+ */
+export function computeDepotReturnPlan(order, returnQtyMap = {}) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const updatedItems = [];
+  const returnedLines = [];
+  const stockRestorations = [];
+  let totalCreditUsd = 0;
+  let totalRemainingOrderQty = 0;
+
+  items.forEach((it, idx) => {
+    const ordered = round2(Number(it.qty_ordered || 0));
+    const prevReturned = round2(Number(it.qty_returned || 0));
+    const maxReturnable = round2(Math.max(0, ordered - prevReturned));
+    const rawReq = Number(returnQtyMap[idx] ?? 0);
+    const qtyReturn = round2(
+      Math.min(maxReturnable, Math.max(0, Number.isFinite(rawReq) ? rawReq : 0)),
+    );
+    const conv = Math.max(0.0001, Number(it.conversion || 1));
+    const unitPrice = Math.max(0, Number(it.unit_price_usd || 0));
+    const creditUsd = round2(qtyReturn * unitPrice);
+    const baseReturn = round2(qtyReturn * conv);
+
+    const nextReturned = round2(prevReturned + qtyReturn);
+    const nextNetQty = round2(Math.max(0, ordered - nextReturned));
+    const nextBaseNetQty = round2(nextNetQty * conv);
+    const nextLineTotal = round2(nextNetQty * unitPrice);
+    const nextBaseReturned = round2(Number(it.base_qty_returned || 0) + baseReturn);
+
+    totalRemainingOrderQty = round2(totalRemainingOrderQty + nextNetQty);
+
+    updatedItems.push({
+      ...it,
+      qty_ordered: nextNetQty,
+      base_qty_ordered: nextBaseNetQty,
+      qty_delivered: Math.min(round2(Number(it.qty_delivered || 0)), nextNetQty),
+      base_qty_delivered: Math.min(round2(Number(it.base_qty_delivered || 0)), nextBaseNetQty),
+      qty_returned: nextReturned,
+      base_qty_returned: nextBaseReturned,
+      line_total_usd: nextLineTotal,
+      line_cost_usd: round2(nextBaseNetQty * Math.max(0, Number(it.base_cost_usd || 0))),
+    });
+
+    if (qtyReturn > 0.0001) {
+      totalCreditUsd = round2(totalCreditUsd + creditUsd);
+      returnedLines.push({
+        index: idx,
+        material_id: it.material_id || null,
+        name: it.name || "Material",
+        spec: it.spec || "",
+        sale_unit: it.sale_unit || it.base_unit || "",
+        base_unit: it.base_unit || it.sale_unit || "",
+        qty_returned: qtyReturn,
+        base_qty_returned: baseReturn,
+        unit_price_usd: unitPrice,
+        credit_usd: creditUsd,
+      });
+      if (it.material_id && baseReturn > 0) {
+        stockRestorations.push({
+          material_id: it.material_id,
+          delta_base_qty: baseReturn,
+        });
+      }
+    }
+  });
+
+  const oldTotalUsd = round2(Number(order?.total_usd || 0));
+  const oldSubtotalUsd = round2(Number(order?.subtotal_usd ?? oldTotalUsd));
+  const oldPaidUsd = round2(Number(order?.paid_usd || 0));
+  const oldBalanceUsd = round2(Math.max(0, oldTotalUsd - oldPaidUsd));
+
+  // Cap total credit so order total never goes below $0
+  const effectiveCreditUsd = round2(Math.min(oldTotalUsd, totalCreditUsd));
+  const nextSubtotalUsd = round2(Math.max(0, oldSubtotalUsd - effectiveCreditUsd));
+  const nextTotalUsd = round2(Math.max(0, oldTotalUsd - effectiveCreditUsd));
+
+  // Credit reduces unpaid balance first; any remainder becomes cash/bank refund to customer
+  const debtReducedUsd = round2(Math.min(oldBalanceUsd, effectiveCreditUsd));
+  const cashRefundUsd = round2(Math.max(0, effectiveCreditUsd - debtReducedUsd));
+  const nextPaidUsd = round2(Math.max(0, oldPaidUsd - cashRefundUsd));
+  const nextBalanceDueUsd = round2(Math.max(0, nextTotalUsd - nextPaidUsd));
+
+  return {
+    updatedItems,
+    returnedLines,
+    stockRestorations,
+    totalCreditUsd: effectiveCreditUsd,
+    nextSubtotalUsd,
+    nextTotalUsd,
+    nextPaidUsd,
+    nextBalanceDueUsd,
+    debtReducedUsd,
+    cashRefundUsd,
+    isFullReturn: totalRemainingOrderQty <= 0.0001 && returnedLines.length > 0,
   };
 }

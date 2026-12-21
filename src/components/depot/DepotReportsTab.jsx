@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiBarChart2,
@@ -12,19 +12,37 @@ import {
   FiCheckCircle,
   FiPlus,
   FiTrash2,
+  FiPrinter,
+  FiDownload,
+  FiCalendar,
+  FiTrendingUp,
+  FiAward,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import {
+  computeDepotAnalytics,
   computeDepotExpenseTotals,
   DEPOT_EXPENSE_CATEGORIES,
   getDepotStockHealth,
   round2,
 } from "../../utils/depot";
-import { formatDepotDailyClosingTelegram } from "../../utils/depotPrinter";
+import {
+  formatDepotDailyClosingTelegram,
+  printDepotFinancialReport,
+} from "../../utils/depotPrinter";
 import { sendTelegramDetailed } from "../../services/telegram";
 import { depotApi } from "../../services/depotApi";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { toCambodiaDateKey, formatCambodiaDateTime } from "../../utils/product";
+import { sanitizeCsvCell } from "../../utils/security";
+
+const DepotAnalyticsChart = lazy(() => import("./DepotAnalyticsChart"));
+
+function fmtSignedUsd(val) {
+  const n = Number(val || 0);
+  if (Math.abs(n) < 0.005) return fmt(0);
+  return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);
+}
 
 export default function DepotReportsTab({
   materials = [],
@@ -45,6 +63,8 @@ export default function DepotReportsTab({
   const [settlingReceiptId, setSettlingReceiptId] = useState(null);
 
   const todayKey = useMemo(() => toCambodiaDateKey(new Date()), []);
+  const [period, setPeriod] = useState("month"); // "today" | "7d" | "month" | "custom_month" | "all"
+  const [selectedMonth, setSelectedMonth] = useState(() => todayKey.slice(0, 7));
 
   // Quick Operating Expense Form (Fuel / Loading Labor / Truck Maintenance)
   const [expCategory, setExpCategory] = useState(DEPOT_EXPENSE_CATEGORIES[0].km);
@@ -54,14 +74,35 @@ export default function DepotReportsTab({
   const [savingExp, setSavingExp] = useState(false);
   const [deletingExpId, setDeletingExpId] = useState(null);
 
+  const periodLabel = useMemo(() => {
+    if (period === "today") return isKm ? `ថ្ងៃនេះ (${todayKey})` : `Today (${todayKey})`;
+    if (period === "7d") return isKm ? "៧ ថ្ងៃចុងក្រោយ" : "Last 7 Days";
+    if (period === "month") return isKm ? `ខែនេះ (${todayKey.slice(0, 7)})` : `This Month (${todayKey.slice(0, 7)})`;
+    if (period === "custom_month") return isKm ? `ខែ ${selectedMonth}` : `Month ${selectedMonth}`;
+    return isKm ? "ទិន្នន័យសរុបទាំងអស់" : "All Time";
+  }, [period, selectedMonth, todayKey, isKm]);
+
+  // Period-aware Executive P&L, Daily Chart, Top Materials & Top Contractors
+  const analytics = useMemo(
+    () =>
+      computeDepotAnalytics({
+        orders,
+        payments,
+        expenses,
+        period,
+        selectedMonth,
+        todayKey,
+        toDateKey: toCambodiaDateKey,
+      }),
+    [orders, payments, expenses, period, selectedMonth, todayKey],
+  );
+
+  // Live Today & Yard Balance Sheet stats (always live regardless of P&L period!)
   const stats = useMemo(() => {
     const activeInvoices = orders.filter(
       (o) => o.doc_type === "invoice" && o.status !== "voided",
     );
 
-    let totalSalesUsd = 0;
-    let totalCollectedUsd = 0;
-    let totalCostUsd = 0;
     let totalReceivablesUsd = 0;
     let todaySalesUsd = 0;
     let todayOrdersCount = 0;
@@ -72,17 +113,7 @@ export default function DepotReportsTab({
       const tot = round2(Number(o.total_usd || 0));
       const paid = round2(Number(o.paid_usd || 0));
       const bal = round2(Math.max(0, tot - paid));
-      totalSalesUsd = round2(totalSalesUsd + tot);
-      totalCollectedUsd = round2(totalCollectedUsd + paid);
       totalReceivablesUsd = round2(totalReceivablesUsd + bal);
-
-      const orderCost = (o.items || []).reduce((s, it) => {
-        const baseQty =
-          Number(it.base_qty_ordered || 0) ||
-          Number(it.qty_ordered || 0) * Math.max(1, Number(it.conversion || 1));
-        return s + baseQty * Number(it.base_cost_usd || 0);
-      }, 0);
-      totalCostUsd = round2(totalCostUsd + orderCost);
 
       if (toCambodiaDateKey(o.created_at) === todayKey) {
         todaySalesUsd = round2(todaySalesUsd + tot);
@@ -133,17 +164,10 @@ export default function DepotReportsTab({
     }
 
     const expTotals = computeDepotExpenseTotals(expenses, todayKey);
-    const grossProfitUsd = round2(totalSalesUsd - totalCostUsd);
-    const netProfitUsd = round2(grossProfitUsd - expTotals.totalExpensesUsd);
 
     return {
-      totalSalesUsd,
-      totalCollectedUsd,
-      totalCostUsd,
-      grossProfitUsd,
       totalExpensesUsd: expTotals.totalExpensesUsd,
       todayExpensesUsd: expTotals.todayExpensesUsd,
-      netProfitUsd,
       totalReceivablesUsd,
       todaySalesUsd,
       todayOrdersCount,
@@ -160,6 +184,48 @@ export default function DepotReportsTab({
       unpaidReceiptsCount,
     };
   }, [materials, orders, deliveries, payments, stockReceipts, expenses, todayKey]);
+
+  const handleExportReportCsv = () => {
+    const lines = [];
+    lines.push(["Section", "Metric / Name", "Qty / Count", "Amount USD", "Notes"].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Period", "", "", periodLabel].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Total Sales Revenue", analytics.invoicesCount, analytics.salesUsd.toFixed(2), "Active Invoices"].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Cost of Goods Sold", "", (-analytics.costUsd).toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Gross Profit", "", analytics.grossProfitUsd.toFixed(2), `Margin ${analytics.grossMarginPct}%`].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Operating Expenses", "", (-analytics.expensesUsd).toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Net Profit", "", analytics.netProfitUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Cash Collected", "", analytics.cashUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["P&L Summary", "Bank / KHQR Collected", "", analytics.bankUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["Balance Sheet", "Contractor Receivables", "", stats.totalReceivablesUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["Balance Sheet", "Yard Stock Cost Value", materials.length, stats.inventoryCostValueUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    lines.push(["Balance Sheet", "Supplier Payable", stats.unpaidReceiptsCount, stats.totalSupplierPayableUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    for (const m of analytics.topMaterials) {
+      lines.push(
+        ["Top Material", m.name, `${m.baseQty} ${m.baseUnit}`, m.revenueUsd.toFixed(2), `Gross Profit ${fmtSignedUsd(m.profitUsd)}`]
+          .map(sanitizeCsvCell)
+          .join(","),
+      );
+    }
+    for (const c of analytics.topCustomers) {
+      lines.push(
+        ["Top Contractor", c.name, `${c.ordersCount} invoices`, c.billedUsd.toFixed(2), `Due ${fmt(c.unpaidUsd)}`]
+          .map(sanitizeCsvCell)
+          .join(","),
+      );
+    }
+
+    const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sokleang-depot-pnl-${period === "custom_month" ? selectedMonth : todayKey}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    triggerToast?.(
+      isKm ? "បានទាញយករបាយការណ៍ P&L (CSV)!" : "Exported P&L report CSV!",
+      "success",
+    );
+  };
 
   const handleAddExpense = async (e) => {
     e.preventDefault();
@@ -270,6 +336,10 @@ export default function DepotReportsTab({
     }
   };
 
+  const topMatMax = Math.max(1, ...(analytics.topMaterials || []).map((m) => m.revenueUsd));
+  const totalColl = Math.max(0.01, analytics.cashUsd + analytics.bankUsd);
+  const cashPct = Math.round((analytics.cashUsd / totalColl) * 100);
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -283,12 +353,34 @@ export default function DepotReportsTab({
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? `សង្ខេបការលក់ បំណុលមេជាង វិក្កយបត្រត្រូវដឹក និងតម្លៃស្តុក (${todayKey} ភ្នំពេញ)`
-              : `Live sales, contractor receivables, pending deliveries & stock valuation (${todayKey} ICT)`}
+              ? `តារាងចំណេញ-ខាត (P&L) ក្រាហ្វិកប្រចាំថ្ងៃ សម្ភារៈលក់ដាច់ និងបំណុលការដ្ឋាន (${todayKey})`
+              : `Executive P&L statement, daily revenue chart, top materials & yard balance sheet (${todayKey} ICT)`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            small
+            variant="secondary"
+            onClick={() =>
+              printDepotFinancialReport({
+                periodLabel,
+                analytics,
+                stockStats: {
+                  stockCostValue: stats.inventoryCostValueUsd,
+                  materialsCount: materials.length,
+                  totalReceivablesUsd: stats.totalReceivablesUsd,
+                  totalSupplierPayable: stats.totalSupplierPayableUsd,
+                },
+                depotSettings,
+              })
+            }
+          >
+            <FiPrinter size={14} /> {isKm ? "ព្រីន A4 P&L" : "Print A4 P&L"}
+          </Button>
+          <Button small variant="secondary" onClick={handleExportReportCsv}>
+            <FiDownload size={14} /> CSV
+          </Button>
           <Button small variant="secondary" onClick={handleCopyDailyClosing}>
             {copiedTg ? <FiCheck size={14} /> : <FiCopy size={14} />}{" "}
             {copiedTg ? (isKm ? "បានចម្លង" : "Copied") : isKm ? "ចម្លង" : "Copy"}
@@ -300,7 +392,7 @@ export default function DepotReportsTab({
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
             <FiSend size={14} />{" "}
-            {isKm ? "ផ្ញើរបាយការណ៍ទៅ Telegram" : "Send Closing to Telegram"}
+            {isKm ? "ផ្ញើ Telegram" : "Send Telegram"}
           </Button>
         </div>
       </div>
@@ -311,7 +403,9 @@ export default function DepotReportsTab({
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
             {isKm ? `សកម្មភាពដេប៉ូថ្ងៃនេះ (${todayKey})` : `Today's Depot Activity (${todayKey})`}
           </div>
-          <div className="text-3xl font-black text-amber-400 mt-1">{fmt(stats.todaySalesUsd)}</div>
+          <div className="text-3xl font-black text-amber-400 mt-1 tabular-nums">
+            {fmt(stats.todaySalesUsd)}
+          </div>
           <div className="text-xs font-semibold text-slate-300">
             ≈ {fmtKHR(stats.todaySalesUsd)} • {stats.todayOrdersCount}{" "}
             {isKm ? "វិក្កយបត្រ" : "invoices"}
@@ -322,13 +416,13 @@ export default function DepotReportsTab({
             <div className="text-slate-400 text-[10.5px] font-bold">
               {isKm ? "ប្រមូលបានថ្ងៃនេះ" : "Collected Today"}
             </div>
-            <div className="text-base font-black">{fmt(stats.todayCollectedUsd)}</div>
+            <div className="text-base font-black tabular-nums">{fmt(stats.todayCollectedUsd)}</div>
           </div>
           <div className="px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/10">
             <div className="text-slate-400 text-[10.5px] font-bold">
               {isKm ? "សាច់ប្រាក់ / ធនាគារ" : "Cash / Bank"}
             </div>
-            <div className="text-sm font-extrabold">
+            <div className="text-sm font-extrabold tabular-nums">
               {fmt(stats.todayCashUsd)} / {fmt(stats.todayBankUsd)}
             </div>
           </div>
@@ -336,28 +430,81 @@ export default function DepotReportsTab({
             <div className="text-slate-400 text-[10.5px] font-bold">
               {isKm ? "ចំណាយដេប៉ូថ្ងៃនេះ" : "Expenses Today"}
             </div>
-            <div className="text-base font-black text-rose-300">
+            <div className="text-base font-black text-rose-300 tabular-nums">
               -{fmt(stats.todayExpensesUsd)}
             </div>
           </div>
         </div>
       </div>
 
-      {/* 4 Main KPI Cards */}
+      {/* Period / Month Selector Bar */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-bold text-slate-500 px-1 flex items-center gap-1.5">
+            <FiCalendar size={13} /> {isKm ? "ចន្លោះពេលរបាយការណ៍៖" : "Report Period:"}
+          </span>
+          {[
+            { id: "today", label: isKm ? "ថ្ងៃនេះ" : "Today" },
+            { id: "7d", label: isKm ? "៧ ថ្ងៃ" : "7 Days" },
+            { id: "month", label: isKm ? "ខែនេះ" : "This Month" },
+            { id: "all", label: isKm ? "ទាំងអស់" : "All Time" },
+          ].map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setPeriod(p.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                period === p.id
+                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-[11px] font-bold text-slate-400">
+            {isKm ? "ជ្រើសខែ៖" : "Pick Month:"}
+          </label>
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => {
+              const v = e.target.value;
+              setSelectedMonth(v);
+              setPeriod(v ? "custom_month" : "month");
+            }}
+            className={`px-2.5 py-1.5 rounded-xl border text-base sm:text-xs font-bold outline-none ${
+              period === "custom_month"
+                ? "border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white"
+                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300"
+            }`}
+          />
+        </div>
+      </div>
+
+      {/* 4 Main KPI Cards (Period Sales/Profit + Live Receivables/Deliveries/Stock) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>{isKm ? "ការលក់សរុប (Billed)" : "Total Sales Billed"}</span>
+            <span>{isKm ? "ការលក់ក្នុងចន្លោះពេល" : "Period Sales Billed"}</span>
             <FiDollarSign className="text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
-            {fmt(stats.totalSalesUsd)}
+          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
+            {fmt(analytics.salesUsd)}
           </div>
-          <div className="text-xs text-emerald-600 dark:text-emerald-400 font-bold mt-1">
-            {isKm ? "ចំណេញសុទ្ធ" : "Net Profit"}: {fmt(stats.netProfitUsd)}
-            {stats.totalExpensesUsd > 0 && (
+          <div
+            className={`text-xs font-bold mt-1 tabular-nums ${
+              analytics.netProfitUsd < 0
+                ? "text-rose-600 dark:text-rose-400"
+                : "text-emerald-600 dark:text-emerald-400"
+            }`}
+          >
+            {isKm ? "ចំណេញសុទ្ធ" : "Net Profit"}: {fmtSignedUsd(analytics.netProfitUsd)}
+            {analytics.expensesUsd > 0 && (
               <span className="text-slate-400 font-semibold ml-1">
-                ({isKm ? "ចំណាយ" : "Exp"} -{fmt(stats.totalExpensesUsd)})
+                ({isKm ? "ចំណាយ" : "Exp"} -{fmt(analytics.expensesUsd)})
               </span>
             )}
           </div>
@@ -368,7 +515,7 @@ export default function DepotReportsTab({
             <span>{isKm ? "បំណុលមេជាងមិនទាន់សង" : "Contractor Receivables"}</span>
             <FiAlertTriangle className="text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-2">
+          <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-2 tabular-nums">
             {fmt(stats.totalReceivablesUsd)}
           </div>
           <div className="text-xs text-slate-400 font-semibold mt-1">
@@ -381,7 +528,7 @@ export default function DepotReportsTab({
             <span>{isKm ? "វិក្កយបត្រត្រូវដឹកជញ្ជូន" : "Pending Deliveries"}</span>
             <FiTruck className="text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
+          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
             {stats.pendingDeliveriesCount} {isKm ? "វិក្កយបត្រ" : "orders"}
           </div>
           <div className="text-xs text-slate-400 font-semibold mt-1">
@@ -394,7 +541,7 @@ export default function DepotReportsTab({
             <span>{isKm ? "តម្លៃស្តុកក្នុងដេប៉ូ (Cost)" : "Yard Stock Value (Cost)"}</span>
             <FiPackage className="text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
+          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
             {fmt(stats.inventoryCostValueUsd)}
           </div>
           <div className="text-xs text-slate-400 font-semibold mt-1">
@@ -408,6 +555,239 @@ export default function DepotReportsTab({
         </div>
       </div>
 
+      {/* Executive Profit & Loss (P&L) Statement + Lazy Daily Trend Chart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left: Structured P&L Card */}
+        <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <FiTrendingUp className="text-slate-600 dark:text-slate-300" />
+                {isKm ? "តារាងចំណេញ-ខាត (P&L)" : "Profit & Loss Statement"}
+              </h3>
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                {periodLabel}
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  {isKm ? `ការលក់សរុប (${analytics.invoicesCount} វិក្កយបត្រ)` : `Sales Revenue (${analytics.invoicesCount} inv.)`}
+                </span>
+                <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
+                  {fmt(analytics.salesUsd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
+                <span className="text-slate-500">
+                  {isKm ? "ដក៖ ថ្លៃដើមទំនិញលក់ (COGS)" : "Less: Cost of Goods Sold"}
+                </span>
+                <span className="font-bold text-slate-700 dark:text-slate-300 tabular-nums">
+                  -{fmt(analytics.costUsd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-950">
+                <span className="font-extrabold text-slate-800 dark:text-slate-200">
+                  {isKm ? "ចំណេញដុល (Gross Profit)" : "Gross Profit"}{" "}
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px]">
+                    {analytics.grossMarginPct}%
+                  </span>
+                </span>
+                <span
+                  className={`font-black tabular-nums ${
+                    analytics.grossProfitUsd < 0
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-emerald-600 dark:text-emerald-400"
+                  }`}
+                >
+                  {fmtSignedUsd(analytics.grossProfitUsd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
+                <span className="text-slate-500">
+                  {isKm ? "ដក៖ ចំណាយប្រតិបត្តិការដេប៉ូ" : "Less: Operating Expenses"}
+                </span>
+                <span className="font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                  -{fmt(analytics.expensesUsd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <div className="text-sm font-black text-slate-900 dark:text-white">
+                    {isKm ? "ចំណេញសុទ្ធ (NET PROFIT)" : "NET PROFIT"}
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 font-semibold">
+                    {analytics.netProfitUsd < 0 ? "-" : ""}
+                    {fmtKHR(Math.abs(analytics.netProfitUsd))}
+                  </div>
+                </div>
+                <div
+                  className={`text-xl font-black tabular-nums ${
+                    analytics.netProfitUsd < 0
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-emerald-600 dark:text-emerald-400"
+                  }`}
+                >
+                  {fmtSignedUsd(analytics.netProfitUsd)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Cash vs Bank Collection Split Bar */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-[11px]">
+            <div className="flex items-center justify-between font-bold text-slate-500">
+              <span>{isKm ? "សាច់ប្រាក់ទទួលបានក្នុងចន្លោះពេល" : "Period Collections Split"}</span>
+              <span className="text-slate-900 dark:text-white font-extrabold tabular-nums">
+                {fmt(analytics.collectedUsd)}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+              <div
+                className="bg-slate-900 dark:bg-white h-full transition-all"
+                style={{ width: `${analytics.collectedUsd > 0 ? cashPct : 50}%` }}
+              />
+              <div
+                className="bg-emerald-500 h-full flex-1"
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-500 tabular-nums">
+              <span>💵 {isKm ? "សាច់ប្រាក់" : "Cash"}: {fmt(analytics.cashUsd)}</span>
+              <span>🏦 ABA / KHQR: {fmt(analytics.bankUsd)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Lazy-loaded Daily Trend Chart */}
+        <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {isKm ? "ក្រាហ្វិកការលក់ ចំណេញដុល និងចំណាយប្រចាំថ្ងៃ" : "Daily Sales, Gross Profit & Expenses"}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                {isKm ? "បង្ហាញ ១៤ ថ្ងៃចុងក្រោយក្នុងចន្លោះពេលដែលបានជ្រើស" : "Showing up to 14 active days in selected period"}
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-[10.5px] font-bold text-slate-500">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-sm bg-slate-900 dark:bg-slate-200" />
+                {isKm ? "លក់" : "Sales"}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                {isKm ? "ចំណេញដុល" : "Gross"}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                {isKm ? "ចំណាយ" : "Exp."}
+              </span>
+            </div>
+          </div>
+
+          <Suspense
+            fallback={
+              <div className="h-60 flex items-center justify-center text-xs text-slate-400">
+                {isKm ? "កំពុងដំណើរការក្រាហ្វិក..." : "Loading chart..."}
+              </div>
+            }
+          >
+            <DepotAnalyticsChart dailySeries={analytics.dailySeries} isKm={isKm} />
+          </Suspense>
+        </div>
+      </div>
+
+      {/* Top Selling Materials & Top Contractors Rankings */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Top 6 Materials */}
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <FiAward className="text-amber-500" />
+            {isKm ? "សម្ភារៈលក់ដាច់ជាងគេ (Top 6)" : "Top Selling Materials (Top 6)"}
+          </h3>
+          {analytics.topMaterials.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">
+              {isKm ? "មិនទាន់មានទិន្នន័យលក់ក្នុងចន្លោះពេលនេះទេ" : "No material sales in this period"}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {analytics.topMaterials.map((m, idx) => {
+                const pct = Math.max(6, Math.round((m.revenueUsd / topMatMax) * 100));
+                return (
+                  <div key={m.key} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 truncate font-bold text-slate-800 dark:text-slate-100">
+                        <span className="text-slate-400 mr-1.5">#{idx + 1}</span>
+                        {m.name}
+                      </div>
+                      <div className="shrink-0 text-right tabular-nums">
+                        <span className="font-black text-slate-900 dark:text-white">
+                          {fmt(m.revenueUsd)}
+                        </span>
+                        <span className="text-[10.5px] text-slate-400 ml-1.5">
+                          ({round2(m.baseQty)} {m.baseUnit})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-slate-900 dark:bg-white"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Top 6 Contractors / Customers */}
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <FiAward className="text-slate-600 dark:text-slate-300" />
+            {isKm ? "មេជាង / អតិថិជនទិញច្រើនជាងគេ (Top 6)" : "Top Contractors & Customers (Top 6)"}
+          </h3>
+          {analytics.topCustomers.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">
+              {isKm ? "មិនទាន់មានទិន្នន័យអតិថិជនក្នុងចន្លោះពេលនេះទេ" : "No customer orders in this period"}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {analytics.topCustomers.map((c, idx) => (
+                <div key={c.key} className="py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-white truncate">
+                      <span className="text-slate-400 mr-1.5">#{idx + 1}</span>
+                      {c.name}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500">
+                      {c.ordersCount} {isKm ? "វិក្កយបត្រ" : "invoices"}
+                      {c.phone ? ` • ${c.phone}` : ""}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <div className="font-black text-slate-900 dark:text-white">
+                      {fmt(c.billedUsd)}
+                    </div>
+                    {c.unpaidUsd > 0.009 ? (
+                      <div className="text-[10.5px] font-bold text-rose-600 dark:text-rose-400">
+                        {isKm ? "ជំពាក់" : "Due"}: {fmt(c.unpaidUsd)}
+                      </div>
+                    ) : (
+                      <div className="text-[10.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                        {isKm ? "ទូទាត់រួច" : "Settled"}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Daily Operating Expenses Quick Log (Fuel / Labor / Truck Maintenance) */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -415,8 +795,8 @@ export default function DepotReportsTab({
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <FiDollarSign className="text-slate-600 dark:text-slate-300" />
               {isKm
-                ? `ចំណាយប្រតិបត្តិការដេប៉ូ (សាំងឡាន / កម្មករ / ជួសជុល)`
-                : `Depot Operating Expenses (Fuel, Labor & Truck)`}
+                ? "ចំណាយប្រតិបត្តិការដេប៉ូ (សាំងឡាន / កម្មករ / ជួសជុល)"
+                : "Depot Operating Expenses (Fuel, Labor & Truck)"}
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {isKm
@@ -428,7 +808,7 @@ export default function DepotReportsTab({
             <div className="text-[10.5px] font-bold text-slate-500">
               {isKm ? "ចំណាយសរុបទាំងអស់" : "Total Operating Expenses"}
             </div>
-            <div className="text-lg font-black text-rose-600 dark:text-rose-400">
+            <div className="text-lg font-black text-rose-600 dark:text-rose-400 tabular-nums">
               -{fmt(stats.totalExpensesUsd)}
             </div>
           </div>
@@ -439,7 +819,7 @@ export default function DepotReportsTab({
           <select
             value={expCategory}
             onChange={(e) => setExpCategory(e.target.value)}
-            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-bold outline-none"
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
           >
             {DEPOT_EXPENSE_CATEGORIES.map((c) => (
               <option key={c.id} value={c.km}>
@@ -455,20 +835,20 @@ export default function DepotReportsTab({
             value={expAmount}
             onChange={(e) => setExpAmount(e.target.value)}
             placeholder={isKm ? "ទឹកប្រាក់ ($)" : "Amount ($)"}
-            className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-extrabold outline-none"
+            className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-extrabold outline-none"
           />
           <input
             type="text"
             value={expDesc}
             onChange={(e) => setExpDesc(e.target.value)}
             placeholder={isKm ? "បរិយាយ (ឧ. ចាក់ម៉ាស៊ូតឡាន 2.5T...)" : "Description (e.g. Diesel for 2.5T truck)"}
-            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs outline-none"
           />
           <input
             type="date"
             value={expDate}
             onChange={(e) => setExpDate(e.target.value)}
-            className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+            className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs outline-none"
           />
           <Button
             type="submit"
@@ -503,7 +883,7 @@ export default function DepotReportsTab({
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-black text-rose-600 dark:text-rose-400">
+                  <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
                     -{fmt(exp.amount_usd)}
                   </span>
                   <button
@@ -543,7 +923,7 @@ export default function DepotReportsTab({
               {isKm ? "ជំពាក់រោងចក្រសរុប" : "Total Supplier Payable"}
             </div>
             <div
-              className={`text-lg font-black ${
+              className={`text-lg font-black tabular-nums ${
                 stats.totalSupplierPayableUsd > 0
                   ? "text-rose-600 dark:text-rose-400"
                   : "text-emerald-600 dark:text-emerald-400"
@@ -605,7 +985,7 @@ export default function DepotReportsTab({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
                         <div className="font-extrabold text-slate-900 dark:text-white">
                           {fmt(total)}
                         </div>
@@ -616,7 +996,7 @@ export default function DepotReportsTab({
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         {rem > 0.009 ? (
                           <div className="inline-flex items-center gap-2">
-                            <span className="font-black text-rose-600 dark:text-rose-400">
+                            <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
                               {fmt(rem)}
                             </span>
                             <Button

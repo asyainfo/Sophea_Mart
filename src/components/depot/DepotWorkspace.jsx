@@ -204,6 +204,7 @@ export default function DepotWorkspace({
       {resolvedTab === "materials" && (
         <DepotMaterialsTab
           materials={state.materials}
+          depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
           onReload={loadDepotData}
@@ -228,6 +229,7 @@ export default function DepotWorkspace({
         <DepotContractorsTab
           customers={state.customers}
           orders={state.orders}
+          payments={state.payments}
           depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}

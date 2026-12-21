@@ -48,11 +48,15 @@ import {
   computeDepotExpenseTotals,
   buildRepeatOrderItems,
   createCustomDepotLineItem,
+  allocateFifoPayment,
+  computeDepotAnalytics,
+  computeDepotReturnPlan,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
   getDepotCategoryLabel,
   KH_WEIGHT_SECTION_TEMPLATE,
+  DEPOT_QUICK_SECTION_TEMPLATES,
 } from "../src/data/depotCategories.js";
 import { DEPOT_STARTER_CATALOG } from "../src/data/depotStarterCatalog.js";
 import {
@@ -1002,4 +1006,208 @@ test("Depot POS fractional weight pricing (1 Kham / 0.5kg / 1kg) & 12-category s
   );
   assert.ok(posSrc.includes("handleParkCart") && posSrc.includes("handleResumeHeldCart"));
   assert.ok(posSrc.includes("handlePrintBluetoothSale") && posSrc.includes("mobileView"));
+});
+
+test("Length presets (0.5m-20m), custom nearby delivery places, FIFO debt settlement, P&L analytics & POS barcode scanner", () => {
+  // 1. Universal measurement templates include Length 0.5m / 1m / 2m / 5m / 10m / 20m for plumbing/pipes
+  assert.ok(DEPOT_QUICK_SECTION_TEMPLATES.length);
+  const lengthFactors = DEPOT_QUICK_SECTION_TEMPLATES.length.sections.map((s) => s.factor);
+  assert.deepEqual(lengthFactors, [0.5, 1, 2, 5, 10, 20]);
+  assert.equal(DEPOT_QUICK_SECTION_TEMPLATES.length.base_unit, "ម៉ែត្រ");
+  assert.ok(DEPOT_QUICK_SECTION_TEMPLATES.weight && DEPOT_QUICK_SECTION_TEMPLATES.liquid);
+  assert.ok(DEPOT_QUICK_SECTION_TEMPLATES.volume && DEPOT_QUICK_SECTION_TEMPLATES.count);
+
+  // 2. Custom nearby commune matches BEFORE parent district & deleted districts fall back cleanly
+  const customZones = {
+    "cm-140201": { nameKm: "ឃុំដូនកឹង", nameEn: "Doun Koeng", feeUsd: 3 },
+    "1402": { nameKm: "ស្រុកកំចាយមារ", nameEn: "Kamchay Mear", feeUsd: 15 },
+    other: { nameKm: "តំបន់ផ្សេងៗ", nameEn: "Other", feeUsd: 20 },
+  };
+  const nearHit = lookupDeliveryZoneFee(customZones, {
+    districtCode: "1402",
+    addressText: "ភូមិខ្សាយផល់ហ៊ុប, ឃុំដូនកឹង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+  });
+  assert.equal(nearHit.feeUsd, 3);
+  assert.equal(nearHit.matchedKey, "cm-140201");
+
+  // Deleted district ("1410" removed) should NOT silently match Prey Veng Krong default $5
+  const deletedHit = lookupDeliveryZoneFee(customZones, {
+    districtCode: "1410",
+    addressText: "ក្រុងព្រៃវែង",
+  });
+  assert.equal(deletedHit.matchedKey, "other");
+  assert.equal(deletedHit.feeUsd, 20);
+
+  // 3. FIFO lump-sum contractor debt settlement pays oldest unpaid invoice first
+  const fifo = allocateFifoPayment(
+    [
+      { id: "DP-NEW", created_at: "2026-12-18T10:00:00Z", total_usd: 100, paid_usd: 0 },
+      { id: "DP-OLD", created_at: "2026-12-10T10:00:00Z", total_usd: 80, paid_usd: 30 },
+    ],
+    90,
+  );
+  assert.equal(fifo.appliedUsd, 90);
+  assert.equal(fifo.allocations.length, 2);
+  assert.equal(fifo.allocations[0].orderId, "DP-OLD");
+  assert.equal(fifo.allocations[0].applyUsd, 50);
+  assert.equal(fifo.allocations[0].willSettle, true);
+  assert.equal(fifo.allocations[1].orderId, "DP-NEW");
+  assert.equal(fifo.allocations[1].applyUsd, 40);
+  assert.equal(fifo.allocations[1].remainingAfterUsd, 60);
+
+  // 4. Period-aware Depot P&L analytics & Top Materials / Top Contractors ranking
+  const an = computeDepotAnalytics({
+    orders: [
+      {
+        id: "DP-1",
+        doc_type: "invoice",
+        status: "active",
+        customer_id: 1,
+        customer_name: "Asya",
+        created_at: "2026-12-18T03:00:00Z",
+        total_usd: 100,
+        paid_usd: 60,
+        items: [
+          {
+            material_id: 10,
+            name: "PVC Pipe Ø27",
+            base_unit: "ម៉ែត្រ",
+            base_qty_ordered: 20,
+            base_cost_usd: 2.5,
+            line_total_usd: 100,
+          },
+        ],
+      },
+      {
+        id: "DP-NOV",
+        doc_type: "invoice",
+        status: "active",
+        customer_id: 2,
+        customer_name: "Old Month",
+        created_at: "2026-11-15T03:00:00Z",
+        total_usd: 500,
+        paid_usd: 500,
+        items: [],
+      },
+    ],
+    payments: [
+      { amount_usd: 40, payment_method: "cash", created_at: "2026-12-18T03:00:00Z" },
+      { amount_usd: 20, payment_method: "bank", created_at: "2026-12-18T03:05:00Z" },
+    ],
+    expenses: [
+      { amount_usd: 80, expense_date: "2026-12-18", category: "Fuel" },
+    ],
+    period: "custom_month",
+    selectedMonth: "2026-12",
+    todayKey: "2026-12-18",
+  });
+  assert.equal(an.invoicesCount, 1);
+  assert.equal(an.salesUsd, 100);
+  assert.equal(an.costUsd, 50);
+  assert.equal(an.grossProfitUsd, 50);
+  assert.equal(an.grossMarginPct, 50);
+  assert.equal(an.expensesUsd, 80);
+  assert.equal(an.netProfitUsd, -30);
+  assert.equal(an.cashUsd, 40);
+  assert.equal(an.bankUsd, 20);
+  assert.equal(an.topMaterials[0].name, "PVC Pipe Ø27");
+  assert.equal(an.topMaterials[0].profitUsd, 50);
+  assert.equal(an.topCustomers[0].name, "Asya");
+  assert.equal(an.topCustomers[0].unpaidUsd, 40);
+
+  // 5. BarcodeScanner is lazy-loaded in BOTH DepotPosTab & DepotMaterialFormModal
+  const posSrc2 = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    "utf8",
+  );
+  const matFormSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotMaterialFormModal.jsx"),
+    "utf8",
+  );
+  assert.ok(posSrc2.includes('import("../scanner/BarcodeScanner")'));
+  assert.ok(posSrc2.includes("handleBarcodeScanned"));
+  assert.ok(matFormSrc.includes('import("../scanner/BarcodeScanner")'));
+  assert.ok(matFormSrc.includes("DEPOT_QUICK_SECTION_TEMPLATES"));
+});
+
+test("Material Return accounting (restock, debt credit & cash refund), Hardware Bin Barcodes & Daily Price List export", () => {
+  // 1. Partial return reduces unpaid balance FIRST, then computes exact cash refund
+  const order = {
+    id: "DP-RET-1",
+    subtotal_usd: 150,
+    total_usd: 150,
+    paid_usd: 100, // unpaid balance = $50
+    items: [
+      {
+        material_id: 11,
+        name: "Camel Cement 50kg",
+        sale_unit: "បាវ",
+        base_unit: "បាវ",
+        conversion: 1,
+        qty_ordered: 20,
+        qty_delivered: 20,
+        base_qty_ordered: 20,
+        unit_price_usd: 5,
+        base_cost_usd: 4.2,
+        line_total_usd: 100,
+      },
+      {
+        material_id: 22,
+        name: "PVC Pipe Ø27",
+        sale_unit: "៥ ម៉ែត្រ (5m)",
+        base_unit: "ម៉ែត្រ",
+        conversion: 5,
+        qty_ordered: 5,
+        qty_delivered: 5,
+        base_qty_ordered: 25,
+        unit_price_usd: 10,
+        base_cost_usd: 1.5,
+        line_total_usd: 50,
+      },
+    ],
+  };
+
+  // Return 10 bags cement ($50) + 2 sections of 5m pipe ($20, 10m base stock) = $70 total credit
+  // Unpaid was $50 -> debtReducedUsd = $50, cashRefundUsd = $20, new total = $80, new paid = $80, new balance = $0
+  const plan = computeDepotReturnPlan(order, { 0: 10, 1: 2 });
+  assert.equal(plan.totalCreditUsd, 70);
+  assert.equal(plan.debtReducedUsd, 50);
+  assert.equal(plan.cashRefundUsd, 20);
+  assert.equal(plan.nextTotalUsd, 80);
+  assert.equal(plan.nextPaidUsd, 80);
+  assert.equal(plan.nextBalanceDueUsd, 0);
+  assert.equal(plan.isFullReturn, false);
+  assert.deepEqual(plan.stockRestorations, [
+    { material_id: 11, delta_base_qty: 10 },
+    { material_id: 22, delta_base_qty: 10 },
+  ]);
+
+  // 2. Over-return clamping never restores more than ordered qty and marks full return cleanly
+  const overPlan = computeDepotReturnPlan(order, { 0: 999, 1: 999 });
+  assert.equal(overPlan.totalCreditUsd, 150);
+  assert.equal(overPlan.nextTotalUsd, 0);
+  assert.equal(overPlan.nextPaidUsd, 0);
+  assert.equal(overPlan.cashRefundUsd, 100);
+  assert.equal(overPlan.isFullReturn, true);
+
+  // 3. Depot printer uses valid printHtmlIsolated params (never stale bodyHtml) & exports Return Slip + Price List
+  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.equal(printerSrc.includes("bodyHtml:"), false);
+  assert.ok(printerSrc.includes("export function printDepotReturnSlip"));
+  assert.ok(printerSrc.includes("export function printDepotPriceList"));
+  assert.ok(printerSrc.includes("export async function shareOrDownloadDepotPriceListImage"));
+  assert.ok(printerSrc.includes("export function formatDepotPriceListText"));
+
+  // 4. Lazy-loaded modals wired cleanly in DepotMaterialsTab & DepotInvoicesTab
+  const matTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    "utf8",
+  );
+  const invTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"),
+    "utf8",
+  );
+  assert.ok(matTabSrc.includes('import("./DepotBarcodeLabelsModal")'));
+  assert.ok(matTabSrc.includes('import("./DepotPriceListModal")'));
+  assert.ok(invTabSrc.includes('import("./DepotReturnModal")'));
 });

@@ -17,35 +17,25 @@ import {
   FiImage,
 } from "react-icons/fi";
 import Button from "../ui/Button";
+import DepotDeliveryZonesEditor from "./DepotDeliveryZonesEditor";
 import {
   DEFAULT_DEPOT_SETTINGS,
   normalizeDepotSettings,
 } from "../../utils/depotSettings";
 import { DEFAULT_PREY_VENG_ZONE_FEES, round2 } from "../../utils/depot";
 import { buildDynamicKhqr, parseKhqrString } from "../../utils/khqr";
-import { fmtKHR } from "../../utils/currency";
 import { validateImageFile } from "../../utils/security";
 import { normalizeImageUrl } from "../../utils/product";
 import { depotApi } from "../../services/depotApi";
 import { sendTelegramDetailed } from "../../services/telegram";
 import { DEPOT_VEHICLES } from "../../data/depotCategories";
 
-const ORDERED_ZONE_CODES = [
-  "1410",
-  "1413",
-  "1411",
-  "1401",
-  "1408",
-  "1407",
-  "1405",
-  "1404",
-  "1412",
-  "1403",
-  "1402",
-  "1409",
-  "1406",
-  "other",
-];
+function initZonesDraft(deliveryZones) {
+  if (deliveryZones && typeof deliveryZones === "object" && Object.keys(deliveryZones).length > 0) {
+    return { ...deliveryZones };
+  }
+  return { ...DEFAULT_PREY_VENG_ZONE_FEES };
+}
 
 export default function DepotSettingsTab({
   depotSettings,
@@ -65,10 +55,7 @@ export default function DepotSettingsTab({
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
   const [draft, setDraft] = useState(() => normalizeDepotSettings(depotSettings));
-  const [zonesDraft, setZonesDraft] = useState(() => ({
-    ...DEFAULT_PREY_VENG_ZONE_FEES,
-    ...(deliveryZones || {}),
-  }));
+  const [zonesDraft, setZonesDraft] = useState(() => initZonesDraft(deliveryZones));
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingZones, setSavingZones] = useState(false);
   const [importingQr, setImportingQr] = useState(false);
@@ -91,10 +78,7 @@ export default function DepotSettingsTab({
   }, [depotSettings]);
 
   useEffect(() => {
-    setZonesDraft({
-      ...DEFAULT_PREY_VENG_ZONE_FEES,
-      ...(deliveryZones || {}),
-    });
+    setZonesDraft(initZonesDraft(deliveryZones));
   }, [deliveryZones]);
 
   const khqrPreview = buildDynamicKhqr({
@@ -261,21 +245,26 @@ export default function DepotSettingsTab({
     setSavingZones(true);
     try {
       const cleaned = {};
-      for (const code of ORDERED_ZONE_CODES) {
-        const base = DEFAULT_PREY_VENG_ZONE_FEES[code];
-        const cur = zonesDraft[code] || base;
+      for (const [code, cur] of Object.entries(zonesDraft || {})) {
+        if (!cur || typeof cur !== "object") continue;
+        const nameKm = String(cur.nameKm || "").trim();
+        const nameEn = String(cur.nameEn || nameKm).trim();
+        if (!nameKm && code !== "other") continue;
         cleaned[code] = {
-          nameKm: base.nameKm,
-          nameEn: base.nameEn,
+          nameKm: nameKm || DEFAULT_PREY_VENG_ZONE_FEES.other.nameKm,
+          nameEn: nameEn || DEFAULT_PREY_VENG_ZONE_FEES.other.nameEn,
           feeUsd: Math.max(0, round2(Number(cur.feeUsd || 0))),
         };
+      }
+      if (!cleaned.other) {
+        cleaned.other = { ...DEFAULT_PREY_VENG_ZONE_FEES.other };
       }
       const res = await depotApi.saveDeliveryZones(cleaned, actorEmail);
       onZonesUpdated?.(res.zones);
       triggerToast?.(
         isKm
-          ? "បានរក្សាទុកតារាងថ្លៃដឹកតាមស្រុករួចរាល់!"
-          : "Saved Prey Veng delivery zone fees!",
+          ? "បានរក្សាទុកតារាងថ្លៃដឹកតាមទីតាំងរួចរាល់!"
+          : "Saved custom delivery fee places!",
         "success",
       );
     } finally {
@@ -771,89 +760,44 @@ export default function DepotSettingsTab({
         )}
       </section>
 
-      {/* 4. Prey Veng District Delivery Zone Fees */}
+      {/* 4. Customizable Delivery Fee Places (Nearby Communes, Villages & Districts) */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <FiMapPin size={15} />
               {isKm
-                ? "៤. តារាងថ្លៃដឹកជញ្ជូនតាមស្រុក — ខេត្តព្រៃវែង"
-                : "4. Prey Veng District Delivery Fee Rates"}
+                ? "៤. តារាងថ្លៃដឹកជញ្ជូនតាមទីតាំង (អាចបន្ថែម/ប្តូរ/លុបឃុំ ភូមិ ឬស្រុកបានសេរី)"
+                : "4. Customizable Delivery Fee Places (Local Communes, Villages & Districts)"}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isKm
-                ? "ពេលជ្រើសស្រុក/ភូមិលើវិក្កយបត្រ ប្រព័ន្ធនឹងបំពេញថ្លៃដឹកដោយស្វ័យប្រវត្តិ"
-                : "Automatically fills delivery fee when selecting a Prey Veng district on any invoice"}
+                ? "បន្ថែមទីតាំងជិតដេប៉ូ (ឧ. ឃុំ ភូមិ ផ្សារ ឬស្រុកជិតខាង) កែឈ្មោះ ឬលុបស្រុកឆ្ងាយចេញ — ប្រព័ន្ធបំពេញថ្លៃដឹកស្វ័យប្រវត្តិលើវិក្កយបត្រ"
+                : "Add nearby communes/villages/markets, rename places, or remove far districts — auto-matches on invoices & POS"}
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              small
-              variant="secondary"
-              onClick={() => setZonesDraft({ ...DEFAULT_PREY_VENG_ZONE_FEES })}
-            >
-              <FiRotateCcw size={13} /> {isKm ? "លំនាំដើម" : "Reset"}
-            </Button>
-            <Button
-              small
-              disabled={savingZones}
-              onClick={handleSaveZones}
-              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
-            >
-              <FiCheck size={13} />{" "}
-              {savingZones
-                ? isKm
-                  ? "កំពុងរក្សាទុក..."
-                  : "Saving..."
-                : isKm
-                  ? "រក្សាទុកតារាងថ្លៃដឹក"
-                  : "Save Fees"}
-            </Button>
-          </div>
+          <Button
+            small
+            disabled={savingZones}
+            onClick={handleSaveZones}
+            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
+            <FiCheck size={13} />{" "}
+            {savingZones
+              ? isKm
+                ? "កំពុងរក្សាទុក..."
+                : "Saving..."
+              : isKm
+                ? "រក្សាទុកតារាងថ្លៃដឹក"
+                : "Save Fees"}
+          </Button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-          {ORDERED_ZONE_CODES.map((code) => {
-            const meta = DEFAULT_PREY_VENG_ZONE_FEES[code];
-            const val = zonesDraft[code]?.feeUsd ?? meta.feeUsd;
-            return (
-              <div
-                key={code}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    {isKm ? meta.nameKm : meta.nameEn}
-                  </div>
-                  <div className="text-[10.5px] text-slate-400">
-                    {fmtKHR(Math.max(0, Number(val || 0)))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <span className="text-xs font-bold text-slate-400">$</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={val}
-                    onChange={(e) =>
-                      setZonesDraft((prev) => ({
-                        ...prev,
-                        [code]: {
-                          ...meta,
-                          ...(prev[code] || {}),
-                          feeUsd: e.target.value,
-                        },
-                      }))
-                    }
-                    className="w-18 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-extrabold text-slate-900 dark:text-white outline-none"
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <DepotDeliveryZonesEditor
+          zones={zonesDraft}
+          onChange={setZonesDraft}
+          triggerToast={triggerToast}
+        />
       </section>
 
       {/* 5. Backup & Telegram Diagnostics */}
