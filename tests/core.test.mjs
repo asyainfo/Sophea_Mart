@@ -60,6 +60,7 @@ import {
   formatDebtAgeHuman,
   computeAccruedCreditInterest,
   buildDepotCreditBook,
+  computeCreditBookMonthlyCollections,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
@@ -1438,4 +1439,84 @@ test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, 
   assert.ok(dailyReportSrc.includes("depot_expenses"));
   assert.ok(dailyReportSrc.includes("longTermReceivablesUsd"));
   assert.ok(dailyReportSrc.includes("សរុបប្រាក់ចូលទាំង ២ ហាងថ្ងៃនេះ"));
+
+  // 7. Invoices isolate manual Credit Book entries, mobile-safe pickers, and Credit Book supports full Edit/Delete/Undo
+  const invSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  assert.ok(invSrc2.includes("if (isLegacyCreditOrder(o)) return false;"));
+  assert.ok(invSrc2.includes("grid grid-cols-1 sm:grid-cols-3"));
+
+  const paletteSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCommandPalette.jsx"), "utf8");
+  assert.ok(paletteSrc.includes("!isLegacyCreditOrder(o)"));
+
+  const creditTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"), "utf8");
+  assert.ok(creditTabSrc.includes("openEditCreditEntry"));
+  assert.ok(creditTabSrc.includes("openEditDebtorAction"));
+  assert.ok(creditTabSrc.includes("requestDeleteAccountCard"));
+  assert.ok(creditTabSrc.includes("requestDeletePayment"));
+  assert.ok(creditTabSrc.includes("ConfirmModal"));
+
+  const depotApiSrc2 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(depotApiSrc2.includes("async updateLegacyCreditEntry"));
+  assert.ok(depotApiSrc2.includes("async updateDebtorProfileInfo"));
+  assert.ok(depotApiSrc2.includes("async deleteCreditEntry"));
+  assert.ok(depotApiSrc2.includes("async deleteCreditPayment"));
+
+  // Ledger entries carry direct order/payment references for row-level edit & undo
+  assert.ok(sokha.ledgerEntries[0].order && sokha.ledgerEntries[0].isLegacy === true);
+  assert.ok(sokha.ledgerEntries[1].payment && sokha.ledgerEntries[1].payment.id === 1);
+
+  // 8. Photo Proof extraction, Monthly Credit Collections & Payment Receipt / Telegram Summary wiring
+  const withProofOrder = {
+    ...legacyOrder,
+    items: [
+      {
+        ...legacyOrder.items[0],
+        credit_meta: {
+          ...legacyOrder.items[0].credit_meta,
+          proofPhotos: [
+            { url: "https://example.supabase.co/storage/v1/object/public/credit_images/p1.webp", label: "សៀវភៅចាស់", addedAt: "2026-12-21" },
+          ],
+        },
+      },
+    ],
+  };
+  const proofBook = buildDepotCreditBook({
+    customers: [{ id: 9, name: "ពូ សុខា (មេជាង)", phone: "012 888 999" }],
+    orders: [withProofOrder],
+    payments: [
+      { id: 10, order_id: "CR-20230515-0001", amount_usd: 150, payment_method: "cash", created_at: "2026-12-05T04:00:00Z" },
+      { id: 11, order_id: "CR-20230515-0001", amount_usd: 250, payment_method: "bank", created_at: "2026-12-18T04:00:00Z" },
+      { id: 12, order_id: "CR-20230515-0001", amount_usd: 100, payment_method: "cash", created_at: "2026-11-10T04:00:00Z" },
+    ],
+  });
+  assert.equal(proofBook.accounts[0].proofPhotos.length, 1);
+  assert.equal(proofBook.accounts[0].proofPhotos[0].orderId, "CR-20230515-0001");
+
+  const monthly = computeCreditBookMonthlyCollections({
+    accounts: proofBook.accounts,
+    payments: [
+      { id: 10, order_id: "CR-20230515-0001", amount_usd: 150, payment_method: "cash", created_at: "2026-12-05T04:00:00Z" },
+      { id: 11, order_id: "CR-20230515-0001", amount_usd: 250, payment_method: "bank", created_at: "2026-12-18T04:00:00Z" },
+      { id: 12, order_id: "CR-20230515-0001", amount_usd: 100, payment_method: "cash", created_at: "2026-11-10T04:00:00Z" },
+    ],
+    monthKey: "2026-12",
+  });
+  assert.equal(monthly.totalUsd, 400);
+  assert.equal(monthly.cashUsd, 150);
+  assert.equal(monthly.bankUsd, 250);
+  assert.equal(monthly.count, 2);
+
+  assert.equal((printerSrc2.match(/export function printDepotCreditPaymentReceipt\(/g) || []).length, 1);
+  assert.equal((printerSrc2.match(/export async function printDepotCreditPaymentReceiptBluetooth\(/g) || []).length, 1);
+  assert.equal((printerSrc2.match(/export async function shareOrDownloadCreditPaymentReceiptImage\(/g) || []).length, 1);
+  assert.equal((printerSrc2.match(/export function formatDepotCreditBookSummaryTelegram\(/g) || []).length, 1);
+
+  assert.ok(depotApiSrc2.includes("async uploadCreditProofPhoto"));
+  assert.ok(depotApiSrc2.includes("async deleteCreditProofPhotoFromStorage"));
+  assert.ok(creditTabSrc.includes("handleSendMonthlyCreditSummaryTg"));
+  assert.ok(creditTabSrc.includes("handleAttachProofToActiveAccount"));
+  assert.ok(creditTabSrc.includes("shareOrDownloadCreditPaymentReceiptImage"));
+
+  const analyticsApiSrc = fs.readFileSync(path.join(ROOT, "src/services/analyticsApi.js"), "utf8");
+  assert.ok(analyticsApiSrc.includes("credit_meta?.proofPhotos"));
 });

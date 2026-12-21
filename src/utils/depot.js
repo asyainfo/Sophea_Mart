@@ -1061,6 +1061,15 @@ export function isLegacyCreditOrder(order) {
 export function extractDepotCreditMeta(order) {
   const firstItem = Array.isArray(order?.items) ? order.items[0] : null;
   const meta = firstItem?.credit_meta || {};
+  const proofPhotos = Array.isArray(meta.proofPhotos)
+    ? meta.proofPhotos
+        .filter((p) => p && typeof p.url === "string" && p.url.trim())
+        .map((p) => ({
+          url: p.url.trim(),
+          label: String(p.label || "").trim(),
+          addedAt: String(p.addedAt || "").trim(),
+        }))
+    : [];
   return {
     isLegacyBook: isLegacyCreditOrder(order),
     dueDate: String(meta.dueDate || "").trim(),
@@ -1068,6 +1077,7 @@ export function extractDepotCreditMeta(order) {
     guarantorPhone: String(meta.guarantorPhone || "").trim(),
     interestRateMonthly: Math.max(0, Number(meta.interestRateMonthly || 0)),
     repaymentNote: String(meta.repaymentNote || "").trim(),
+    proofPhotos,
   };
 }
 
@@ -1207,6 +1217,8 @@ export function buildDepotCreditBook({
     let guarantorPhone = "";
     let repaymentNote = "";
     let hasLegacyDebt = false;
+    const proofPhotos = [];
+    const seenPhotoUrls = new Set();
 
     for (const o of acc.allOrders) {
       const tot = round2(Number(o.total_usd || 0));
@@ -1221,6 +1233,12 @@ export function buildDepotCreditBook({
       if (meta.guarantorName && !guarantorName) guarantorName = meta.guarantorName;
       if (meta.guarantorPhone && !guarantorPhone) guarantorPhone = meta.guarantorPhone;
       if (meta.repaymentNote && !repaymentNote) repaymentNote = meta.repaymentNote;
+      for (const ph of meta.proofPhotos || []) {
+        if (!seenPhotoUrls.has(ph.url)) {
+          seenPhotoUrls.add(ph.url);
+          proofPhotos.push({ ...ph, orderId: o.id });
+        }
+      }
 
       const createdMs = Date.parse(o.created_at || "");
       const yearStr = Number.isFinite(createdMs) ? new Date(createdMs).getUTCFullYear().toString() : "";
@@ -1277,6 +1295,8 @@ export function buildDepotCreditBook({
         ms: Date.parse(o.created_at || 0) || 0,
         type: "debit",
         refCode: o.id,
+        isLegacy: meta.isLegacyBook,
+        order: o,
         description: meta.isLegacyBook
           ? `[សៀវភៅចាស់] ${itemSummary || o.notes || "បំណុលចាស់"}`
           : itemSummary || "វិក្កយបត្រទិញជំពាក់",
@@ -1293,6 +1313,7 @@ export function buildDepotCreditBook({
         ms: (Date.parse(p.created_at || 0) || 0) + 1, // payments appear right after invoice at same timestamp
         type: signed < 0 ? "refund" : "credit",
         refCode: p.order_id || "",
+        payment: p,
         description: p.reference_note || (p.payment_method === "bank" ? "បង់តាម ABA/KHQR" : "បង់សាច់ប្រាក់"),
         debitUsd: signed < 0 ? Math.abs(signed) : 0,
         creditUsd: signed > 0 ? signed : 0,
@@ -1338,6 +1359,7 @@ export function buildDepotCreditBook({
       guarantorPhone,
       repaymentNote,
       hasLegacyDebt,
+      proofPhotos,
       accountPayments,
       ledgerEntries,
       isOverLimit: acc.creditLimitUsd > 0 && balanceDueUsd > acc.creditLimitUsd,
@@ -1364,5 +1386,47 @@ export function buildDepotCreditBook({
       buckets: bucketStats,
       years,
     },
+  };
+}
+
+/**
+ * Aggregates credit installment collections within a target YYYY-MM month across Credit Book orders.
+ */
+export function computeCreditBookMonthlyCollections({
+  accounts = [],
+  payments = [],
+  monthKey = "",
+} = {}) {
+  const targetMonth = String(monthKey || new Date().toISOString().slice(0, 7)).slice(0, 7);
+  const creditOrderIds = new Set();
+  for (const acc of accounts || []) {
+    for (const o of acc.allOrders || []) {
+      if (o?.id) creditOrderIds.add(o.id);
+    }
+  }
+
+  let totalUsd = 0;
+  let cashUsd = 0;
+  let bankUsd = 0;
+  let count = 0;
+
+  for (const p of payments || []) {
+    if (!p?.order_id || !creditOrderIds.has(p.order_id)) continue;
+    const pDay = String(p.created_at || "").slice(0, 7);
+    if (pDay !== targetMonth) continue;
+    const signed = getSignedDepotPaymentAmount(p);
+    if (signed <= 0) continue;
+    totalUsd = round2(totalUsd + signed);
+    if (p.payment_method === "bank") bankUsd = round2(bankUsd + signed);
+    else cashUsd = round2(cashUsd + signed);
+    count += 1;
+  }
+
+  return {
+    monthKey: targetMonth,
+    totalUsd,
+    cashUsd,
+    bankUsd,
+    count,
   };
 }

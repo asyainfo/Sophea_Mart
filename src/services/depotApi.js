@@ -3,6 +3,7 @@
 import { supabase } from "./supabase";
 import { adminApi } from "./adminApi";
 import { recordAdminActivity } from "../utils/security";
+import { extractStorageObjectPath } from "../utils/storageAudit";
 import {
   allocateFifoPayment,
   applyDeliveryTripToOrderItems,
@@ -10,6 +11,7 @@ import {
   computeWeightedAverageCost,
   DEFAULT_PREY_VENG_ZONE_FEES,
   generateDepotDocId,
+  getSignedDepotPaymentAmount,
   round2,
 } from "../utils/depot";
 import {
@@ -712,6 +714,7 @@ export const depotApi = {
 
   async deleteOrder(id) {
     try {
+      await supabase.from("depot_payments").delete().eq("order_id", id);
       const { error } = await supabase.from("depot_orders").delete().eq("id", id);
       if (error) throw error;
       depotApi.clearCache();
@@ -1298,6 +1301,7 @@ export const depotApi = {
     guarantorPhone = "",
     interestRateMonthly = 0,
     repaymentNote = "",
+    proofPhotos = [],
     notes = "",
     actorEmail = "",
   }) {
@@ -1314,12 +1318,24 @@ export const depotApi = {
     const createdAtIso = `${cleanDate}T05:00:00.000Z`; // 12:00 ICT noon on the exact historical date
     const id = `CR-${cleanDate.replace(/-/g, "")}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 10)}`;
 
+    const cleanProofs = Array.isArray(proofPhotos)
+      ? proofPhotos
+          .filter((p) => p && typeof p.url === "string" && p.url.trim())
+          .slice(0, 4)
+          .map((p) => ({
+            url: p.url.trim(),
+            label: String(p.label || "").trim().slice(0, 60),
+            addedAt: String(p.addedAt || new Date().toISOString().slice(0, 10)),
+          }))
+      : [];
+
     const creditMeta = {
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim()) ? String(dueDate).trim() : "",
       guarantorName: String(guarantorName || "").trim(),
       guarantorPhone: String(guarantorPhone || "").trim(),
       interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
       repaymentNote: String(repaymentNote || "").trim(),
+      proofPhotos: cleanProofs,
     };
 
     const row = {
@@ -1428,6 +1444,253 @@ export const depotApi = {
       return { data, error: null };
     } catch (error) {
       return { data: null, error };
+    }
+  },
+
+  async updateLegacyCreditEntry(
+    order,
+    {
+      customerId = undefined,
+      customerName = "",
+      customerPhone = "",
+      siteLocation = "",
+      description = "",
+      amountUsd = 0,
+      purchaseDate = "",
+      dueDate = "",
+      guarantorName = "",
+      guarantorPhone = "",
+      interestRateMonthly = 0,
+      repaymentNote = "",
+      proofPhotos = undefined,
+      notes = "",
+    } = {},
+    actorEmail = "",
+  ) {
+    if (!order?.id) return { data: null, error: new Error("Missing credit entry") };
+    const cleanAmt = round2(Math.max(0, Number(amountUsd || 0)));
+    if (cleanAmt <= 0) return { data: null, error: new Error("Credit amount must be > 0") };
+    const existingPaid = round2(Math.max(0, Number(order.paid_usd || 0)));
+    if (cleanAmt < existingPaid - 0.009) {
+      return {
+        data: null,
+        error: new Error(
+          `ទឹកប្រាក់ជំពាក់ដើម ($${cleanAmt.toFixed(2)}) មិនអាចតិចជាងប្រាក់បានសងរួច ($${existingPaid.toFixed(2)}) ទេ!`,
+        ),
+      };
+    }
+    const cleanName = String(customerName || order.customer_name || "").trim();
+    if (!cleanName) return { data: null, error: new Error("Customer name is required") };
+
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(purchaseDate || "").trim())
+      ? `${String(purchaseDate).trim()}T05:00:00.000Z`
+      : order.created_at;
+
+    const prevItem = (Array.isArray(order.items) && order.items[0]) || {};
+    const resolvedProofs =
+      proofPhotos !== undefined
+        ? (Array.isArray(proofPhotos) ? proofPhotos : [])
+            .filter((p) => p && typeof p.url === "string" && p.url.trim())
+            .slice(0, 4)
+            .map((p) => ({
+              url: p.url.trim(),
+              label: String(p.label || "").trim().slice(0, 60),
+              addedAt: String(p.addedAt || new Date().toISOString().slice(0, 10)),
+            }))
+        : prevItem.credit_meta?.proofPhotos || [];
+    const creditMeta = {
+      ...(prevItem.credit_meta || {}),
+      dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim())
+        ? String(dueDate).trim()
+        : "",
+      guarantorName: String(guarantorName || "").trim(),
+      guarantorPhone: String(guarantorPhone || "").trim(),
+      interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
+      repaymentNote: String(repaymentNote || "").trim(),
+      proofPhotos: resolvedProofs,
+    };
+
+    const nextItem = {
+      ...prevItem,
+      material_id: null,
+      is_custom: true,
+      is_legacy_credit: true,
+      name: String(description || prevItem.name || "បំណុលសម្ភារៈសំណង់ (សៀវភៅចាស់)").trim(),
+      spec: creditMeta.repaymentNote || "",
+      sale_unit: prevItem.sale_unit || "បំណុល",
+      base_unit: prevItem.base_unit || "បំណុល",
+      conversion: 1,
+      qty_ordered: 1,
+      qty_delivered: 1,
+      base_qty_ordered: 1,
+      base_qty_delivered: 1,
+      unit_price_usd: cleanAmt,
+      base_cost_usd: 0,
+      line_total_usd: cleanAmt,
+      credit_meta: creditMeta,
+    };
+
+    const nextStatus = existingPaid >= cleanAmt - 0.009 ? "completed" : "confirmed";
+    const resolvedCustId =
+      customerId !== undefined ? (customerId ? Number(customerId) : null) : order.customer_id;
+
+    try {
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({
+          customer_id: resolvedCustId,
+          customer_name: cleanName,
+          customer_phone: String(customerPhone || "").trim(),
+          site_location: String(siteLocation || "").trim(),
+          items: [nextItem],
+          subtotal_usd: cleanAmt,
+          total_usd: cleanAmt,
+          status: nextStatus,
+          notes: String(notes ?? order.notes ?? "").trim(),
+          created_at: cleanDate,
+        })
+        .eq("id", order.id)
+        .select()
+        .single();
+      if (error) throw error;
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "credit.update",
+        `[Depot Credit] Updated ${order.id} for ${cleanName} ($${cleanAmt.toFixed(2)})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async updateDebtorProfileInfo(
+    account,
+    { customerName = "", customerPhone = "", siteLocation = "" } = {},
+    actorEmail = "",
+  ) {
+    if (!account) return { error: new Error("Missing credit account") };
+    const cleanName = String(customerName || "").trim();
+    if (!cleanName) return { error: new Error("Customer name is required") };
+    const cleanPhone = String(customerPhone || "").trim();
+    const cleanSite = String(siteLocation || "").trim();
+
+    try {
+      if (account.customerId) {
+        const { error: custErr } = await supabase
+          .from("depot_customers")
+          .update({
+            name: cleanName,
+            phone: cleanPhone,
+            site_location: cleanSite,
+          })
+          .eq("id", account.customerId);
+        if (custErr) throw custErr;
+      }
+
+      const orderIds = (account.allOrders || []).map((o) => o.id).filter(Boolean);
+      if (orderIds.length > 0) {
+        const { error: ordErr } = await supabase
+          .from("depot_orders")
+          .update({
+            customer_name: cleanName,
+            customer_phone: cleanPhone,
+            site_location: cleanSite,
+          })
+          .in("id", orderIds);
+        if (ordErr) throw ordErr;
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "credit.update",
+        `[Depot Credit] Updated debtor profile ${cleanName}`,
+        actorEmail,
+      );
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  async uploadCreditProofPhoto(file) {
+    // Reuses existing compressed upload (WebP ~60-110KB) on credit_images with product-images fallback
+    const primary = await adminApi.uploadImage(file, "credit_images");
+    if (!primary.error && primary.url) return primary;
+    return adminApi.uploadImage(file, "product-images");
+  },
+
+  async deleteCreditProofPhotoFromStorage(url) {
+    if (!url || typeof url !== "string") return { error: null };
+    for (const bucket of ["credit_images", "product-images"]) {
+      const objPath = extractStorageObjectPath(url, bucket);
+      if (objPath) {
+        const { error } = await supabase.storage.from(bucket).remove([objPath]);
+        return { error: error || null };
+      }
+    }
+    return { error: null };
+  },
+
+  async deleteCreditEntry(order, actorEmail = "") {
+    if (!order?.id) return { error: new Error("Missing credit entry") };
+    try {
+      // Remove any attached proof photos from Supabase Storage so Free Tier never bloats
+      const proofs = order?.items?.[0]?.credit_meta?.proofPhotos || [];
+      for (const ph of proofs) {
+        if (ph?.url) {
+          await depotApi.deleteCreditProofPhotoFromStorage(ph.url).catch(() => {});
+        }
+      }
+      // Remove any linked payment rows first so reports never keep orphan cash rows
+      await supabase.from("depot_payments").delete().eq("order_id", order.id);
+      const { error } = await supabase.from("depot_orders").delete().eq("id", order.id);
+      if (error) throw error;
+      depotApi.clearCache();
+      recordAdminActivity(
+        "credit.delete",
+        `[Depot Credit] Deleted ${order.id} (${order.customer_name || ""}, $${Number(order.total_usd || 0).toFixed(2)})`,
+        actorEmail,
+      );
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  async deleteCreditPayment(payment, order, actorEmail = "") {
+    if (!payment?.id || !order?.id) return { error: new Error("Missing payment or order") };
+    try {
+      const { error: delErr } = await supabase
+        .from("depot_payments")
+        .delete()
+        .eq("id", payment.id);
+      if (delErr) throw delErr;
+
+      const signedAmt = getSignedDepotPaymentAmount(payment);
+      const nextPaid = round2(Math.max(0, Number(order.paid_usd || 0) - signedAmt));
+      const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
+
+      const { error: ordErr } = await supabase
+        .from("depot_orders")
+        .update({
+          paid_usd: nextPaid,
+          status: isFullyPaid ? "completed" : "confirmed",
+        })
+        .eq("id", order.id);
+      if (ordErr) throw ordErr;
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "credit.update",
+        `[Depot Credit] Reversed payment #${payment.id} ($${Math.abs(signedAmt).toFixed(2)}) on ${order.id}`,
+        actorEmail,
+      );
+      return { error: null };
+    } catch (error) {
+      return { error };
     }
   },
 

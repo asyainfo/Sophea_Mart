@@ -19,29 +19,55 @@ import {
   FiDownload,
   FiSmartphone,
   FiCheckCircle,
+  FiEdit2,
+  FiTrash2,
+  FiCamera,
+  FiPaperclip,
+  FiBluetooth,
+  FiX,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
+import ConfirmModal from "../ui/ConfirmModal";
 import CambodiaLocationPicker from "./CambodiaLocationPicker";
 import DepotKhqrModal from "./DepotKhqrModal";
 import {
   allocateFifoPayment,
   buildDepotCreditBook,
+  computeCreditBookMonthlyCollections,
   CREDIT_AGING_BUCKETS,
+  extractDepotCreditMeta,
   formatDebtAgeHuman,
+  isLegacyCreditOrder,
   round2,
 } from "../../utils/depot";
 import {
+  formatDepotCreditBookSummaryTelegram,
   formatKhmerCreditReminderText,
+  printDepotCreditPaymentReceipt,
+  printDepotCreditPaymentReceiptBluetooth,
   printDepotDebtAgreement,
   printDepotRunningCreditLedger,
   shareOrDownloadContractorStatementImage,
+  shareOrDownloadCreditPaymentReceiptImage,
 } from "../../utils/depotPrinter";
+import {
+  connectBluetoothPrinter,
+  getPrinterStatus,
+  isWebBluetoothSupported,
+} from "../../utils/thermalPrinter";
 import { sendTelegramDetailed } from "../../services/telegram";
 import { depotApi } from "../../services/depotApi";
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../utils/currency";
-import { toCambodiaDateKey } from "../../utils/product";
+import { normalizeImageUrl, toCambodiaDateKey } from "../../utils/product";
 import { sanitizeCsvCell } from "../../utils/security";
+
+const PROOF_PHOTO_LABELS = [
+  { id: "paper_book", km: "សៀវភៅជំពាក់ចាស់", en: "Old Paper Book" },
+  { id: "id_card", km: "អត្តសញ្ញាណប័ណ្ណ", en: "National ID Card" },
+  { id: "agreement", km: "លិខិតស្នាមមេដៃ", en: "Thumbprint Agreement" },
+  { id: "other", km: "ភស្តុតាងផ្សេងៗ", en: "Other Proof" },
+];
 
 const EMPTY_LEGACY_FORM = {
   customerId: "",
@@ -57,6 +83,7 @@ const EMPTY_LEGACY_FORM = {
   guarantorPhone: "",
   interestRateMonthly: "0",
   repaymentNote: "",
+  proofPhotos: [],
   notes: "",
 };
 
@@ -72,6 +99,7 @@ export default function DepotCreditBookTab({
   orders = [],
   payments = [],
   depotSettings = null,
+  isAdmin = false,
   actorEmail = "",
   onReload,
   triggerToast,
@@ -86,10 +114,24 @@ export default function DepotCreditBookTab({
   const [statusFilter, setStatusFilter] = useState("unpaid"); // "unpaid" | "overdue_promise" | "legacy" | "settled" | "all"
   const [yearFilter, setYearFilter] = useState("all");
 
-  // Record Old Paper-Book / Manual Credit Entry Modal
+  // Record or Edit Old Paper-Book / Manual Credit Entry Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingCreditOrder, setEditingCreditOrder] = useState(null);
   const [legacyForm, setLegacyForm] = useState(EMPTY_LEGACY_FORM);
   const [savingLegacy, setSavingLegacy] = useState(false);
+
+  // Edit Debtor Contact Profile Modal (Name / Phone / Village)
+  const [editingProfileAccount, setEditingProfileAccount] = useState(null);
+  const [profileForm, setProfileForm] = useState({
+    customerName: "",
+    customerPhone: "",
+    siteLocation: "",
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Safe Delete Confirmation Modal (credit entry, entire legacy account, or payment undo)
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Full Debtor Book & Dual-Currency FIFO Settlement Modal
   const [activeAccKey, setActiveAccKey] = useState(null);
@@ -112,7 +154,19 @@ export default function DepotCreditBookTab({
 
   const [sharingPngKey, setSharingPngKey] = useState(null);
   const [sendingTgKey, setSendingTgKey] = useState(null);
+  const [sendingMonthlyTg, setSendingMonthlyTg] = useState(false);
   const [copiedReminder, setCopiedReminder] = useState(false);
+
+  // Instant Installment Payment Receipt Modal + Bluetooth Thermal / PNG Share
+  const [paymentReceipt, setPaymentReceipt] = useState(null);
+  const [receiptPngBusy, setReceiptPngBusy] = useState(false);
+  const [receiptBtBusy, setReceiptBtBusy] = useState(false);
+  const btSupported = isWebBluetoothSupported();
+
+  // Proof Photos (Paper Book / ID Card / Thumbprint Agreement) Upload & Lightbox
+  const [proofLabel, setProofLabel] = useState(PROOF_PHOTO_LABELS[0].km);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState(null);
 
   const creditBook = useMemo(
     () =>
@@ -202,6 +256,7 @@ export default function DepotCreditBookTab({
           : "";
       const fullNote = [payNote.trim() || overrideNote, mixLabel].filter(Boolean).join(" ");
 
+      const prevBalanceUsd = activeAccount.balanceDueUsd;
       const res = await depotApi.recordContractorLumpSumPayment({
         unpaidOrders: activeAccount.unpaidOrders,
         amountUsd: combinedPayUsd,
@@ -213,10 +268,25 @@ export default function DepotCreditBookTab({
         triggerToast?.(res.error.message || "Payment failed", "error");
         return;
       }
+      const nextRemaining = round2(Math.max(0, prevBalanceUsd - Number(res.appliedUsd || 0)));
+      const receiptObj = {
+        receiptId: `CRPAY-${Date.now().toString().slice(-6)}`,
+        paidAt: new Date().toISOString(),
+        customerName: activeAccount.name,
+        customerPhone: activeAccount.phone,
+        siteLocation: activeAccount.siteLocation,
+        paymentMethod: payMethod,
+        note: fullNote || (isKm ? "បង់សងបំណុល FIFO" : "FIFO Credit Payment"),
+        previousBalanceUsd: prevBalanceUsd,
+        paidUsd: Number(res.appliedUsd || 0),
+        remainingBalanceUsd: nextRemaining,
+        allocations: res.allocations || [],
+      };
       setPayUsdInput("");
       setPayKhrInput("");
       setPayNote("");
       setBookTab("ledger");
+      setPaymentReceipt(receiptObj);
       triggerToast?.(
         isKm
           ? `✅ បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} ចូល ${res.settledCount} បំណុល (FIFO)!`
@@ -262,12 +332,381 @@ export default function DepotCreditBookTab({
     }
   };
 
+  const openAddCreditModal = (prefillAcc = null) => {
+    setEditingCreditOrder(null);
+    setLegacyForm({
+      ...EMPTY_LEGACY_FORM,
+      purchaseDate: new Date().toISOString().slice(0, 10),
+      customerId: prefillAcc?.customerId ? String(prefillAcc.customerId) : "",
+      customerName: prefillAcc?.name || "",
+      customerPhone: prefillAcc?.phone || "",
+      siteLocation: prefillAcc?.siteLocation || "",
+      guarantorName: prefillAcc?.guarantorName || "",
+      guarantorPhone: prefillAcc?.guarantorPhone || "",
+      repaymentNote: prefillAcc?.repaymentNote || "",
+    });
+    setAddModalOpen(true);
+  };
+
+  const openEditCreditEntry = (order) => {
+    if (!order) return;
+    const meta = extractDepotCreditMeta(order);
+    const firstItem = (Array.isArray(order.items) && order.items[0]) || {};
+    setEditingCreditOrder(order);
+    setLegacyForm({
+      customerId: order.customer_id ? String(order.customer_id) : "",
+      customerName: order.customer_name || "",
+      customerPhone: order.customer_phone || "",
+      siteLocation: order.site_location || "",
+      description: firstItem.name || "",
+      amountUsd: String(order.total_usd ?? ""),
+      paidUsd: String(order.paid_usd ?? "0"),
+      purchaseDate: String(order.created_at || "").slice(0, 10) || new Date().toISOString().slice(0, 10),
+      dueDate: meta.dueDate || "",
+      guarantorName: meta.guarantorName || "",
+      guarantorPhone: meta.guarantorPhone || "",
+      interestRateMonthly: String(meta.interestRateMonthly || 0),
+      repaymentNote: meta.repaymentNote || "",
+      proofPhotos: meta.proofPhotos || [],
+      notes: order.notes || "",
+    });
+    setAddModalOpen(true);
+  };
+
+  // Upload compressed proof photo inside Add/Edit Credit Entry modal
+  const handleUploadFormProofPhoto = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || uploadingProof) return;
+    if ((legacyForm.proofPhotos || []).length >= 4) {
+      triggerToast?.(
+        isKm ? "អាចភ្ជាប់រូបភាពបានអតិបរមា ៤ រូបក្នុង ១ កំណត់ត្រា!" : "Maximum 4 proof photos per entry.",
+        "warning",
+      );
+      return;
+    }
+    setUploadingProof(true);
+    try {
+      const { url, error } = await depotApi.uploadCreditProofPhoto(file);
+      if (error || !url) {
+        triggerToast?.(error?.message || "Photo upload failed", "error");
+        return;
+      }
+      setLegacyForm((prev) => ({
+        ...prev,
+        proofPhotos: [
+          ...(prev.proofPhotos || []),
+          { url, label: proofLabel, addedAt: todayKey },
+        ],
+      }));
+      triggerToast?.(
+        isKm ? "📸 បានបង្ហោះរូបភស្តុតាងរួចរាល់!" : "📸 Proof photo uploaded!",
+        "success",
+      );
+    } finally {
+      setUploadingProof(false);
+    }
+  };
+
+  const handleRemoveFormProofPhoto = async (idx) => {
+    const target = legacyForm.proofPhotos?.[idx];
+    setLegacyForm((prev) => ({
+      ...prev,
+      proofPhotos: (prev.proofPhotos || []).filter((_, i) => i !== idx),
+    }));
+    if (target?.url && !editingCreditOrder) {
+      await depotApi.deleteCreditProofPhotoFromStorage(target.url).catch(() => {});
+    }
+  };
+
+  // Upload or remove proof photo directly inside an existing Debtor's Credit Book (Tab 3)
+  const handleAttachProofToActiveAccount = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeAccount || uploadingProof) return;
+    const targetOrder = activeAccount.unpaidOrders[0] || activeAccount.allOrders[0];
+    if (!targetOrder) return;
+    const existing = extractDepotCreditMeta(targetOrder).proofPhotos || [];
+    if (existing.length >= 4) {
+      triggerToast?.(
+        isKm ? "អាចភ្ជាប់រូបភាពបានអតិបរមា ៤ រូប!" : "Maximum 4 proof photos attached.",
+        "warning",
+      );
+      return;
+    }
+    setUploadingProof(true);
+    try {
+      const { url, error } = await depotApi.uploadCreditProofPhoto(file);
+      if (error || !url) {
+        triggerToast?.(error?.message || "Photo upload failed", "error");
+        return;
+      }
+      const nextPhotos = [...existing, { url, label: proofLabel, addedAt: todayKey }];
+      const { error: saveErr } = await depotApi.updateCreditMetadata(targetOrder, {
+        proofPhotos: nextPhotos,
+      });
+      if (saveErr) {
+        triggerToast?.(saveErr.message || "Failed to link proof photo", "error");
+        return;
+      }
+      triggerToast?.(
+        isKm ? "📎 បានភ្ជាប់រូបភស្តុតាងចូលសៀវភៅបំណុលរួចរាល់!" : "📎 Attached proof photo to debt book!",
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setUploadingProof(false);
+    }
+  };
+
+  const handleDeleteAccountProofPhoto = async (photo) => {
+    if (!photo?.url || !activeAccount || !isAdmin) return;
+    const targetOrder =
+      activeAccount.allOrders.find((o) => o.id === photo.orderId) || activeAccount.allOrders[0];
+    if (!targetOrder) return;
+    const existing = extractDepotCreditMeta(targetOrder).proofPhotos || [];
+    const nextPhotos = existing.filter((p) => p.url !== photo.url);
+    const { error } = await depotApi.updateCreditMetadata(targetOrder, {
+      proofPhotos: nextPhotos,
+    });
+    if (error) {
+      triggerToast?.(error.message || "Remove failed", "error");
+      return;
+    }
+    await depotApi.deleteCreditProofPhotoFromStorage(photo.url).catch(() => {});
+    if (lightboxPhoto?.url === photo.url) setLightboxPhoto(null);
+    triggerToast?.(
+      isKm ? "🗑️ បានលុបរូបភស្តុតាងរួចរាល់!" : "🗑️ Proof photo removed!",
+      "success",
+    );
+    onReload?.(true);
+  };
+
+  // Print Installment Payment Receipt via Wireless Bluetooth ESC/POS Printer
+  const handlePrintReceiptBluetooth = async (receipt) => {
+    if (!receipt || receiptBtBusy) return;
+    if (!btSupported) {
+      printDepotCreditPaymentReceipt(receipt, { paper: "80mm", depotSettings });
+      return;
+    }
+    setReceiptBtBusy(true);
+    try {
+      if (!getPrinterStatus().connected) {
+        await connectBluetoothPrinter();
+      }
+      await printDepotCreditPaymentReceiptBluetooth(receipt, { depotSettings });
+      triggerToast?.(
+        isKm ? "🖨️ បានបោះពុម្ពបង្កាន់ដៃតាម Bluetooth រួចរាល់!" : "🖨️ Printed receipt via Bluetooth!",
+        "success",
+      );
+    } catch (err) {
+      if (err?.name !== "NotFoundError") {
+        triggerToast?.(err?.message || "Bluetooth print failed", "error");
+      }
+    } finally {
+      setReceiptBtBusy(false);
+    }
+  };
+
+  // Send 1-Tap Monthly Credit Book Executive Summary Report to Telegram
+  const handleSendMonthlyCreditSummaryTg = async () => {
+    if (sendingMonthlyTg) return;
+    setSendingMonthlyTg(true);
+    try {
+      const monthKey = todayKey.slice(0, 7);
+      const monthlyCollections = computeCreditBookMonthlyCollections({
+        accounts: creditBook.accounts,
+        payments,
+        monthKey,
+      });
+      const text = formatDepotCreditBookSummaryTelegram({
+        creditBook,
+        monthlyCollections,
+        monthKey,
+        depotSettings,
+      });
+      const res = await sendTelegramDetailed(text, "HTML");
+      triggerToast?.(
+        res.ok
+          ? isKm
+            ? "✅ បានផ្ញើរបាយការណ៍បញ្ជីជំពាក់ប្រចាំខែទៅ Telegram!"
+            : "✅ Sent Monthly Credit Summary to Telegram!"
+          : `Telegram: ${res.error || "Check config"}`,
+        res.ok ? "success" : "error",
+      );
+    } finally {
+      setSendingMonthlyTg(false);
+    }
+  };
+
+  const openEditDebtorAction = (acc) => {
+    if (!acc) return;
+    // If account has a single manual Credit Book entry (CR-...), open full edit immediately!
+    if (acc.allOrders.length === 1 && isLegacyCreditOrder(acc.allOrders[0])) {
+      openEditCreditEntry(acc.allOrders[0]);
+      return;
+    }
+    setEditingProfileAccount(acc);
+    setProfileForm({
+      customerName: acc.name || "",
+      customerPhone: acc.phone || "",
+      siteLocation: acc.siteLocation || "",
+    });
+  };
+
+  const handleSaveDebtorProfile = async (e) => {
+    e.preventDefault();
+    if (!editingProfileAccount || savingProfile) return;
+    setSavingProfile(true);
+    try {
+      const { error } = await depotApi.updateDebtorProfileInfo(
+        editingProfileAccount,
+        profileForm,
+        actorEmail,
+      );
+      if (error) {
+        triggerToast?.(error.message || "Update failed", "error");
+        return;
+      }
+      if (!editingProfileAccount.customerId && activeAccKey === editingProfileAccount.accountKey) {
+        setActiveAccKey(`name:${String(profileForm.customerName || "").trim().toLowerCase()}`);
+      }
+      setEditingProfileAccount(null);
+      triggerToast?.(
+        isKm ? "✅ បានកែសម្រួលព័ត៌មានអតិថិជនរួចរាល់!" : "✅ Updated debtor contact info!",
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const requestDeleteAccountCard = (acc) => {
+    if (!acc || !isAdmin) return;
+    const onlyLegacy = acc.allOrders.every((o) => isLegacyCreditOrder(o));
+    if (onlyLegacy) {
+      setDeleteConfirm({
+        kind: "orders",
+        orders: acc.allOrders,
+        title: isKm ? `លុបបញ្ជីជំពាក់របស់ "${acc.name}"?` : `Delete credit book for "${acc.name}"?`,
+        message: isKm
+          ? `សកម្មភាពនេះនឹងលុបកំណត់ត្រាជំពាក់ ${acc.allOrders.length} ជួរ (សរុប ${fmt(acc.totalDebitUsd)}) និងប្រវត្តិសងប្រាក់ពាក់ព័ន្ធចេញពីបញ្ជីជំពាក់។ មិនប៉ះពាល់វិក្កយបត្រលក់ទេ!`
+          : `This permanently deletes ${acc.allOrders.length} manual credit record(s) (${fmt(acc.totalDebitUsd)}) and linked payments. Sales invoices are NOT affected.`,
+      });
+      return;
+    }
+    if (acc.allOrders.length === 1) {
+      const ord = acc.allOrders[0];
+      setDeleteConfirm({
+        kind: "orders",
+        orders: [ord],
+        title: isKm ? `លុបវិក្កយបត្រជំពាក់ #${ord.id}?` : `Delete Credit Invoice #${ord.id}?`,
+        message: isKm
+          ? `⚠️ បំណុលនេះភ្ជាប់ជាមួយវិក្កយបត្រលក់ពិត (#${ord.id} • ${fmt(ord.total_usd)})។ ការលុបនឹងលុបទាំងនៅក្នុង «សម្រង់តម្លៃ & វិក្កយបត្រលក់» ផងដែរ!`
+          : `⚠️ This debt is linked to Sales Invoice #${ord.id} (${fmt(ord.total_usd)}). Deleting it removes that invoice from Sales Invoices as well.`,
+      });
+      return;
+    }
+    // Multiple mixed entries -> open Ledger so admin picks exact row safely
+    openDebtorBook(acc, "ledger");
+    triggerToast?.(
+      isKm
+        ? "គណនីនេះមានច្រើនកំណត់ត្រា — សូមជ្រើសលុបតាមជួរនីមួយៗក្នុងតារាងសៀវភៅបំណុល!"
+        : "This account has multiple entries — delete the specific row inside the ledger.",
+      "info",
+    );
+  };
+
+  const requestDeleteSingleOrder = (order) => {
+    if (!order || !isAdmin) return;
+    const isLegacy = isLegacyCreditOrder(order);
+    setDeleteConfirm({
+      kind: "orders",
+      orders: [order],
+      title: isKm
+        ? isLegacy
+          ? `លុបបំណុលសៀវភៅជំពាក់ #${order.id}?`
+          : `លុបវិក្កយបត្រលក់ #${order.id}?`
+        : `Delete ${isLegacy ? "Credit Entry" : "Sales Invoice"} #${order.id}?`,
+      message: isKm
+        ? isLegacy
+          ? `លុបបំណុល "${order.customer_name}" ចំនួន ${fmt(order.total_usd)} ចេញពីសៀវភៅជំពាក់ (មិនប៉ះពាល់វិក្កយបត្រលក់ និងស្តុកឃ្លាំងទេ)។`
+          : `⚠️ នេះជាវិក្កយបត្រលក់ពិត (${fmt(order.total_usd)}) — ការលុបនឹងលុបទាំងនៅក្នុង «វិក្កយបត្រលក់» ផងដែរ!`
+        : isLegacy
+          ? `Delete manual credit entry (${fmt(order.total_usd)}) from Credit Book. Does not touch Sales Invoices or stock.`
+          : `⚠️ This is a real Sales Invoice (${fmt(order.total_usd)}) — deleting removes it from Sales Invoices too.`,
+    });
+  };
+
+  const requestDeletePayment = (payment) => {
+    if (!payment || !activeAccount || !isAdmin) return;
+    const linkedOrder = activeAccount.allOrders.find((o) => o.id === payment.order_id);
+    if (!linkedOrder) return;
+    setDeleteConfirm({
+      kind: "payment",
+      payment,
+      order: linkedOrder,
+      title: isKm ? "លុបប្រវត្តិការបង់សងប្រាក់នេះ?" : "Reverse / Delete Payment Record?",
+      message: isKm
+        ? `លុបការបង់សង ${fmt(payment.amount_usd)} លើ #${linkedOrder.id} — សមតុល្យជំពាក់របស់ "${activeAccount.name}" នឹងត្រឡប់បូកបន្ថែមវិញស្វ័យប្រវត្តិ!`
+        : `Delete payment of ${fmt(payment.amount_usd)} on #${linkedOrder.id} — the debtor's balance due will automatically restore.`,
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirm || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      if (deleteConfirm.kind === "payment") {
+        const { error } = await depotApi.deleteCreditPayment(
+          deleteConfirm.payment,
+          deleteConfirm.order,
+          actorEmail,
+        );
+        if (error) {
+          triggerToast?.(error.message || "Failed to reverse payment", "error");
+          return;
+        }
+        triggerToast?.(
+          isKm
+            ? "✅ បានលុបការបង់សង និងស្តារសមតុល្យបំណុលវិញរួចរាល់!"
+            : "✅ Payment reversed & balance restored!",
+          "success",
+        );
+      } else if (deleteConfirm.kind === "orders") {
+        const targetList = deleteConfirm.orders || [];
+        for (const ord of targetList) {
+          const { error } = await depotApi.deleteCreditEntry(ord, actorEmail);
+          if (error) {
+            triggerToast?.(error.message || "Delete failed", "error");
+            return;
+          }
+        }
+        if (
+          activeAccount &&
+          activeAccount.allOrders.every((o) => targetList.some((d) => d.id === o.id))
+        ) {
+          setActiveAccKey(null);
+        }
+        triggerToast?.(
+          isKm ? "🗑️ បានលុបកំណត់ត្រាបំណុលរួចរាល់!" : "🗑️ Credit entry deleted!",
+          "success",
+        );
+      }
+      setDeleteConfirm(null);
+      onReload?.(true);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const handleCreateLegacyCredit = async (e) => {
     e.preventDefault();
     if (savingLegacy) return;
     setSavingLegacy(true);
     try {
-      const { error } = await depotApi.recordLegacyCreditEntry({
+      const payload = {
         customerId: legacyForm.customerId || null,
         customerName: legacyForm.customerName,
         customerPhone: legacyForm.customerPhone,
@@ -281,19 +720,38 @@ export default function DepotCreditBookTab({
         guarantorPhone: legacyForm.guarantorPhone,
         interestRateMonthly: Number(legacyForm.interestRateMonthly || 0),
         repaymentNote: legacyForm.repaymentNote,
+        proofPhotos: legacyForm.proofPhotos || [],
         notes: legacyForm.notes,
         actorEmail,
-      });
+      };
+
+      const { error } = editingCreditOrder
+        ? await depotApi.updateLegacyCreditEntry(editingCreditOrder, payload, actorEmail)
+        : await depotApi.recordLegacyCreditEntry(payload);
+
       if (error) {
         triggerToast?.(error.message || "Failed to save credit entry", "error");
         return;
       }
+      const wasEditing = Boolean(editingCreditOrder);
+      if (
+        wasEditing &&
+        !editingCreditOrder.customer_id &&
+        activeAccKey === `name:${String(editingCreditOrder.customer_name || "").trim().toLowerCase()}`
+      ) {
+        setActiveAccKey(`name:${String(legacyForm.customerName || "").trim().toLowerCase()}`);
+      }
       setAddModalOpen(false);
+      setEditingCreditOrder(null);
       setLegacyForm(EMPTY_LEGACY_FORM);
       triggerToast?.(
-        isKm
-          ? "✅ បានកត់បញ្ចូលបំណុលទៅក្នុងសៀវភៅជំពាក់រួចរាល់!"
-          : "✅ Credit entry added to Debt Book!",
+        wasEditing
+          ? isKm
+            ? "✅ បានកែសម្រួលព័ត៌មានបំណុលរួចរាល់!"
+            : "✅ Credit entry updated!"
+          : isKm
+            ? "✅ បានកត់បញ្ចូលបំណុលទៅក្នុងសៀវភៅជំពាក់រួចរាល់!"
+            : "✅ Credit entry added to Debt Book!",
         "success",
       );
       onReload?.(true);
@@ -438,15 +896,21 @@ export default function DepotCreditBookTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            small
+            variant="secondary"
+            loading={sendingMonthlyTg}
+            onClick={handleSendMonthlyCreditSummaryTg}
+            title={isKm ? "ផ្ញើរបាយការណ៍បំណុលប្រចាំខែទៅ Telegram" : "Send Monthly Credit Report to Telegram"}
+          >
+            <FiSend size={14} /> {isKm ? "របាយការណ៍ប្រចាំខែ TG" : "Monthly Report TG"}
+          </Button>
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filteredAccounts.length}>
             <FiDownload size={14} /> CSV
           </Button>
           <Button
             small
-            onClick={() => {
-              setLegacyForm(EMPTY_LEGACY_FORM);
-              setAddModalOpen(true);
-            }}
+            onClick={() => openAddCreditModal(null)}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
             <FiPlus size={15} />{" "}
@@ -557,8 +1021,8 @@ export default function DepotCreditBookTab({
           })}
         </div>
 
-        {/* Status Tabs + Year Picker + Search */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+        {/* Status Tabs + Year Picker + Search (Mobile-Safe) */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: "unpaid", label: isKm ? "កំពុងជំពាក់" : "Unpaid" },
@@ -582,11 +1046,11 @@ export default function DepotCreditBookTab({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-56 max-w-md justify-end">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto lg:flex-1 lg:max-w-md justify-end">
             <select
               value={yearFilter}
               onChange={(e) => setYearFilter(e.target.value)}
-              className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
+              className="w-full sm:w-auto min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
             >
               <option value="all">{isKm ? "គ្រប់ឆ្នាំ" : "All Years"}</option>
               {creditBook.summary.years.map((yr) => (
@@ -595,14 +1059,14 @@ export default function DepotCreditBookTab({
                 </option>
               ))}
             </select>
-            <div className="relative flex-1 min-w-44">
+            <div className="relative flex-1 min-w-0">
               <FiSearch size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={isKm ? "ស្វែងរកឈ្មោះ ទូរស័ព្ទ ភូមិ ឬអ្នកធានា..." : "Search debtor, phone, village, guarantor..."}
-                className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                className="w-full min-w-0 pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs outline-none focus:border-slate-900 dark:focus:border-slate-400"
               />
             </div>
           </div>
@@ -652,6 +1116,12 @@ export default function DepotCreditBookTab({
                     {acc.hasLegacyDebt && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
                         {isKm ? "សៀវភៅចាស់" : "Legacy Book"}
+                      </span>
+                    )}
+                    {acc.proofPhotos?.length > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                        <FiPaperclip size={10} /> {acc.proofPhotos.length}{" "}
+                        {isKm ? "រូបភស្តុតាង" : "proof"}
                       </span>
                     )}
                   </div>
@@ -782,6 +1252,25 @@ export default function DepotCreditBookTab({
                 >
                   <FiSend size={13} />
                 </Button>
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => openEditDebtorAction(acc)}
+                  title={isKm ? "កែសម្រួលព័ត៌មាន" : "Edit Credit / Debtor Info"}
+                >
+                  <FiEdit2 size={13} />
+                </Button>
+                {isAdmin && (
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() => requestDeleteAccountCard(acc)}
+                    className="!text-rose-600 dark:!text-rose-400 hover:!bg-rose-50 dark:hover:!bg-rose-500/15"
+                    title={isKm ? "លុបបំណុល" : "Delete Credit Entry"}
+                  >
+                    <FiTrash2 size={13} />
+                  </Button>
+                )}
               </div>
             </div>
           );
@@ -798,20 +1287,32 @@ export default function DepotCreditBookTab({
         )}
       </div>
 
-      {/* RECORD OLD PAPER-BOOK / MANUAL MULTI-YEAR CREDIT MODAL */}
+      {/* RECORD OR EDIT OLD PAPER-BOOK / MANUAL MULTI-YEAR CREDIT MODAL */}
       <Modal
         open={addModalOpen}
-        onClose={() => !savingLegacy && setAddModalOpen(false)}
+        onClose={() => {
+          if (savingLegacy) return;
+          setAddModalOpen(false);
+          setEditingCreditOrder(null);
+        }}
         size="lg"
         title={
-          isKm
-            ? "កត់បញ្ចូលបំណុលសៀវភៅចាស់ / ជំពាក់ថ្មី (១–៥ ឆ្នាំ)"
-            : "Record Old Paper-Book / Manual Credit Entry"
+          editingCreditOrder
+            ? isKm
+              ? `កែសម្រួលបំណុល #${editingCreditOrder.id}`
+              : `Edit Credit Entry #${editingCreditOrder.id}`
+            : isKm
+              ? "កត់បញ្ចូលបំណុលសៀវភៅចាស់ / ជំពាក់ថ្មី (១–៥ ឆ្នាំ)"
+              : "Record Old Paper-Book / Manual Credit Entry"
         }
         subtitle={
-          isKm
-            ? "អាចជ្រើសថ្ងៃទិញកាលពី ១ ដល់ ៥ ឆ្នាំមុន (មិនប៉ះពាល់ការលក់ថ្ងៃនេះទេ តែតាមដានអាយុបំណុល និងការសងប្រាក់ ១០០%!)"
-            : "Backdate 1–5 years ago cleanly (tracked in Receivables & Credit Book without distorting today's sales)"
+          editingCreditOrder
+            ? isKm
+              ? "កែឈ្មោះ ទូរស័ព្ទ ភូមិ ទឹកប្រាក់ជំពាក់ដើម ថ្ងៃទិញ អ្នកធានា ឬថ្ងៃសន្យាសង (ដាច់ដោយឡែកពីវិក្កយបត្រលក់)"
+              : "Edit debtor info, original credit amount, backdated purchase date, guarantor, or terms"
+            : isKm
+              ? "អាចជ្រើសថ្ងៃទិញកាលពី ១ ដល់ ៥ ឆ្នាំមុន (រក្សាដាច់ដោយឡែកក្នុងបញ្ជីជំពាក់ — មិនបង្ហាញក្នុងវិក្កយបត្រលក់ទេ!)"
+              : "Backdate 1–5 years ago cleanly (kept strictly in Credit Book — separate from Sales Invoices)"
         }
       >
         <form onSubmit={handleCreateLegacyCredit} className="space-y-3 text-xs sm:text-sm">
@@ -915,15 +1416,26 @@ export default function DepotCreditBookTab({
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                {isKm ? "ធ្លាប់បានសងមុនខ្លះ ($ USD)" : "Already Paid Before ($)"}
+                {editingCreditOrder
+                  ? isKm
+                    ? "បានសងរួច ($ USD)"
+                    : "Already Paid ($)"
+                  : isKm
+                    ? "ធ្លាប់បានសងមុនខ្លះ ($ USD)"
+                    : "Already Paid Before ($)"}
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
+                disabled={Boolean(editingCreditOrder)}
                 value={legacyForm.paidUsd}
                 onChange={(e) => setLegacyForm({ ...legacyForm, paidUsd: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold text-emerald-600"
+                className={`w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-bold text-emerald-600 ${
+                  editingCreditOrder
+                    ? "bg-slate-100 dark:bg-slate-800/70 opacity-75 cursor-not-allowed"
+                    : "bg-white dark:bg-slate-950"
+                }`}
               />
             </div>
             <div>
@@ -1005,12 +1517,101 @@ export default function DepotCreditBookTab({
             </div>
           </div>
 
+          {/* Photo Proof Attachment (Old Paper Book / ID Card / Thumbprint Agreement) */}
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <FiCamera size={13} />{" "}
+                {isKm
+                  ? `រូបភាពភស្តុតាង (សៀវភៅចាស់ / អត្តសញ្ញាណប័ណ្ណ / ស្នាមមេដៃ) (${(legacyForm.proofPhotos || []).length}/4)`
+                  : `Proof Photos (Paper Book / ID / Thumbprint) (${(legacyForm.proofPhotos || []).length}/4)`}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={proofLabel}
+                  onChange={(e) => setProofLabel(e.target.value)}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-[11px] font-bold"
+                >
+                  {PROOF_PHOTO_LABELS.map((l) => (
+                    <option key={l.id} value={isKm ? l.km : l.en}>
+                      {isKm ? l.km : l.en}
+                    </option>
+                  ))}
+                </select>
+                <label
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                    uploadingProof || (legacyForm.proofPhotos || []).length >= 4
+                      ? "bg-slate-200 dark:bg-slate-800 text-slate-400 pointer-events-none"
+                      : "bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900"
+                  }`}
+                >
+                  <FiCamera size={13} />
+                  {uploadingProof
+                    ? isKm
+                      ? "កំពុងបង្ហោះ..."
+                      : "Uploading..."
+                    : isKm
+                      ? "ថត / ជ្រើសរូប"
+                      : "Add Photo"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadFormProofPhoto}
+                    className="hidden"
+                    disabled={uploadingProof || (legacyForm.proofPhotos || []).length >= 4}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {(legacyForm.proofPhotos || []).length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                {(legacyForm.proofPhotos || []).map((ph, idx) => {
+                  const safeSrc = normalizeImageUrl(ph.url);
+                  if (!safeSrc) return null;
+                  return (
+                    <div
+                      key={ph.url}
+                      className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLightboxPhoto(ph)}
+                        className="block w-full h-24 overflow-hidden cursor-pointer"
+                      >
+                        <img
+                          src={safeSrc}
+                          alt={ph.label || "Proof"}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                      <div className="px-1.5 py-1 text-[10px] font-bold truncate text-slate-600 dark:text-slate-300">
+                        {ph.label || (isKm ? "ភស្តុតាង" : "Proof")}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFormProofPhoto(idx)}
+                        className="absolute top-1 right-1 p-1 rounded-full bg-slate-900/80 text-white hover:bg-rose-600 cursor-pointer"
+                        title={isKm ? "ដករូបចេញ" : "Remove photo"}
+                      >
+                        <FiX size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <Button
               type="button"
               variant="secondary"
               disabled={savingLegacy}
-              onClick={() => setAddModalOpen(false)}
+              onClick={() => {
+                setAddModalOpen(false);
+                setEditingCreditOrder(null);
+              }}
             >
               {isKm ? "បោះបង់" : "Cancel"}
             </Button>
@@ -1019,14 +1620,18 @@ export default function DepotCreditBookTab({
               disabled={savingLegacy}
               className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
             >
-              <FiPlus size={14} />{" "}
+              {editingCreditOrder ? <FiCheck size={14} /> : <FiPlus size={14} />}{" "}
               {savingLegacy
                 ? isKm
                   ? "កំពុងរក្សាទុក..."
                   : "Saving..."
-                : isKm
-                  ? "រក្សាទុកចូលសៀវភៅជំពាក់"
-                  : "Save to Credit Book"}
+                : editingCreditOrder
+                  ? isKm
+                    ? "រក្សាទុកការកែសម្រួល"
+                    : "Save Changes"
+                  : isKm
+                    ? "រក្សាទុកចូលសៀវភៅជំពាក់"
+                    : "Save to Credit Book"}
             </Button>
           </div>
         </form>
@@ -1088,12 +1693,45 @@ export default function DepotCreditBookTab({
               </div>
             </div>
 
+            {/* Quick Actions Row inside Debtor Book: + Add More Debt / Edit Debtor Info */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-500">
+                {activeAccount.allOrders.length}{" "}
+                {isKm ? "កំណត់ត្រាបំណុល" : "credit entries"} •{" "}
+                {activeAccount.accountPayments.length}{" "}
+                {isKm ? "ដងបានសង" : "payments"}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => openAddCreditModal(activeAccount)}
+                >
+                  <FiPlus size={12} /> {isKm ? "ជំពាក់បន្ថែម" : "Add Debt"}
+                </Button>
+                <Button
+                  small
+                  variant="secondary"
+                  onClick={() => {
+                    setEditingProfileAccount(activeAccount);
+                    setProfileForm({
+                      customerName: activeAccount.name || "",
+                      customerPhone: activeAccount.phone || "",
+                      siteLocation: activeAccount.siteLocation || "",
+                    });
+                  }}
+                >
+                  <FiEdit2 size={12} /> {isKm ? "កែព័ត៌មាន" : "Edit Info"}
+                </Button>
+              </div>
+            </div>
+
             {/* 4 Tabs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
               {[
                 { id: "ledger", label: isKm ? "📒 ឥណពន្ធ / ឥណទាន" : "📒 Debit/Credit" },
                 { id: "pay", label: isKm ? "💵 បង់សង USD+រៀល" : "💵 Pay (USD+KHR)" },
-                { id: "terms", label: isKm ? "📅 ថ្ងៃសន្យា & អ្នកធានា" : "📅 Promise & Notes" },
+                { id: "terms", label: isKm ? "📅 ថ្ងៃសន្យា & រូបភស្តុតាង" : "📅 Terms & Proofs" },
                 { id: "docs", label: isKm ? "📄 លិខិត & ទារបំណុល" : "📄 Docs & Remind" },
               ].map((t) => (
                 <button
@@ -1111,7 +1749,7 @@ export default function DepotCreditBookTab({
               ))}
             </div>
 
-            {/* TAB 1: TRUE RUNNING DEBIT / CREDIT BALANCE TABLE */}
+            {/* TAB 1: TRUE RUNNING DEBIT / CREDIT BALANCE TABLE WITH ROW EDIT & DELETE */}
             {bookTab === "ledger" && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto max-h-80 custom-scroll">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1122,6 +1760,7 @@ export default function DepotCreditBookTab({
                       <th className="p-2.5 text-right">{isKm ? "ឥណពន្ធ (+)" : "Debit (+)"}</th>
                       <th className="p-2.5 text-right">{isKm ? "ឥណទាន (−)" : "Credit (−)"}</th>
                       <th className="p-2.5 text-right">{isKm ? "សមតុល្យ" : "Balance"}</th>
+                      <th className="p-2.5 text-right">{isKm ? "កែ / លុប" : "Actions"}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
@@ -1131,19 +1770,113 @@ export default function DepotCreditBookTab({
                           {String(ev.at || "").slice(0, 10)}
                         </td>
                         <td className="p-2.5">
-                          <div className="font-bold text-slate-900 dark:text-white">
-                            {ev.description}
+                          <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                            <span>{ev.description}</span>
+                            {ev.type === "debit" && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold ${
+                                  ev.isLegacy
+                                    ? "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                    : "bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                                }`}
+                              >
+                                {ev.isLegacy
+                                  ? isKm
+                                    ? "សៀវភៅជំពាក់"
+                                    : "Credit Book"
+                                  : isKm
+                                    ? "វិក្កយបត្រលក់"
+                                    : "Sales Invoice"}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">{ev.refCode}</div>
                         </td>
-                        <td className="p-2.5 text-right font-bold text-slate-900 dark:text-white">
+                        <td className="p-2.5 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
                           {ev.debitUsd > 0 ? `+${fmt(ev.debitUsd)}` : "—"}
                         </td>
-                        <td className="p-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                        <td className="p-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                           {ev.creditUsd > 0 ? `-${fmt(ev.creditUsd)}` : "—"}
                         </td>
-                        <td className="p-2.5 text-right font-black text-slate-900 dark:text-white">
+                        <td className="p-2.5 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
                           {fmt(ev.runningBalanceUsd)}
+                        </td>
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {ev.type === "debit" && ev.order && ev.isLegacy && (
+                              <button
+                                type="button"
+                                onClick={() => openEditCreditEntry(ev.order)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                title={isKm ? "កែសម្រួលបំណុលនេះ" : "Edit this credit entry"}
+                              >
+                                <FiEdit2 size={12} />
+                              </button>
+                            )}
+                            {ev.type === "debit" && ev.order && !ev.isLegacy && (
+                              <button
+                                type="button"
+                                onClick={() => setBookTab("terms")}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                title={isKm ? "កែថ្ងៃសន្យា / អ្នកធានា" : "Edit promise date / guarantor"}
+                              >
+                                <FiEdit2 size={12} />
+                              </button>
+                            )}
+                            {isAdmin && ev.type === "debit" && ev.order && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteSingleOrder(ev.order)}
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                title={isKm ? "លុបកំណត់ត្រានេះ" : "Delete this entry"}
+                              >
+                                <FiTrash2 size={12} />
+                              </button>
+                            )}
+                            {ev.type === "credit" && ev.payment && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaymentReceipt({
+                                    receiptId: `PAY-${ev.payment.id || String(ev.at || "").slice(0, 10)}`,
+                                    paidAt: ev.at,
+                                    customerName: activeAccount.name,
+                                    customerPhone: activeAccount.phone,
+                                    siteLocation: activeAccount.siteLocation,
+                                    paymentMethod: ev.method || "cash",
+                                    note: ev.description || "",
+                                    previousBalanceUsd: round2(ev.runningBalanceUsd + ev.creditUsd),
+                                    paidUsd: ev.creditUsd,
+                                    remainingBalanceUsd: ev.runningBalanceUsd,
+                                    allocations: ev.refCode
+                                      ? [
+                                          {
+                                            orderId: ev.refCode,
+                                            applyUsd: ev.creditUsd,
+                                            remainingAfterUsd: ev.runningBalanceUsd,
+                                            willSettle: ev.runningBalanceUsd <= 0.009,
+                                          },
+                                        ]
+                                      : [],
+                                  })
+                                }
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                title={isKm ? "បោះពុម្ព / ផ្ញើបង្កាន់ដៃសងប្រាក់" : "Print / Share Payment Receipt"}
+                              >
+                                <FiPrinter size={12} />
+                              </button>
+                            )}
+                            {isAdmin && ev.type === "credit" && ev.payment?.id && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeletePayment(ev.payment)}
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                title={isKm ? "លុបការបង់សងនេះវិញ" : "Reverse/delete payment"}
+                              >
+                                <FiTrash2 size={12} />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1380,6 +2113,105 @@ export default function DepotCreditBookTab({
                     {savingTerm ? "..." : isKm ? "រក្សាទុកព័ត៌មាន & ការទាក់ទង" : "Save Terms & Follow-Up"}
                   </Button>
                 </div>
+
+                {/* Attached Proof Photos Gallery (Old Paper Book / National ID / Signed Thumbprint) */}
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <FiCamera size={14} />{" "}
+                      {isKm
+                        ? `រូបភាពភស្តុតាងសៀវភៅចាស់ / អត្តសញ្ញាណប័ណ្ណ / ស្នាមមេដៃ (${(activeAccount.proofPhotos || []).length}/4)`
+                        : `Attached Proof Photos (${(activeAccount.proofPhotos || []).length}/4)`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={proofLabel}
+                        onChange={(e) => setProofLabel(e.target.value)}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-xs font-bold"
+                      >
+                        {PROOF_PHOTO_LABELS.map((l) => (
+                          <option key={l.id} value={isKm ? l.km : l.en}>
+                            {isKm ? l.km : l.en}
+                          </option>
+                        ))}
+                      </select>
+                      <label
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+                          uploadingProof || (activeAccount.proofPhotos || []).length >= 4
+                            ? "bg-slate-200 dark:bg-slate-800 text-slate-400 pointer-events-none"
+                            : "bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900"
+                        }`}
+                      >
+                        <FiCamera size={13} />
+                        {uploadingProof
+                          ? isKm
+                            ? "កំពុងបង្ហោះ..."
+                            : "Uploading..."
+                          : isKm
+                            ? "+ ថត / ភ្ជាប់រូប"
+                            : "+ Attach Photo"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleAttachProofToActiveAccount}
+                          className="hidden"
+                          disabled={uploadingProof || (activeAccount.proofPhotos || []).length >= 4}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {(activeAccount.proofPhotos || []).length === 0 ? (
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-400">
+                      {isKm
+                        ? "មិនទាន់មានរូបភស្តុតាងទេ — ថតរូបទំព័រសៀវភៅចាស់ អត្តសញ្ញាណប័ណ្ណ ឬលិខិតផ្តិតស្នាមមេដៃទុកជាភស្តុតាងសុវត្ថិភាព!"
+                        : "No proof photos attached yet — snap old paper-book pages, ID card, or signed thumbprint agreement."}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {(activeAccount.proofPhotos || []).map((ph) => {
+                        const safeSrc = normalizeImageUrl(ph.url);
+                        if (!safeSrc) return null;
+                        return (
+                          <div
+                            key={ph.url}
+                            className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setLightboxPhoto(ph)}
+                              className="block w-full h-28 overflow-hidden cursor-pointer"
+                            >
+                              <img
+                                src={safeSrc}
+                                alt={ph.label || "Proof"}
+                                className="w-full h-full object-cover hover:scale-105 transition"
+                              />
+                            </button>
+                            <div className="px-2 py-1.5 text-[10.5px] font-bold truncate text-slate-700 dark:text-slate-300">
+                              {ph.label || (isKm ? "ភស្តុតាង" : "Proof")}
+                              {ph.addedAt && (
+                                <span className="block text-[9.5px] font-normal text-slate-400">
+                                  {ph.addedAt}
+                                </span>
+                              )}
+                            </div>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAccountProofPhoto(ph)}
+                                className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-900/80 text-white hover:bg-rose-600 cursor-pointer"
+                                title={isKm ? "លុបរូបភស្តុតាង" : "Delete proof photo"}
+                              >
+                                <FiTrash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </form>
             )}
 
@@ -1468,6 +2300,259 @@ export default function DepotCreditBookTab({
         onConfirmPaid={() => handleConfirmDualCurrencyPay("ABA / Bakong KHQR")}
         triggerToast={triggerToast}
       />
+
+      {/* Edit Debtor Contact Info Modal */}
+      <Modal
+        open={Boolean(editingProfileAccount)}
+        onClose={() => !savingProfile && setEditingProfileAccount(null)}
+        size="md"
+        title={isKm ? "កែសម្រួលព័ត៌មានអតិថិជនជំពាក់" : "Edit Debtor Contact Info"}
+        subtitle={
+          isKm
+            ? "ធ្វើបច្ចុប្បន្នភាពឈ្មោះ លេខទូរស័ព្ទ និងភូមិ/ឃុំ/ស្រុក លើគ្រប់កំណត់ត្រារបស់អតិថិជននេះ"
+            : "Update name, phone, and village/commune/district across this debtor's credit entries"
+        }
+      >
+        <form onSubmit={handleSaveDebtorProfile} className="space-y-3 text-xs sm:text-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "ឈ្មោះអតិថិជន / កូនបំណុល *" : "Debtor Name *"}
+              </label>
+              <input
+                required
+                type="text"
+                value={profileForm.customerName}
+                onChange={(e) => setProfileForm({ ...profileForm, customerName: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "លេខទូរស័ព្ទ" : "Phone Number"}
+              </label>
+              <input
+                type="text"
+                value={profileForm.customerPhone}
+                onChange={(e) => setProfileForm({ ...profileForm, customerPhone: e.target.value })}
+                placeholder="012 / 096..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm"
+              />
+            </div>
+          </div>
+
+          <CambodiaLocationPicker
+            value={profileForm.siteLocation}
+            onChange={(val) => setProfileForm({ ...profileForm, siteLocation: val })}
+            defaultProvinceId="prey_veng"
+            label={isKm ? "ទីតាំងភូមិ / ឃុំ / ស្រុក" : "Village / Commune / District"}
+          />
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingProfile}
+              onClick={() => setEditingProfileAccount(null)}
+            >
+              {isKm ? "បោះបង់" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              disabled={savingProfile}
+              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+            >
+              <FiCheck size={14} />{" "}
+              {savingProfile ? "..." : isKm ? "រក្សាទុក" : "Save Info"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Safe Delete / Payment Reverse Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteConfirm)}
+        onClose={() => !deleteBusy && setDeleteConfirm(null)}
+        onConfirm={handleConfirmDelete}
+        loading={deleteBusy}
+        danger
+        title={deleteConfirm?.title || ""}
+        message={deleteConfirm?.message || ""}
+        confirmLabel={isKm ? "បញ្ជាក់ការលុប" : "Confirm Delete"}
+        cancelLabel={isKm ? "បោះបង់" : "Cancel"}
+      />
+
+      {/* Instant Debt Installment Payment Receipt Modal (80mm / Bluetooth / A5 / PNG + KHQR) */}
+      <Modal
+        open={Boolean(paymentReceipt)}
+        onClose={() => setPaymentReceipt(null)}
+        size="sm"
+        title={isKm ? "បង្កាន់ដៃទទួលប្រាក់សងបំណុល" : "Debt Payment Receipt"}
+        subtitle={paymentReceipt?.receiptId ? `#${paymentReceipt.receiptId}` : ""}
+      >
+        {paymentReceipt && (
+          <div className="space-y-4 text-center">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 tabular-nums">
+              <FiCheckCircle size={30} className="mx-auto text-emerald-600" />
+              <div className="text-xs font-bold text-slate-500">
+                {paymentReceipt.customerName}
+              </div>
+              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                +{fmt(paymentReceipt.paidUsd)}
+              </div>
+              <div className="text-[11px] font-semibold text-slate-400">
+                {fmtKHR(paymentReceipt.paidUsd, exchangeRate)}
+              </div>
+
+              <div className="pt-2.5 mt-2 border-t border-slate-200 dark:border-slate-800 space-y-1 text-xs">
+                <div className="flex items-center justify-between text-slate-500">
+                  <span>{isKm ? "ជំពាក់មុនបង់" : "Previous Balance"}</span>
+                  <span className="font-bold">{fmt(paymentReceipt.previousBalanceUsd)}</span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
+                  <span>{isKm ? "បានបង់លើកនេះ" : "Paid Today"}</span>
+                  <span className="font-bold">-{fmt(paymentReceipt.paidUsd)}</span>
+                </div>
+                <div className="flex items-center justify-between pt-1 border-t border-dashed border-slate-300 dark:border-slate-700 font-black">
+                  <span>{isKm ? "នៅជំពាក់ថ្មី" : "New Remaining"}</span>
+                  <span
+                    className={
+                      paymentReceipt.remainingBalanceUsd <= 0.009
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-rose-600 dark:text-rose-400"
+                    }
+                  >
+                    {paymentReceipt.remainingBalanceUsd <= 0.009
+                      ? isKm
+                        ? "សងដាច់ 100% ✓"
+                        : "SETTLED 100% ✓"
+                      : fmt(paymentReceipt.remainingBalanceUsd)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {btSupported && (
+              <Button
+                full
+                variant="secondary"
+                disabled={receiptBtBusy}
+                onClick={() => handlePrintReceiptBluetooth(paymentReceipt)}
+              >
+                <FiBluetooth size={15} />{" "}
+                {receiptBtBusy
+                  ? isKm
+                    ? "កំពុងព្រីន Bluetooth..."
+                    : "Printing..."
+                  : isKm
+                    ? "បោះពុម្ពតាម Bluetooth Thermal"
+                    : "Print via Bluetooth Thermal"}
+              </Button>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                small
+                variant="secondary"
+                onClick={() =>
+                  printDepotCreditPaymentReceipt(paymentReceipt, {
+                    paper: "80mm",
+                    depotSettings,
+                  })
+                }
+              >
+                <FiPrinter size={14} /> {isKm ? "បង្កាន់ដៃ 80mm" : "Thermal 80mm"}
+              </Button>
+              <Button
+                small
+                variant="secondary"
+                onClick={() =>
+                  printDepotCreditPaymentReceipt(paymentReceipt, {
+                    paper: "A5",
+                    depotSettings,
+                  })
+                }
+              >
+                <FiFileText size={14} /> {isKm ? "បង្កាន់ដៃ A5" : "Receipt A5"}
+              </Button>
+              <Button
+                small
+                variant="secondary"
+                disabled={receiptPngBusy}
+                className="col-span-2"
+                onClick={async () => {
+                  setReceiptPngBusy(true);
+                  try {
+                    const res = await shareOrDownloadCreditPaymentReceiptImage(
+                      paymentReceipt,
+                      depotSettings,
+                    );
+                    if (res.shared || res.downloaded) {
+                      triggerToast?.(
+                        isKm
+                          ? "✅ បានបង្កើតរូបបង្កាន់ដៃសងបំណុល PNG!"
+                          : "✅ Payment receipt PNG ready!",
+                        "success",
+                      );
+                    }
+                  } finally {
+                    setReceiptPngBusy(false);
+                  }
+                }}
+              >
+                <FiImage size={14} />{" "}
+                {receiptPngBusy
+                  ? "..."
+                  : isKm
+                    ? "ផ្ញើ / ទាញយករូបបង្កាន់ដៃ PNG (Messenger / Telegram)"
+                    : "Share / Download Receipt PNG"}
+              </Button>
+            </div>
+
+            <Button
+              full
+              onClick={() => setPaymentReceipt(null)}
+              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+            >
+              {isKm ? "បិទ" : "Done"}
+            </Button>
+          </div>
+        )}
+      </Modal>
+
+      {/* Full-Screen Proof Photo Lightbox */}
+      {lightboxPhoto && (
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          className="fixed inset-0 z-[9999] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl w-full bg-slate-900 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 text-white text-xs font-bold">
+              <span>
+                {lightboxPhoto.label || (isKm ? "រូបភាពភស្តុតាង" : "Proof Photo")}
+                {lightboxPhoto.addedAt ? ` • ${lightboxPhoto.addedAt}` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+              >
+                <FiX size={16} />
+              </button>
+            </div>
+            <div className="max-h-[78dvh] overflow-auto flex items-center justify-center bg-black p-2">
+              <img
+                src={normalizeImageUrl(lightboxPhoto.url)}
+                alt={lightboxPhoto.label || "Proof"}
+                className="max-w-full max-h-[74dvh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

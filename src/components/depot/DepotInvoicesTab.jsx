@@ -35,6 +35,7 @@ import {
   computeDepotLineItem,
   computeDepotOrderTotals,
   getMaterialSaleOptions,
+  isLegacyCreditOrder,
   lookupDeliveryZoneFee,
   round2,
 } from "../../utils/depot";
@@ -407,6 +408,9 @@ export default function DepotInvoicesTab({
     const cutoff7Key = toCambodiaDateKey(d7);
 
     return orders.filter((o) => {
+      // Manual / 1–5yr Credit Book entries (CR-...) belong exclusively in Credit Book,
+      // never in Quotations & Sales Invoices!
+      if (isLegacyCreditOrder(o)) return false;
       const bal = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
       if (filterTab === "invoices" && o.doc_type !== "invoice") return false;
       if (filterTab === "quotations" && o.doc_type !== "quotation") return false;
@@ -625,7 +629,7 @@ export default function DepotInvoicesTab({
             ))}
           </div>
 
-          <div className="flex items-center gap-2 flex-1 min-w-56 max-w-md justify-end">
+          <div className="flex items-center gap-2 w-full sm:w-auto sm:flex-1 sm:min-w-56 sm:max-w-md justify-end">
             <div className="relative flex-1 min-w-0">
               <FiSearch
                 size={15}
@@ -648,16 +652,17 @@ export default function DepotInvoicesTab({
               variant="secondary"
               onClick={handleExportFilteredCsv}
               title={isKm ? "ទាញយក Excel / CSV" : "Export filtered list to CSV"}
+              className="shrink-0"
             >
               <FiDownload size={13} /> CSV
             </Button>
           </div>
         </div>
 
-        {/* Row 2: Quick Date Range + Month Picker + Exact Day + Customer Filter */}
-        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[11px] font-bold text-slate-400 mr-1 flex items-center gap-1">
+        {/* Row 2: Quick Date Range + Month Picker + Exact Day + Customer Filter (100% Mobile-Safe) */}
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <span className="text-[11px] font-bold text-slate-400 mr-0.5 flex items-center gap-1">
               <FiCalendar size={12} />
             </span>
             {[
@@ -685,58 +690,76 @@ export default function DepotInvoicesTab({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-            <input
-              type="month"
-              aria-label={isKm ? "ជ្រើសខែ" : "Filter by month"}
-              value={selectedMonth}
-              onChange={(e) => {
-                const v = e.target.value;
-                setSelectedMonth(v);
-                setSelectedDate("");
-                setDateMode(v ? "month" : "all");
-              }}
-              className={`px-2.5 py-1.5 rounded-xl border text-base sm:text-xs font-semibold outline-none ${
-                dateMode === "month"
-                  ? "border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white"
-                  : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300"
-              }`}
-            />
-            <input
-              type="date"
-              aria-label={isKm ? "ជ្រើសថ្ងៃ" : "Filter by exact date"}
-              value={selectedDate}
-              onChange={(e) => {
-                const v = e.target.value;
-                setSelectedDate(v);
-                setSelectedMonth("");
-                setDateMode(v ? "date" : "all");
-              }}
-              className={`px-2.5 py-1.5 rounded-xl border text-base sm:text-xs font-semibold outline-none ${
-                dateMode === "date"
-                  ? "border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white"
-                  : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300"
-              }`}
-            />
-            <select
-              aria-label={isKm ? "ជ្រើសអតិថិជន" : "Filter by customer"}
-              value={customerFilter}
-              onChange={(e) => setCustomerFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none max-w-48"
-            >
-              <option value="all">{isKm ? "អតិថិជនទាំងអស់" : "All Customers"}</option>
-              <option value="walkin">{isKm ? "អតិថិជនទូទៅ (Walk-in)" : "Walk-in Customers"}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={`id:${c.id}`}>
-                  {c.name} {c.phone ? `(${c.phone})` : ""}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-center gap-2 w-full lg:w-auto lg:flex-1 min-w-0">
+            <div className="min-w-0 w-full lg:w-auto">
+              <label className="block sm:hidden text-[10px] font-bold text-slate-400 mb-0.5 px-0.5">
+                {isKm ? "តាមខែ" : "By Month"}
+              </label>
+              <input
+                type="month"
+                aria-label={isKm ? "ជ្រើសខែ" : "Filter by month"}
+                value={selectedMonth}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedMonth(v);
+                  setSelectedDate("");
+                  setDateMode(v ? "month" : "all");
+                }}
+                className={`w-full min-w-0 max-w-full lg:w-40 px-2.5 py-2 sm:py-1.5 rounded-xl border text-base sm:text-xs font-semibold outline-none ${
+                  dateMode === "month"
+                    ? "border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white"
+                    : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300"
+                }`}
+              />
+            </div>
+
+            <div className="min-w-0 w-full lg:w-auto">
+              <label className="block sm:hidden text-[10px] font-bold text-slate-400 mb-0.5 px-0.5">
+                {isKm ? "តាមថ្ងៃ" : "By Date"}
+              </label>
+              <input
+                type="date"
+                aria-label={isKm ? "ជ្រើសថ្ងៃ" : "Filter by exact date"}
+                value={selectedDate}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedDate(v);
+                  setSelectedMonth("");
+                  setDateMode(v ? "date" : "all");
+                }}
+                className={`w-full min-w-0 max-w-full lg:w-36 px-2.5 py-2 sm:py-1.5 rounded-xl border text-base sm:text-xs font-semibold outline-none ${
+                  dateMode === "date"
+                    ? "border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white"
+                    : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300"
+                }`}
+              />
+            </div>
+
+            <div className="min-w-0 w-full lg:w-auto lg:max-w-52">
+              <label className="block sm:hidden text-[10px] font-bold text-slate-400 mb-0.5 px-0.5">
+                {isKm ? "អតិថិជន" : "Customer"}
+              </label>
+              <select
+                aria-label={isKm ? "ជ្រើសអតិថិជន" : "Filter by customer"}
+                value={customerFilter}
+                onChange={(e) => setCustomerFilter(e.target.value)}
+                className="w-full min-w-0 max-w-full px-2.5 py-2 sm:py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
+              >
+                <option value="all">{isKm ? "អតិថិជនទាំងអស់" : "All Customers"}</option>
+                <option value="walkin">{isKm ? "អតិថិជនទូទៅ (Walk-in)" : "Walk-in Customers"}</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={`id:${c.id}`}>
+                    {c.name} {c.phone ? `(${c.phone})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 px-2.5 py-2 sm:py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-xs sm:text-[11px] font-bold cursor-pointer w-full sm:w-auto"
               >
                 <FiX size={12} /> {isKm ? "សម្អាត" : "Clear"}
               </button>

@@ -2344,3 +2344,558 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
     html,
   });
 }
+
+
+// ============================================================================
+// INSTALLMENT PAYMENT RECEIPT (80mm THERMAL / BLUETOOTH / A5 / PNG) &
+// MONTHLY CREDIT BOOK SUMMARY REPORT FOR TELEGRAM
+// ============================================================================
+
+/**
+ * Prints an Official Cambodian Debt Installment Payment Receipt (បង្កាន់ដៃទទួលប្រាក់សងបំណុល)
+ * showing Previous Balance -> Paid Today -> Remaining Balance on 80mm thermal or A5 paper.
+ */
+export function printDepotCreditPaymentReceipt(
+  receipt,
+  { paper = "80mm", depotSettings = null } = {},
+) {
+  if (!receipt) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const prevBal = round2(Number(receipt.previousBalanceUsd || 0));
+  const paidUsd = round2(Number(receipt.paidUsd || 0));
+  const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
+  const isSettled = remBal <= 0.009;
+  const receiptId = receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`;
+  const dateLabel = formatCambodiaDateTime(receipt.paidAt || new Date().toISOString(), "en");
+  const methodLabel =
+    receipt.paymentMethod === "bank" ? "ABA / Bakong KHQR" : "សាច់ប្រាក់ (Cash)";
+  const allocs = Array.isArray(receipt.allocations) ? receipt.allocations : [];
+
+  if (paper === "A5") {
+    const allocRows = allocs
+      .map(
+        (al, i) => `
+        <tr>
+          <td class="center">${i + 1}</td>
+          <td style="font-family:ui-monospace,monospace">${escapePrintHtml(al.orderId)}</td>
+          <td class="num"><strong>${fmt(al.applyUsd)}</strong></td>
+          <td class="num">${al.willSettle ? "សងដាច់ ✓" : fmt(al.remainingAfterUsd)}</td>
+        </tr>`,
+      )
+      .join("");
+
+    const html = `
+      <div class="doc">
+        <div class="head">
+          <div>
+            <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+            <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
+            <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+          </div>
+          <div>
+            <div class="doc-title">បង្កាន់ដៃទទួលប្រាក់សងបំណុល</div>
+            <div class="doc-code">#${escapePrintHtml(receiptId)}</div>
+            <div class="sub" style="text-align:right">${escapePrintHtml(dateLabel)}</div>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div>
+            <div><strong>អតិថិជន / កូនបំណុល៖</strong> ${escapePrintHtml(receipt.customerName || "")}</div>
+            ${receipt.customerPhone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(receipt.customerPhone)}</div>` : ""}
+            ${receipt.siteLocation ? `<div><strong>ទីតាំង៖</strong> ${escapePrintHtml(receipt.siteLocation)}</div>` : ""}
+          </div>
+          <div>
+            <div><strong>វិធីទូទាត់៖</strong> ${escapePrintHtml(methodLabel)}</div>
+            ${receipt.note ? `<div><strong>ចំណាំ៖</strong> ${escapePrintHtml(receipt.note)}</div>` : ""}
+          </div>
+        </div>
+
+        ${
+          allocRows
+            ? `<table>
+                <thead>
+                  <tr>
+                    <th class="center" style="width:28px">#</th>
+                    <th>លេខកូដបំណុល / វិក្កយបត្រ (FIFO)</th>
+                    <th class="num">ទឹកប្រាក់កាត់សង</th>
+                    <th class="num">នៅសល់ក្រោយបង់</th>
+                  </tr>
+                </thead>
+                <tbody>${allocRows}</tbody>
+              </table>`
+            : ""
+        }
+
+        <div class="totals">
+          <div class="t-row"><span>សមតុល្យជំពាក់មុនបង់</span><span>${fmt(prevBal)}</span></div>
+          <div class="t-row bold" style="color:#047857"><span>ប្រាក់បានបង់លើកនេះ</span><span>-${fmt(paidUsd)}</span></div>
+          <div class="t-row"><span>គិតជារៀល (Paid KHR)</span><span>${fmtKHR(paidUsd, rate)}</span></div>
+          <div class="t-row ${isSettled ? "bold" : "due"}" style="${isSettled ? "color:#047857" : ""}">
+            <span>${isSettled ? "ស្ថានភាពបំណុល" : "សមតុល្យនៅជំពាក់ថ្មី"}</span>
+            <span>${isSettled ? "សងដាច់ 100% ✓" : fmt(remBal)}</span>
+          </div>
+          ${!isSettled ? `<div class="t-row"><span>នៅខ្វះជារៀល</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
+        </div>
+
+        <div class="sigs">
+          <div><div class="sig-line">អ្នកប្រគល់ប្រាក់ (អតិថិជន)</div></div>
+          <div></div>
+          <div><div class="sig-line">អ្នកទទួលប្រាក់ (${escapePrintHtml(info.nameEn)})</div></div>
+        </div>
+        <div class="foot-note">${escapePrintHtml(info.footer)}</div>
+      </div>
+    `;
+
+    printHtmlIsolated({
+      pageCss: "@page { size: A5 landscape; margin: 7mm; }",
+      bodyCss: BASE_DOC_CSS,
+      html,
+    });
+    return;
+  }
+
+  // 80mm / 58mm Thermal Payment Receipt
+  const prefs = loadPrinterPrefs();
+  const widthMm = prefs.paperWidth === "58mm" ? "58mm" : "80mm";
+  const receiptCss = `
+    .rcpt { width: ${widthMm === "58mm" ? "52mm" : "72mm"}; margin: 0 auto; color: #000; font-size: 11px; line-height: 1.4; }
+    .c { text-align: center; }
+    .b { font-weight: 800; }
+    .hr { border-top: 1px dashed #000; margin: 6px 0; }
+    .row { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
+    .big { font-size: 13.5px; font-weight: 800; }
+  `;
+
+  const allocHtml = allocs
+    .map(
+      (al) =>
+        `<div class="row" style="font-size:10px"><span>${escapePrintHtml(al.orderId)}</span><span>-${fmt(al.applyUsd)}</span></div>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="rcpt">
+      <div class="c b" style="font-size:14px">${escapePrintHtml(info.nameKm)}</div>
+      <div class="c" style="font-size:10px">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.phone)}</div>
+      <div class="hr"></div>
+      <div class="c b" style="font-size:12.5px">បង្កាន់ដៃទទួលប្រាក់សងបំណុល</div>
+      <div class="c" style="font-size:10px">DEBT PAYMENT RECEIPT • #${escapePrintHtml(receiptId)}</div>
+      <div class="hr"></div>
+      <div class="row"><span>កាលបរិច្ឆេទ៖</span><span>${escapePrintHtml(dateLabel)}</span></div>
+      <div class="row"><span>អតិថិជន៖</span><span class="b">${escapePrintHtml(receipt.customerName || "")}</span></div>
+      ${receipt.customerPhone ? `<div class="row"><span>ទូរស័ព្ទ៖</span><span>${escapePrintHtml(receipt.customerPhone)}</span></div>` : ""}
+      <div class="row"><span>វិធីបង់៖</span><span>${escapePrintHtml(methodLabel)}</span></div>
+      ${receipt.note ? `<div class="row"><span>ចំណាំ៖</span><span>${escapePrintHtml(receipt.note)}</span></div>` : ""}
+      ${allocHtml ? `<div class="hr"></div><div class="b" style="font-size:10px;margin-bottom:2px">បំណុលបានកាត់ (FIFO)៖</div>${allocHtml}` : ""}
+      <div class="hr"></div>
+      <div class="row"><span>ជំពាក់មុនបង់៖</span><span>${fmt(prevBal)}</span></div>
+      <div class="row big"><span>បានបង់លើកនេះ៖</span><span>${fmt(paidUsd)}</span></div>
+      <div class="row" style="font-size:10.5px"><span>គិតជារៀល៖</span><span>${fmtKHR(paidUsd, rate)}</span></div>
+      <div class="hr"></div>
+      <div class="row big">
+        <span>${isSettled ? "ស្ថានភាព៖" : "នៅជំពាក់ថ្មី៖"}</span>
+        <span>${isSettled ? "សងដាច់ 100%" : fmt(remBal)}</span>
+      </div>
+      ${!isSettled ? `<div class="row" style="font-size:10.5px"><span>នៅខ្វះជារៀល៖</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
+      <div class="hr"></div>
+      <div style="display:flex;justify-content:space-between;margin-top:20px;font-size:9.5px">
+        <span>អ្នកបង់ប្រាក់: ________</span>
+        <span>អ្នកទទួល: ________</span>
+      </div>
+      <div class="c" style="margin-top:10px;font-size:10px">${escapePrintHtml(info.footer)}</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: `@page { size: ${widthMm} auto; margin: 2mm; }`,
+    bodyCss: receiptCss,
+    html,
+  });
+}
+
+/**
+ * Prints an Installment Payment Receipt directly via Wireless Bluetooth ESC/POS Thermal Printer.
+ */
+export async function printDepotCreditPaymentReceiptBluetooth(
+  receipt,
+  { depotSettings = null, paperWidth = null } = {},
+) {
+  if (!receipt) return;
+  const info = getHeaderInfo(depotSettings);
+  const prefs = loadPrinterPrefs();
+  const width = paperWidth || prefs.paperWidth || "80mm";
+  const rate = getRuntimeExchangeRate();
+  const prevBal = round2(Number(receipt.previousBalanceUsd || 0));
+  const paidUsd = round2(Number(receipt.paidUsd || 0));
+  const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
+  const allocs = Array.isArray(receipt.allocations) ? receipt.allocations : [];
+
+  await printReceiptBluetooth(
+    {
+      id: receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`,
+      date: formatCambodiaDateTime(receipt.paidAt || new Date().toISOString(), "en"),
+      storeName: info.nameKm,
+      storeSub: `បង្កាន់ដៃសងបំណុល • ${info.phone}`,
+      footerText:
+        remBal <= 0.009
+          ? "✅ សងដាច់ 100% • សូមអរគុណ!"
+          : `នៅជំពាក់ថ្មី៖ ${fmt(remBal)} (${fmtKHR(remBal, rate)})`,
+      cashier: receipt.customerName || "",
+      paymentMethod: receipt.paymentMethod === "bank" ? "bank" : "cash",
+      subtotalUsd: prevBal,
+      discountUsd: 0,
+      deliveryFeeUsd: 0,
+      totalUsd: paidUsd,
+      totalKhr: Math.round((paidUsd * rate) / 100) * 100,
+      balanceDueUsd: remBal,
+      items:
+        allocs.length > 0
+          ? allocs.map((al) => ({
+              name: `សង ${al.orderId}`,
+              qty: 1,
+              unit: "",
+              price: Number(al.applyUsd || 0),
+            }))
+          : [
+              {
+                name: receipt.note || "បង់សងបំណុល (Installment)",
+                qty: 1,
+                unit: "",
+                price: paidUsd,
+              },
+            ],
+    },
+    width,
+  );
+}
+
+/**
+ * Generates a crisp high-DPI Khmer Debt Installment Receipt PNG (with embedded KHQR if
+ * remaining balance > 0) ready for 1-tap Messenger / Telegram sharing to prevent disputes.
+ */
+export async function shareOrDownloadCreditPaymentReceiptImage(
+  receipt,
+  depotSettings = null,
+) {
+  if (!receipt || typeof document === "undefined") {
+    return { shared: false, downloaded: false };
+  }
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const prevBal = round2(Number(receipt.previousBalanceUsd || 0));
+  const paidUsd = round2(Number(receipt.paidUsd || 0));
+  const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
+  const isSettled = remBal <= 0.009;
+  const receiptId = receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`;
+  const allocs = Array.isArray(receipt.allocations) ? receipt.allocations.slice(0, 6) : [];
+  const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
+  const qrAsset = !isSettled
+    ? await buildQrCanvasForInvoice(khqrCfg, {
+        amountUsd: remBal,
+        billNumber: receiptId,
+        customerName: receipt.customerName || "",
+        depotPhone: info.phone,
+      })
+    : null;
+
+  const W = 760;
+  const PAD = 34;
+  const allocH = allocs.length > 0 ? 44 + allocs.length * 34 : 0;
+  const H = 560 + allocH + (qrAsset ? 120 : 0);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W * 2;
+  canvas.height = H * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  // Monochrome Slate Header + Warm Amber Stripe
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, W, 112);
+  ctx.fillStyle = "#d97706";
+  ctx.fillRect(0, 112, W, 5);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '800 23px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 46, 440);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 440);
+  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 440);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#34d399";
+  ctx.font = '800 19px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("បង្កាន់ដៃទទួលប្រាក់សងបំណុល", W - PAD, 46);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "700 15px ui-monospace, monospace";
+  ctx.fillText(`#${receiptId}`, W - PAD, 74);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    formatCambodiaDateTime(receipt.paidAt || new Date().toISOString(), "en"),
+    W - PAD,
+    98,
+  );
+  ctx.textAlign = "left";
+
+  // Customer Info Box
+  let y = 138;
+  ctx.fillStyle = "#f8fafc";
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, 96, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '800 18.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `អតិថិជន / កូនបំណុល៖ ${receipt.customerName || ""}${receipt.customerPhone ? `  •  ${receipt.customerPhone}` : ""}`,
+    PAD + 18,
+    y + 34,
+    W - PAD * 2 - 36,
+  );
+  ctx.fillStyle = "#475569";
+  ctx.font = '500 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `📍 ទីតាំង៖ ${receipt.siteLocation || "—"}   |   វិធីបង់៖ ${receipt.paymentMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់"}`,
+    PAD + 18,
+    y + 64,
+    W - PAD * 2 - 36,
+  );
+  if (receipt.note) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = '500 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`📝 ចំណាំ៖ ${receipt.note}`, PAD + 18, y + 86, W - PAD * 2 - 36);
+  }
+
+  // Highlighted Paid Today Box
+  y += 116;
+  ctx.fillStyle = "#ecfdf5";
+  ctx.strokeStyle = "#10b981";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, 92, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#065f46";
+  ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("✅ បានទទួលប្រាក់សងបំណុលលើកនេះ (PAID TODAY)", PAD + 20, y + 32);
+  ctx.fillStyle = "#047857";
+  ctx.font = "900 32px system-ui, sans-serif";
+  ctx.fillText(fmt(paidUsd), PAD + 20, y + 74);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#065f46";
+  ctx.font = '700 18px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`≈ ${fmtKHR(paidUsd, rate)}`, W - PAD - 20, y + 66);
+  ctx.textAlign = "left";
+
+  // Before -> Paid -> After Balance Card + Optional KHQR
+  y += 112;
+  const qrSize = qrAsset ? 176 : 0;
+  const leftW = qrAsset ? W - PAD * 2 - qrSize - 20 : W - PAD * 2;
+  const boxH = qrAsset ? 202 : 148;
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.strokeStyle = isSettled ? "#bbf7d0" : "#fecdd3";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, leftW, boxH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  const drawBalRow = (lbl, val, ry, color = "#0f172a", bold = false) => {
+    ctx.fillStyle = "#475569";
+    ctx.font = `${bold ? "800 17px" : "600 15px"} "Noto Sans Khmer", system-ui, sans-serif`;
+    ctx.fillText(lbl, PAD + 18, ry);
+    ctx.textAlign = "right";
+    ctx.fillStyle = color;
+    ctx.font = `${bold ? "800 20px" : "700 16px"} system-ui, sans-serif`;
+    ctx.fillText(val, PAD + leftW - 18, ry);
+    ctx.textAlign = "left";
+  };
+
+  drawBalRow("សមតុល្យជំពាក់មុនបង់", fmt(prevBal), y + 38);
+  drawBalRow("ប្រាក់បានបង់លើកនេះ", `-${fmt(paidUsd)}`, y + 72, "#059669");
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.beginPath();
+  ctx.moveTo(PAD + 18, y + 90);
+  ctx.lineTo(PAD + leftW - 18, y + 90);
+  ctx.stroke();
+  drawBalRow(
+    isSettled ? "ស្ថានភាពបំណុល" : "សមតុល្យនៅជំពាក់ថ្មី",
+    isSettled ? "សងដាច់ 100% ✓" : fmt(remBal),
+    y + 124,
+    isSettled ? "#059669" : "#dc2626",
+    true,
+  );
+  if (!isSettled) {
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#64748b";
+    ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`≈ ${fmtKHR(remBal, rate)}`, PAD + leftW - 18, y + 148);
+    ctx.textAlign = "left";
+  }
+
+  if (qrAsset) {
+    const qx = W - PAD - qrSize;
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(qx, y, qrSize, boxH, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.drawImage(qrAsset.canvas, qx + 12, y + 10, qrSize - 24, qrSize - 24);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '800 12.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("ស្កេនបង់នៅសល់ KHQR", qx + qrSize / 2, y + 190);
+    ctx.textAlign = "left";
+  }
+
+  y += boxH + 18;
+  if (allocs.length > 0) {
+    ctx.fillStyle = "#475569";
+    ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("បំណុលដែលបានកាត់សង (FIFO)៖", PAD, y + 16);
+    y += 28;
+    allocs.forEach((al) => {
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "700 13px ui-monospace, monospace";
+      ctx.fillText(`• ${al.orderId}`, PAD + 8, y + 16);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#059669";
+      ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        `-${fmt(al.applyUsd)} (${al.willSettle ? "សងដាច់ ✓" : `សល់ ${fmt(al.remainingAfterUsd)}`})`,
+        W - PAD - 8,
+        y + 16,
+      );
+      ctx.textAlign = "left";
+      y += 32;
+    });
+  }
+
+  // Footer
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText(`${info.nameKm} • 📞 ${info.phone} • ${info.footer}`, W / 2, H - 22);
+  ctx.textAlign = "left";
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return { shared: false, downloaded: false };
+  const fileName = `credit-receipt-${receiptId}.png`;
+
+  try {
+    const file = new File([blob], fileName, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `${info.nameEn} — Payment Receipt #${receiptId}`,
+        text: `បង្កាន់ដៃទទួលប្រាក់សងបំណុល ${receipt.customerName} • បានបង់ ${fmt(paidUsd)} • នៅជំពាក់ ${fmt(remBal)}`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return { shared: false, downloaded: false };
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { shared: false, downloaded: true };
+}
+
+/**
+ * Formats a clean Khmer Monthly Credit Book Executive Summary for Telegram
+ * covering total receivables, 1–5yr+ aging buckets, monthly collections & top overdue debtors.
+ */
+export function formatDepotCreditBookSummaryTelegram({
+  creditBook,
+  monthlyCollections = null,
+  monthKey = "",
+  depotSettings = null,
+} = {}) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const s = creditBook?.summary || {};
+  const accounts = creditBook?.accounts || [];
+  const buckets = s.buckets || {};
+  const targetMonth = monthKey || monthlyCollections?.monthKey || new Date().toISOString().slice(0, 7);
+
+  const lines = [
+    `📒 <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — របាយការណ៍បញ្ជីជំពាក់ប្រចាំខែ (${escTg(targetMonth)})</b>`,
+    `📞 ទូរស័ព្ទដេប៉ូ៖ ${escTg(info.phone)}`,
+    `----------------------------------------`,
+    `💳 បំណុលសរុបមិនទាន់សង៖ <b>${fmt(s.totalReceivablesUsd || 0)}</b> (${fmtKHR(s.totalReceivablesUsd || 0, rate)})`,
+    `👥 គណនីកំពុងជំពាក់៖ <b>${s.unpaidAccountsCount || 0} គណនី</b>`,
+    `⏳ បំណុលរយៈពេលវែង (១–៥ ឆ្នាំ+)៖ <b>${fmt(s.longTerm1YrPlusUsd || 0)}</b> (${s.longTerm1YrPlusCount || 0} គណនី)`,
+    `🚨 ហួសថ្ងៃសន្យាសង (ត្រូវតាមទារ)៖ <b>${s.overduePromiseCount || 0} គណនី</b>`,
+  ];
+
+  if (Number(s.totalInterestUsd || 0) > 0.009) {
+    lines.push(`📈 ការប្រាក់តាមកិច្ចព្រមព្រៀង៖ <b>${fmt(s.totalInterestUsd)}</b>`);
+  }
+
+  lines.push(`----------------------------------------`);
+  lines.push(`📊 <b>ចំណាត់ថ្នាក់អាយុបំណុល (Aging)៖</b>`);
+  const bucketOrder = [
+    ["0_30", "0–30 ថ្ងៃ"],
+    ["31_90", "1–3 ខែ"],
+    ["3_12m", "3–12 ខែ"],
+    ["1_2y", "1–2 ឆ្នាំ"],
+    ["2_5y", "2–5 ឆ្នាំ+"],
+  ];
+  for (const [id, label] of bucketOrder) {
+    const b = buckets[id] || { count: 0, totalUsd: 0 };
+    if (b.count > 0 || id === "1_2y" || id === "2_5y") {
+      lines.push(`  • ${label}៖ <b>${fmt(b.totalUsd || 0)}</b> (${b.count || 0} គណនី)`);
+    }
+  }
+
+  if (monthlyCollections) {
+    lines.push(`----------------------------------------`);
+    lines.push(
+      `💰 ប្រមូលបំណុលបានក្នុងខែ ${escTg(targetMonth)}៖ <b>${fmt(monthlyCollections.totalUsd || 0)}</b> (${monthlyCollections.count || 0} ដង)`,
+    );
+    lines.push(
+      `  • សាច់ប្រាក់៖ ${fmt(monthlyCollections.cashUsd || 0)} | ABA/KHQR៖ ${fmt(monthlyCollections.bankUsd || 0)}`,
+    );
+  }
+
+  const topUnpaid = accounts
+    .filter((a) => Number(a.balanceDueUsd || 0) > 0.009)
+    .sort((a, b) => {
+      if (a.isPromiseOverdue !== b.isPromiseOverdue) return a.isPromiseOverdue ? -1 : 1;
+      return b.balanceDueUsd - a.balanceDueUsd;
+    })
+    .slice(0, 8);
+
+  if (topUnpaid.length > 0) {
+    lines.push(`----------------------------------------`);
+    lines.push(`📌 <b>បញ្ជីកូនបំណុលអាទិភាព (Top ${topUnpaid.length})៖</b>`);
+    topUnpaid.forEach((a, idx) => {
+      const flag = a.isPromiseOverdue ? "🔴 " : a.oldestUnpaidDays > 365 ? "🟠 " : "";
+      const phoneStr = a.phone ? ` (${escTg(a.phone)})` : "";
+      const ageStr = a.oldestUnpaidDays > 365 ? `${Math.floor(a.oldestUnpaidDays / 365)}ឆ្នាំ+` : `${a.oldestUnpaidDays}ថ្ងៃ`;
+      lines.push(
+        `  ${idx + 1}. ${flag}<b>${escTg(a.name)}</b>${phoneStr} — <b>${fmt(a.balanceDueUsd)}</b> [${ageStr}]`,
+      );
+    });
+  }
+
+  return lines.join("\n");
+}

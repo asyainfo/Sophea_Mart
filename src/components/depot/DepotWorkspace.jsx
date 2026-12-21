@@ -19,7 +19,11 @@ import {
   loadLocalDeliveryZones,
 } from "../../services/depotApi";
 import { loadLocalDepotSettings } from "../../utils/depotSettings";
-import { buildDepotCreditBook, getDepotStockHealth } from "../../utils/depot";
+import {
+  buildDepotCreditBook,
+  getDepotStockHealth,
+  isLegacyCreditOrder,
+} from "../../utils/depot";
 
 export default function DepotWorkspace({
   activeTab = "materials",
@@ -139,6 +143,7 @@ export default function DepotWorkspace({
       (o) =>
         o.doc_type === "invoice" &&
         o.status !== "voided" &&
+        !isLegacyCreditOrder(o) &&
         (o.delivery_status === "pending" || o.delivery_status === "partial"),
     ).length;
     const creditSummary = buildDepotCreditBook({
@@ -289,6 +294,7 @@ export default function DepotWorkspace({
             orders={state.orders}
             payments={state.payments}
             depotSettings={state.depotSettings}
+            isAdmin={isAdmin}
             actorEmail={actorEmail}
             onReload={loadDepotData}
             triggerToast={triggerToast}

@@ -357,14 +357,14 @@ export default function DepotMaterialsTab({
                   ? "ស្វែងរក ស៊ីម៉ង់ត៍ ដែក 12mm ខ្សាច់ SCG ឬកូដ SKU..."
                   : "Search cement, rebar 12mm, sand, brand, SKU..."
               }
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm outline-none focus:border-amber-500"
+              className="w-full min-w-0 pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-sm outline-none focus:border-slate-900 dark:focus:border-slate-400"
             />
           </div>
 
           <select
             value={catFilter}
             onChange={(e) => setCatFilter(e.target.value)}
-            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold outline-none focus:border-amber-500"
+            className="sm:col-span-3 w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
           >
             <option value="all">{isKm ? "ប្រភេទសម្ភារៈទាំងអស់" : "All Categories"}</option>
             {DEPOT_CATEGORIES.map((c) => (
@@ -377,7 +377,7 @@ export default function DepotMaterialsTab({
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold outline-none focus:border-amber-500"
+            className="sm:col-span-3 w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
           >
             <option value="default">{isKm ? "តម្រៀប៖ ថ្មីបំផុត" : "Sort: Newest"}</option>
             <option value="name">{isKm ? "ឈ្មោះ (A–Z)" : "Name (A–Z)"}</option>

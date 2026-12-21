@@ -13,6 +13,7 @@ import {
   buildDepotCreditBook,
   formatDebtAgeHuman,
   getDepotStockHealth,
+  isLegacyCreditOrder,
 } from "../../utils/depot";
 import { fmt, fmtKHR } from "../../utils/currency";
 
@@ -76,10 +77,12 @@ export default function DepotCommandPalette({
 
     const matchedOrders = q
       ? orders
-          .filter((o) =>
-            `${o.id} ${o.customer_name || ""} ${o.customer_phone || ""} ${o.site_location || ""}`
-              .toLowerCase()
-              .includes(q),
+          .filter(
+            (o) =>
+              !isLegacyCreditOrder(o) &&
+              `${o.id} ${o.customer_name || ""} ${o.customer_phone || ""} ${o.site_location || ""}`
+                .toLowerCase()
+                .includes(q),
           )
           .slice(0, 4)
       : [];
