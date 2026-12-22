@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiUsers,
@@ -22,6 +22,8 @@ import Modal from "../ui/Modal";
 import ConfirmModal from "../ui/ConfirmModal";
 import CambodiaLocationPicker from "./CambodiaLocationPicker";
 import DepotKhqrModal from "./DepotKhqrModal";
+
+const DepotMonthlyPackModal = lazy(() => import("./DepotMonthlyPackModal"));
 import {
   allocateFifoPayment,
   computeContractorAccountSummary,
@@ -85,6 +87,7 @@ export default function DepotContractorsTab({
   const [khqrOpen, setKhqrOpen] = useState(false);
   const [sendingTgId, setSendingTgId] = useState(null);
   const [sharingPngId, setSharingPngId] = useState(null);
+  const [packModalOpen, setPackModalOpen] = useState(false);
 
   const enriched = useMemo(() => {
     return customers.map((c) => ({
@@ -393,6 +396,9 @@ export default function DepotContractorsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button small variant="secondary" onClick={() => setPackModalOpen(true)}>
+            <FiFileText size={14} /> {isKm ? "បិទបញ្ជីមេជាងប្រចាំខែ" : "Monthly Pack"}
+          </Button>
           {onOpenCreditBook && (
             <Button small variant="secondary" onClick={onOpenCreditBook}>
               <FiDollarSign size={14} /> {isKm ? "បើកបញ្ជីជំពាក់ (១–៥ ឆ្នាំ)" : "Open Credit Book"}
@@ -1277,6 +1283,20 @@ export default function DepotContractorsTab({
         onConfirmPaid={() => handleConfirmSettlePayment("ABA / Bakong KHQR")}
         triggerToast={triggerToast}
       />
+
+      {/* Lazy-Loaded 1-Tap Contractor Monthly Statement Pack Modal */}
+      {packModalOpen && (
+        <Suspense fallback={null}>
+          <DepotMonthlyPackModal
+            open={packModalOpen}
+            onClose={() => setPackModalOpen(false)}
+            enrichedContractors={enriched}
+            orders={orders}
+            depotSettings={depotSettings}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

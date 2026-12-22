@@ -272,6 +272,8 @@ export default function DepotWorkspace({
           materials={state.materials}
           customers={state.customers}
           orders={state.orders}
+          deliveries={state.deliveries}
+          payments={state.payments}
           deliveryZones={state.deliveryZones}
           depotSettings={state.depotSettings}
           onZonesUpdated={handleZonesUpdated}
@@ -323,6 +325,7 @@ export default function DepotWorkspace({
           stockReceipts={state.stockReceipts}
           expenses={state.expenses}
           depotSettings={state.depotSettings}
+          isAdmin={isAdmin}
           actorEmail={actorEmail}
           onReload={loadDepotData}
           triggerToast={triggerToast}

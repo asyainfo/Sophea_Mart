@@ -634,8 +634,11 @@ export async function shareOrDownloadDriverPickListImage(
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { shared: false, downloaded: true };
 }
 
@@ -998,8 +1001,11 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { shared: false, downloaded: true };
 }
 
@@ -1543,8 +1549,11 @@ export async function shareOrDownloadContractorStatementImage(
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { shared: false, downloaded: true };
 }
 
@@ -2111,8 +2120,11 @@ export async function shareOrDownloadDepotPriceListImage({
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { shared: false, downloaded: true };
 }
 
@@ -2814,8 +2826,11 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { shared: false, downloaded: true };
 }
 
@@ -2897,5 +2912,424 @@ export function formatDepotCreditBookSummaryTelegram({
     });
   }
 
+  return lines.join("\n");
+}
+
+// ============================================================================
+// SUPPLIER PAYABLES, MONTHLY CONTRACTOR PACK & DRIVER COD PRINT / TELEGRAM
+// ============================================================================
+
+/**
+ * Prints an A4 Supplier Payable Statement (តារាងបំណុលជំពាក់រោងចក្រ / អ្នកផ្គត់ផ្គង់).
+ */
+export function printSupplierPayableStatement(supplier, depotSettings = null) {
+  if (!supplier) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const rowsHtml = (supplier.receipts || [])
+    .map((r, idx) => {
+      const rem = round2(Math.max(0, Number(r.total_cost_usd || 0) - Number(r.paid_usd || 0)));
+      return `
+        <tr>
+          <td class="center">${idx + 1}</td>
+          <td style="font-family:monospace;">${escapePrintHtml(r.receipt_code || `#${r.id}`)}</td>
+          <td>${escapePrintHtml(String(r.created_at || "").slice(0, 10))}</td>
+          <td>
+            <strong>${escapePrintHtml(r.material_name || "-")}</strong>
+            <div style="font-size:10px;color:#64748b;">+${escapePrintHtml(String(r.qty_received || 1))} ${escapePrintHtml(r.unit_label || "")}${r.due_date ? ` • ថ្ងៃសង៖ ${escapePrintHtml(r.due_date)}` : ""}</div>
+          </td>
+          <td class="num">${escapePrintHtml(fmt(r.total_cost_usd || 0))}</td>
+          <td class="num">${escapePrintHtml(fmt(r.paid_usd || 0))}</td>
+          <td class="num"><strong>${escapePrintHtml(fmt(rem))}</strong></td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)} (${escapePrintHtml(info.nameEn)})</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">តារាងបំណុលអ្នកផ្គត់ផ្គង់ / SUPPLIER PAYABLE</div>
+          <div class="sub" style="text-align:right;">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div>
+          <div><strong>ក្រុមហ៊ុន / អ្នកផ្គត់ផ្គង់៖</strong> ${escapePrintHtml(supplier.supplierName)}</div>
+          <div><strong>ចំនួនប័ណ្ណទទួលស្តុក៖</strong> ${(supplier.receipts || []).length} (មិនទាន់សង ${(supplier.unpaidReceipts || []).length})</div>
+        </div>
+        <div>
+          ${supplier.nextDueDate ? `<div><strong>ថ្ងៃកំណត់សងជិតបំផុត៖</strong> ${escapePrintHtml(supplier.nextDueDate)}</div>` : ""}
+          <div><strong>នៅជំពាក់សរុប៖</strong> ${escapePrintHtml(fmt(supplier.balancePayableUsd || 0))}</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="center" style="width:28px;">ល.រ</th>
+            <th>លេខកូដ</th>
+            <th>កាលបរិច្ឆេទ</th>
+            <th>សម្ភារៈ / ឡានទំនិញ</th>
+            <th class="num">សរុប ($)</th>
+            <th class="num">បានសង ($)</th>
+            <th class="num">នៅជំពាក់ ($)</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml || `<tr><td colspan="7" class="center">គ្មានកំណត់ត្រា</td></tr>`}</tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row"><span>សរុបទិញចូលទាំងអស់៖</span><span>${escapePrintHtml(fmt(supplier.totalPurchasedUsd || 0))}</span></div>
+        <div class="t-row"><span>បានសងសរុប៖</span><span>${escapePrintHtml(fmt(supplier.totalPaidUsd || 0))}</span></div>
+        <div class="t-row due"><span>នៅជំពាក់រោងចក្រ (USD)៖</span><span>${escapePrintHtml(fmt(supplier.balancePayableUsd || 0))}</span></div>
+        <div class="t-row"><span>សរុបជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(supplier.balancePayableUsd || 0, rate))}</strong></div>
+      </div>
+
+      <div class="sigs">
+        <div><div class="sig-line">ម្ចាស់ដេប៉ូ / គណនេយ្យ</div></div>
+        <div></div>
+        <div><div class="sig-line">អ្នកតំណាងក្រុមហ៊ុនផ្គត់ផ្គង់</div></div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+export function formatSupplierPayablesTelegram(payablesBook, depotSettings = null) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const s = payablesBook?.summary || {};
+  const unpaid = (payablesBook?.suppliers || [])
+    .filter((sup) => Number(sup.balancePayableUsd || 0) > 0.009)
+    .slice(0, 10);
+
+  const lines = [
+    `🏭 <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — បញ្ជីជំពាក់ក្រុមហ៊ុនផ្គត់ផ្គង់</b>`,
+    `📞 ទូរស័ព្ទដេប៉ូ៖ ${escTg(info.phone)}`,
+    `----------------------------------------`,
+    `💸 ជំពាក់រោងចក្រសរុប៖ <b>${fmt(s.totalPayableUsd || 0)}</b> (${fmtKHR(s.totalPayableUsd || 0, rate)})`,
+    `🏢 ចំនួនអ្នកផ្គត់ផ្គង់៖ <b>${s.unpaidSuppliersCount || 0} ក្រុមហ៊ុន</b>`,
+    s.overdueSuppliersCount > 0
+      ? `🚨 ហួសថ្ងៃកំណត់សង៖ <b>${fmt(s.overduePayableUsd || 0)}</b> (${s.overdueSuppliersCount} ក្រុមហ៊ុន)`
+      : `✅ មិនមានបំណុលរោងចក្រហួសថ្ងៃកំណត់ទេ`,
+  ];
+
+  if (unpaid.length > 0) {
+    lines.push(`----------------------------------------`);
+    unpaid.forEach((sup, idx) => {
+      const flag = sup.isOverdue ? "🔴 " : sup.isDueSoon ? "🟠 " : "";
+      const dueStr = sup.nextDueDate ? ` • ថ្ងៃសង ${escTg(sup.nextDueDate)}` : "";
+      lines.push(
+        `  ${idx + 1}. ${flag}<b>${escTg(sup.supplierName)}</b> — <b>${fmt(sup.balancePayableUsd)}</b>${dueStr}`,
+      );
+    });
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Prints a 1-Tap Combined A4 Contractor Monthly Statement Pack:
+ * Page 1 Cover Summary Table + Individual Contractor Statements with clean page breaks.
+ */
+export function printContractorMonthlyStatementPack(
+  selectedRows = [],
+  orders = [],
+  { monthLabel = "", depotSettings = null } = {},
+) {
+  if (!selectedRows?.length) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const grandTotalDue = round2(
+    selectedRows.reduce((s, r) => s + Number(r.summary?.balanceDueUsd || 0), 0),
+  );
+  const grandTotalBilled = round2(
+    selectedRows.reduce((s, r) => s + Number(r.summary?.totalBilledUsd || 0), 0),
+  );
+  const grandTotalPaid = round2(
+    selectedRows.reduce((s, r) => s + Number(r.summary?.totalPaidUsd || 0), 0),
+  );
+
+  const summaryRowsHtml = selectedRows
+    .map(
+      ({ customer, summary }, idx) => `
+      <tr>
+        <td class="center">${idx + 1}</td>
+        <td><strong>${escapePrintHtml(customer.name)}</strong>${customer.phone ? `<div style="font-size:10px;color:#64748b;">${escapePrintHtml(customer.phone)}</div>` : ""}</td>
+        <td>${escapePrintHtml(customer.site_location || "-")}</td>
+        <td class="center">${summary.unpaidCount || 0}</td>
+        <td class="num">${escapePrintHtml(fmt(summary.totalBilledUsd || 0))}</td>
+        <td class="num">${escapePrintHtml(fmt(summary.totalPaidUsd || 0))}</td>
+        <td class="num"><strong>${escapePrintHtml(fmt(summary.balanceDueUsd || 0))}</strong></td>
+      </tr>`,
+    )
+    .join("");
+
+  const detailPagesHtml = selectedRows
+    .map(({ customer, summary }) => {
+      const custOrders = (orders || []).filter(
+        (o) =>
+          o.doc_type === "invoice" &&
+          o.status !== "voided" &&
+          Number(o.customer_id) === Number(customer.id) &&
+          Number(o.total_usd || 0) - Number(o.paid_usd || 0) > 0.009,
+      );
+      const itemRows = custOrders
+        .map((o, i) => {
+          const bal = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+          return `
+            <tr>
+              <td class="center">${i + 1}</td>
+              <td style="font-family:monospace;">${escapePrintHtml(o.id)}</td>
+              <td>${escapePrintHtml(String(o.created_at || "").slice(0, 10))}</td>
+              <td>${escapePrintHtml(o.site_location || customer.site_location || "-")}</td>
+              <td class="num">${escapePrintHtml(fmt(o.total_usd || 0))}</td>
+              <td class="num">${escapePrintHtml(fmt(o.paid_usd || 0))}</td>
+              <td class="num"><strong>${escapePrintHtml(fmt(bal))}</strong></td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="doc" style="page-break-before: always;">
+          <div class="head">
+            <div>
+              <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+              <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+            </div>
+            <div>
+              <div class="doc-title">តារាងបិទបញ្ជីមេជាងប្រចាំខែ</div>
+              <div class="sub" style="text-align:right;">${escapePrintHtml(monthLabel || formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+            </div>
+          </div>
+          <div class="meta-grid">
+            <div>
+              <div><strong>មេជាង / អតិថិជន៖</strong> ${escapePrintHtml(customer.name)}</div>
+              ${customer.phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(customer.phone)}</div>` : ""}
+            </div>
+            <div>
+              <div><strong>ការដ្ឋាន៖</strong> ${escapePrintHtml(customer.site_location || "-")}</div>
+              <div><strong>វិក្កយបត្រមិនទាន់សង៖</strong> ${custOrders.length}</div>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th class="center" style="width:28px;">ល.រ</th>
+                <th>លេខវិក្កយបត្រ</th>
+                <th>ថ្ងៃខែឆ្នាំ</th>
+                <th>ការដ្ឋាន</th>
+                <th class="num">សរុប ($)</th>
+                <th class="num">បានបង់ ($)</th>
+                <th class="num">នៅជំពាក់ ($)</th>
+              </tr>
+            </thead>
+            <tbody>${itemRows || `<tr><td colspan="7" class="center">គ្មានវិក្កយបត្រជំពាក់</td></tr>`}</tbody>
+          </table>
+          <div class="totals">
+            <div class="t-row due"><span>សរុបនៅជំពាក់ (USD)៖</span><span>${escapePrintHtml(fmt(summary.balanceDueUsd || 0))}</span></div>
+            <div class="t-row"><span>សរុបជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(summary.balanceDueUsd || 0, rate))}</strong></div>
+          </div>
+          <div class="sigs">
+            <div><div class="sig-line">គណនេយ្យដេប៉ូ</div></div>
+            <div></div>
+            <div><div class="sig-line">មេជាង / អ្នកទទួលស្គាល់</div></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)} (${escapePrintHtml(info.nameEn)})</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">បញ្ជីសរុបបិទខែមេជាង / MONTHLY PACK</div>
+          <div class="sub" style="text-align:right;">${escapePrintHtml(monthLabel || formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="center" style="width:28px;">ល.រ</th>
+            <th>ឈ្មោះមេជាង / អតិថិជន</th>
+            <th>ការដ្ឋាន</th>
+            <th class="center">វិក្កយបត្រ</th>
+            <th class="num">ទិញសរុប</th>
+            <th class="num">បានបង់</th>
+            <th class="num">នៅជំពាក់</th>
+          </tr>
+        </thead>
+        <tbody>${summaryRowsHtml}</tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row"><span>មេជាងសរុបក្នុងបញ្ជី៖</span><span>${selectedRows.length} នាក់</span></div>
+        <div class="t-row"><span>ទិញសរុប / បានបង់៖</span><span>${escapePrintHtml(fmt(grandTotalBilled))} / ${escapePrintHtml(fmt(grandTotalPaid))}</span></div>
+        <div class="t-row due"><span>នៅជំពាក់សរុប (USD)៖</span><span>${escapePrintHtml(fmt(grandTotalDue))}</span></div>
+        <div class="t-row"><span>សរុបជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(grandTotalDue, rate))}</strong></div>
+      </div>
+    </div>
+    ${detailPagesHtml}
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+export function formatContractorMonthlyPackTelegram(
+  selectedRows = [],
+  { monthLabel = "", depotSettings = null } = {},
+) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const totalDue = round2(
+    (selectedRows || []).reduce((s, r) => s + Number(r.summary?.balanceDueUsd || 0), 0),
+  );
+  const lines = [
+    `📋 <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — បញ្ជីបិទខែមេជាង (${escTg(monthLabel || new Date().toISOString().slice(0, 7))})</b>`,
+    `📞 ទូរស័ព្ទដេប៉ូ៖ ${escTg(info.phone)}`,
+    `----------------------------------------`,
+    `👷 មេជាងនៅជំពាក់សរុប៖ <b>${selectedRows.length} នាក់</b>`,
+    `🚨 ទឹកប្រាក់ត្រូវប្រមូលសរុប៖ <b>${fmt(totalDue)}</b> (${fmtKHR(totalDue, rate)})`,
+    `----------------------------------------`,
+  ];
+  (selectedRows || []).slice(0, 15).forEach(({ customer, summary }, idx) => {
+    const flag = summary.isOverLimit ? "🔴 " : summary.oldestUnpaidDays >= 30 ? "🟠 " : "";
+    const phone = customer.phone ? ` (${escTg(customer.phone)})` : "";
+    lines.push(
+      `  ${idx + 1}. ${flag}<b>${escTg(customer.name)}</b>${phone} — <b>${fmt(summary.balanceDueUsd)}</b> (${summary.unpaidCount} វិក្កយបត្រ)`,
+    );
+  });
+  if ((selectedRows || []).length > 15) {
+    lines.push(`  ...និង ${selectedRows.length - 15} នាក់ទៀត`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Prints an A4 Driver Cash-on-Delivery (COD) Handover & Reconciliation Sheet.
+ */
+export function printDriverCodClosingSheet(
+  codSummary,
+  { dateLabel = "", depotSettings = null } = {},
+) {
+  if (!codSummary) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const s = codSummary.summary || {};
+
+  const rowsHtml = (codSummary.allTrips || [])
+    .map(
+      (t, idx) => `
+      <tr>
+        <td class="center">${idx + 1}</td>
+        <td><strong>${escapePrintHtml(t.driverName)}</strong>${t.vehicleInfo ? `<div style="font-size:10px;color:#64748b;">${escapePrintHtml(t.vehicleInfo)}</div>` : ""}</td>
+        <td style="font-family:monospace;">${escapePrintHtml(t.orderId)}</td>
+        <td><strong>${escapePrintHtml(t.customerName)}</strong><div style="font-size:10px;color:#64748b;">${escapePrintHtml(t.siteLocation || "-")}</div></td>
+        <td class="num">${escapePrintHtml(fmt(t.expectedCodUsd))}</td>
+        <td class="num">${escapePrintHtml(fmt(t.collectedCodUsd))}</td>
+        <td class="center"><strong>${t.isDelivered ? "✓ បានប្រគល់" : "កំពុងដឹក"}</strong></td>
+      </tr>`,
+    )
+    .join("");
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)} (${escapePrintHtml(info.nameEn)})</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">បញ្ជីផ្ទៀងផ្ទាត់ប្រាក់អ្នកដឹក (COD)</div>
+          <div class="sub" style="text-align:right;">${escapePrintHtml(dateLabel || formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="center" style="width:28px;">ល.រ</th>
+            <th>អ្នកដឹក / ឡាន</th>
+            <th>វិក្កយបត្រ</th>
+            <th>អតិថិជន & ទីតាំង</th>
+            <th class="num">COD ត្រូវប្រមូល</th>
+            <th class="num">បានប្រគល់ដេប៉ូ</th>
+            <th class="center">ស្ថានភាព</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml || `<tr><td colspan="7" class="center">គ្មានជើងដឹកជញ្ជូន</td></tr>`}</tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row"><span>ជើងដឹកសរុប / ដឹករួច៖</span><span>${s.totalTrips || 0} ជើង (${s.deliveredTrips || 0} រួច)</span></div>
+        <div class="t-row"><span>COD ត្រូវប្រមូលសរុប៖</span><span>${escapePrintHtml(fmt(s.totalExpectedCodUsd || 0))}</span></div>
+        <div class="t-row"><span>បានប្រគល់ជូនម្ចាស់ដេប៉ូ៖</span><span>${escapePrintHtml(fmt(s.totalCollectedCodUsd || 0))}</span></div>
+        <div class="t-row due"><span>នៅជាប់នឹងអ្នកដឹក (Pending COD)៖</span><span>${escapePrintHtml(fmt(s.totalPendingCodUsd || 0))} (${escapePrintHtml(fmtKHR(s.totalPendingCodUsd || 0, rate))})</span></div>
+      </div>
+
+      <div class="sigs">
+        <div><div class="sig-line">អ្នកដឹកជញ្ជូន (Driver)</div></div>
+        <div></div>
+        <div><div class="sig-line">អ្នកទទួលប្រាក់ / ម្ចាស់ដេប៉ូ</div></div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+export function formatDriverCodClosingTelegram(
+  codSummary,
+  { dateLabel = "", depotSettings = null } = {},
+) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const s = codSummary?.summary || {};
+  const drivers = codSummary?.drivers || [];
+
+  const lines = [
+    `🚚 <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — បូកសរុបប្រាក់អ្នកដឹក COD (${escTg(dateLabel)})</b>`,
+    `📞 ទូរស័ព្ទដេប៉ូ៖ ${escTg(info.phone)}`,
+    `----------------------------------------`,
+    `📦 ជើងដឹកសរុប៖ <b>${s.totalTrips || 0} ជើង</b> (រួច ${s.deliveredTrips || 0} • កំពុងដឹក ${s.pendingTrips || 0})`,
+    `💵 COD ត្រូវប្រមូលសរុប៖ <b>${fmt(s.totalExpectedCodUsd || 0)}</b>`,
+    `✅ បានប្រគល់ជូនដេប៉ូ៖ <b>${fmt(s.totalCollectedCodUsd || 0)}</b>`,
+    `🚨 នៅជាប់នឹងអ្នកដឹក៖ <b>${fmt(s.totalPendingCodUsd || 0)}</b> (${fmtKHR(s.totalPendingCodUsd || 0, rate)})`,
+  ];
+
+  if (drivers.length > 0) {
+    lines.push(`----------------------------------------`);
+    drivers.forEach((d, idx) => {
+      lines.push(
+        `  ${idx + 1}. <b>${escTg(d.driverName)}</b> (${d.tripsCount} ជើង) — ប្រគល់ ${fmt(d.collectedCodUsd)} | នៅជាប់ <b>${fmt(d.pendingCodUsd)}</b>`,
+      );
+    });
+  }
   return lines.join("\n");
 }

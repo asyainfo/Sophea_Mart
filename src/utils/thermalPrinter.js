@@ -809,9 +809,9 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
   const styleEl = document.createElement("style");
   styleEl.id = "sophea-mobile-print-style";
   styleEl.textContent = `
+    ${pageCss}
     #sophea-mobile-print-root { display: none; }
     @media print {
-      ${pageCss}
       html, body {
         margin: 0 !important;
         padding: 0 !important;
@@ -820,6 +820,7 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
         overflow: visible !important;
         background: #ffffff !important;
         color: #000000 !important;
+        color-scheme: light !important;
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
       }
@@ -855,6 +856,8 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
   document.head.appendChild(styleEl);
   document.body.appendChild(container);
   document.body.classList.add("sophea-printing-isolated");
+  // Force synchronous layout flush before triggering print dialog on iOS/Android WebKit
+  void container.offsetHeight;
 
   let cleaned = false;
   let fallbackTimer = null;
@@ -930,24 +933,59 @@ export function printHtmlIsolated({ pageCss = "@page { margin: 0; }", bodyCss = 
   const iframe = document.createElement("iframe");
   iframe.id = "sophea-isolated-print-frame";
   iframe.setAttribute("aria-hidden", "true");
+  // Non-zero real print geometry positioned off-screen (0x0 iframes print blank in Safari & Chrome!)
   iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.bottom = "0";
-  iframe.style.width = "0";
-  iframe.style.height = "0";
+  iframe.style.left = "-99999px";
+  iframe.style.top = "0";
+  iframe.style.width = "210mm";
+  iframe.style.height = "297mm";
   iframe.style.border = "0";
-  iframe.style.opacity = "0";
+  iframe.style.visibility = "hidden";
+  iframe.style.pointerEvents = "none";
   document.body.appendChild(iframe);
 
   const doc = iframe.contentWindow?.document;
   if (!doc) return;
+
+  let printed = false;
+  let cleanupTimer = null;
+  const cleanup = () => {
+    if (cleanupTimer) clearTimeout(cleanupTimer);
+    try {
+      iframe.remove();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+
+  const triggerPrint = async () => {
+    if (printed) return;
+    printed = true;
+    try {
+      if (iframe.contentWindow?.document?.fonts?.ready) {
+        await Promise.race([
+          iframe.contentWindow.document.fonts.ready,
+          sleep(350),
+        ]);
+      }
+      iframe.contentWindow?.addEventListener?.("afterprint", cleanup, { once: true });
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      cleanupTimer = setTimeout(cleanup, 60000);
+    } catch {
+      cleanup();
+    }
+  };
+
+  // Register onload BEFORE doc.write/doc.close so synchronous load events are never missed
+  iframe.onload = () => setTimeout(triggerPrint, 60);
 
   doc.open();
   doc.write(`<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Sophea Mart Print</title>
+  <title>Sokleang Print</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" />
   <style>
@@ -958,6 +996,7 @@ export function printHtmlIsolated({ pageCss = "@page { margin: 0; }", bodyCss = 
       padding: 0;
       background: #ffffff;
       color: #000000;
+      color-scheme: light;
       font-family: "Plus Jakarta Sans", "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif;
     }
     ${bodyCss}
@@ -967,34 +1006,7 @@ export function printHtmlIsolated({ pageCss = "@page { margin: 0; }", bodyCss = 
 </html>`);
   doc.close();
 
-  let printed = false;
-  const cleanup = () => {
-    try {
-      iframe.remove();
-    } catch {
-      // Ignore cleanup errors
-    }
-  };
-  const triggerPrint = async () => {
-    if (printed) return;
-    printed = true;
-    try {
-      if (iframe.contentWindow?.document?.fonts?.ready) {
-        await Promise.race([
-          iframe.contentWindow.document.fonts.ready,
-          sleep(450),
-        ]);
-      }
-      iframe.contentWindow?.addEventListener?.("afterprint", cleanup, { once: true });
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch {
-      // Ignore focus/print cancellation
-    }
-  };
-
-  iframe.onload = () => setTimeout(triggerPrint, 80);
-  setTimeout(triggerPrint, 550);
+  setTimeout(triggerPrint, 320);
 }
 
 export function printReceiptSystem(receipt, paperWidth = "80mm") {

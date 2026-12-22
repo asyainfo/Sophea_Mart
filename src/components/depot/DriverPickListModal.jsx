@@ -81,13 +81,22 @@ export default function DriverPickListModal({
     depotSettings,
   };
 
-  // Quietly mark order as "Sent to Driver" (delivery_status='partial') when owner dispatches the pick-list
+  // Quietly mark order as "Sent to Driver" (delivery_status='partial') AND log trip for Driver COD Reconciliation
   const markSentToDriver = async () => {
+    const cleanDriver = driverName.trim() || "អ្នកដឹកទូទៅ";
+    const codExpected = showCod ? balUsd : 0;
+    await depotApi.logDriverDispatch({
+      order,
+      driverName: cleanDriver,
+      vehicleInfo: vehicleInfo.trim(),
+      codAmountUsd: codExpected,
+      notes: driverNote.trim(),
+    });
     if (order.delivery_status === "pending") {
-      const note = driverName.trim() ? `អ្នកដឹក៖ ${driverName.trim()}` : "";
-      const { error } = await depotApi.updateOrderDeliveryStatus(order, "partial", note);
-      if (!error) onOrderUpdated?.();
+      const note = `អ្នកដឹក៖ ${cleanDriver}`;
+      await depotApi.updateOrderDeliveryStatus(order, "partial", note);
     }
+    onOrderUpdated?.();
   };
 
   const handleShareImage = async () => {
@@ -136,19 +145,21 @@ export default function DriverPickListModal({
     }
   };
 
-  const handleDirectTelegramShare = async () => {
+  const handleDirectTelegramShare = () => {
     const plain = formatDriverPickListPlainText(order, slipOptions);
-    try {
-      await navigator.clipboard.writeText(plain);
-    } catch {
-      // Ignore clipboard failure
-    }
-    await markSentToDriver();
     const cleanUser = driverTelegram.trim().replace(/^@/, "");
     const targetUrl = cleanUser
       ? `https://t.me/${encodeURIComponent(cleanUser)}?text=${encodeURIComponent(plain)}`
       : `https://t.me/share/url?url=${encodeURIComponent("https://sopheamart.store")}&text=${encodeURIComponent(plain)}`;
-    window.open(targetUrl, "_blank", "noopener,noreferrer");
+
+    // Open Telegram SYNCHRONOUSLY inside tap gesture so iOS/Safari/Chrome never popup-block it!
+    const win = window.open(targetUrl, "_blank", "noopener,noreferrer");
+    if (!win) {
+      window.location.href = targetUrl;
+    }
+
+    navigator.clipboard?.writeText?.(plain).catch(() => {});
+    markSentToDriver().catch(() => {});
     triggerToast?.(
       isKm
         ? "បានបើក Telegram និងចម្លងបញ្ជីទំនិញរួចរាល់!"

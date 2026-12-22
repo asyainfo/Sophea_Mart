@@ -32,6 +32,8 @@ import {
   computeDepotLineItem,
   computeDepotOrderTotals,
   createCustomDepotLineItem,
+  formatDepotDisplayName,
+  formatDepotUnitLabel,
   getDepotStockHealth,
   getMaterialSaleOptions,
   lookupDeliveryZoneFee,
@@ -246,6 +248,15 @@ export default function DepotPosTab({
     window.addEventListener("thermal-printer-changed", onStatus);
     return () => window.removeEventListener("thermal-printer-changed", onStatus);
   }, []);
+
+  const inCartQtyByMat = useMemo(() => {
+    const map = new Map();
+    for (const l of cart) {
+      if (!l.material_id) continue;
+      map.set(l.material_id, round2((map.get(l.material_id) || 0) + Number(l.qty_ordered || 0)));
+    }
+    return map;
+  }, [cart]);
 
   const activeCategories = useMemo(() => {
     const present = new Set(materials.map((m) => m.category).filter(Boolean));
@@ -818,23 +829,16 @@ export default function DepotPosTab({
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
             <FiShoppingCart className="text-slate-700 dark:text-slate-300" />
-            {isKm ? "គិតលុយដេប៉ូ (Depot POS)" : "Sokleang Depot — Counter POS"}
+            {isKm ? "គិតលុយដេប៉ូ សុខលាង" : "Sokleang Depot Counter POS"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? "លក់រហ័ស ១ខាំ / កន្លះគីឡូ / ១គីឡូ • បន្ថែមទំនិញផ្សេង • ផ្អាកកន្ត្រក • ព្រីន Bluetooth & KHQR"
-              : "Fast 100g / 0.5kg / 1kg sales • Custom items • Hold cart • Bluetooth Thermal & KHQR"}
+              ? "លក់រហ័សតាមខ្នាត • ស្កេនបាកូដ • ផ្អាកកន្ត្រក • បង្កាន់ដៃ និង KHQR"
+              : "Fast unit pricing • Barcode scan • Hold cart • Thermal receipts & KHQR"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            small
-            onClick={() => setScannerOpen(true)}
-            className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
-          >
-            <FiCamera size={14} /> {isKm ? "ស្កេនកូដ" : "Scan Barcode"}
-          </Button>
           <Button small variant="secondary" onClick={() => openCustomItemModal("")}>
             <FiEdit3 size={14} /> {isKm ? "+ ទំនិញផ្សេង" : "+ Custom Item"}
           </Button>
@@ -854,7 +858,7 @@ export default function DepotPosTab({
               {btStatus.connected
                 ? btStatus.deviceName || "BT Connected"
                 : isKm
-                  ? "ព្រីន Bluetooth"
+                  ? "ម៉ាស៊ីនព្រីន Bluetooth"
                   : "Bluetooth Printer"}
             </Button>
           )}
@@ -1087,6 +1091,9 @@ export default function DepotPosTab({
                 const imgUrl = normalizeImageUrl(mat.image || "");
                 const options = getMaterialSaleOptions(mat);
                 const hasMultiple = options.length > 1;
+                const displayName = formatDepotDisplayName(mat.name, isKm);
+                const baseUnitLabel = formatDepotUnitLabel(mat.base_unit, isKm);
+                const inCartCount = inCartQtyByMat.get(mat.id) || 0;
                 const mainPrice =
                   priceTier === "contractor"
                     ? Number(mat.contractor_price_usd || mat.retail_price_usd || 0)
@@ -1095,29 +1102,37 @@ export default function DepotPosTab({
                 return (
                   <div
                     key={mat.id}
-                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 shadow-sm hover:border-slate-400 dark:hover:border-slate-600 transition flex flex-col justify-between gap-2.5"
+                    className={`rounded-2xl bg-white dark:bg-slate-900 border p-3 shadow-sm transition flex flex-col justify-between gap-2.5 ${
+                      inCartCount > 0
+                        ? "border-slate-900 dark:border-white ring-1 ring-slate-900/10 dark:ring-white/20"
+                        : "border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600"
+                    }`}
                   >
                     <div className="flex items-start gap-2.5">
-                      <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                      <div className="relative w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                         {imgUrl ? (
                           <img
                             src={imgUrl}
-                            alt={mat.name}
+                            alt={displayName}
                             className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
                           />
                         ) : (
                           <FiLayers className="text-slate-400" size={17} />
                         )}
+                        {inCartCount > 0 && (
+                          <span className="absolute -top-1 -right-1 px-1.5 py-0.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[9.5px] font-black leading-none shadow">
+                            ×{inCartCount}
+                          </span>
+                        )}
                       </div>
 
                       <div className="min-w-0 flex-1">
                         <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug line-clamp-2">
-                          {mat.name}
+                          {displayName}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10.5px]">
-                          {mat.spec && <span className="text-slate-500">{mat.spec}</span>}
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10.5px]">
                           <span
-                            className={`px-1.5 py-0.5 rounded font-bold ${
+                            className={`px-1.5 py-0.5 rounded font-bold tabular-nums ${
                               health.status === "out"
                                 ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
                                 : health.status === "low"
@@ -1125,8 +1140,11 @@ export default function DepotPosTab({
                                   : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
                             }`}
                           >
-                            {mat.stock_qty} {mat.base_unit}
+                            {mat.stock_qty} {baseUnitLabel}
                           </span>
+                          {mat.sku && (
+                            <span className="font-mono text-[10px] text-slate-400">#{mat.sku}</span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1136,6 +1154,7 @@ export default function DepotPosTab({
                         {options.map((opt) => {
                           const optPrice =
                             priceTier === "contractor" ? opt.contractor_usd : opt.retail_usd;
+                          const cleanOptLabel = formatDepotUnitLabel(opt.label, isKm);
                           return (
                             <button
                               key={opt.id}
@@ -1143,10 +1162,10 @@ export default function DepotPosTab({
                               onClick={() => addToCart(mat, opt.id)}
                               className="px-2.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-900 hover:text-white active:scale-[0.98] dark:bg-slate-950 dark:hover:bg-white dark:hover:text-slate-900 border border-slate-200 dark:border-slate-800 text-left transition cursor-pointer"
                             >
-                              <div className="text-[11px] font-bold truncate">{opt.label}</div>
-                              <div className="text-xs font-black tabular-nums flex items-center justify-between">
+                              <div className="text-[11px] font-bold truncate">{cleanOptLabel}</div>
+                              <div className="text-xs font-black tabular-nums flex items-baseline justify-between gap-1 mt-0.5">
                                 <span>{fmt(optPrice)}</span>
-                                <span className="text-[10px] font-semibold opacity-60">
+                                <span className="text-[9.5px] font-semibold opacity-60 truncate">
                                   {fmtKHR(optPrice)}
                                 </span>
                               </div>
@@ -1160,7 +1179,7 @@ export default function DepotPosTab({
                         onClick={() => addToCart(mat)}
                         className="w-full px-3 py-2.5 rounded-xl bg-slate-50 hover:bg-slate-900 hover:text-white active:scale-[0.98] dark:bg-slate-950 dark:hover:bg-white dark:hover:text-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-extrabold transition cursor-pointer"
                       >
-                        <span>+ 1 {mat.base_unit}</span>
+                        <span>+ 1 {baseUnitLabel}</span>
                         <span className="tabular-nums">
                           {fmt(mainPrice)}{" "}
                           <span className="text-[10px] font-semibold opacity-65">
@@ -1279,16 +1298,17 @@ export default function DepotPosTab({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
-                          <span>{line.name}</span>
+                          <span className="truncate">{formatDepotDisplayName(line.name, isKm)}</span>
                           {line.is_custom && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9.5px] font-bold text-slate-600 dark:text-slate-300">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9.5px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
                               {isKm ? "ផ្សេង" : "Custom"}
                             </span>
                           )}
                         </div>
                         {!line.is_custom && line.conversion !== 1 && (
                           <div className="text-[10px] text-slate-500">
-                            {isKm ? "កាត់ស្តុក" : "Deducts"}: {line.base_qty_ordered} {line.base_unit}
+                            {isKm ? "កាត់ស្តុក" : "Deducts"}: {line.base_qty_ordered}{" "}
+                            {formatDepotUnitLabel(line.base_unit, isKm)}
                           </div>
                         )}
                       </div>
@@ -1306,17 +1326,17 @@ export default function DepotPosTab({
                         <select
                           value={activeSec}
                           onChange={(e) => updateCartLine(idx, { section_id: e.target.value })}
-                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold max-w-36"
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-[11px] font-bold max-w-36"
                         >
                           {opts.map((o) => (
                             <option key={o.id} value={o.id}>
-                              {o.label}
+                              {formatDepotUnitLabel(o.label, isKm)}
                             </option>
                           ))}
                         </select>
                       ) : (
                         <span className="text-[11px] font-semibold text-slate-500">
-                          {line.sale_unit}
+                          {formatDepotUnitLabel(line.sale_unit, isKm)}
                         </span>
                       )}
 

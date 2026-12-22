@@ -20,6 +20,10 @@ import {
   FiDownload,
   FiX,
   FiCornerUpLeft,
+  FiChevronDown,
+  FiChevronUp,
+  FiList,
+  FiGrid,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -30,10 +34,15 @@ import DepotKhqrModal from "./DepotKhqrModal";
 import DriverPickListModal from "./DriverPickListModal";
 
 const DepotReturnModal = lazy(() => import("./DepotReturnModal"));
+const DepotDriverCodModal = lazy(() => import("./DepotDriverCodModal"));
+import { DEPOT_CATEGORIES } from "../../data/depotCategories";
 import {
   buildRepeatOrderItems,
   computeDepotLineItem,
   computeDepotOrderTotals,
+  createCustomDepotLineItem,
+  formatDepotDisplayName,
+  formatDepotUnitLabel,
   getMaterialSaleOptions,
   isLegacyCreditOrder,
   lookupDeliveryZoneFee,
@@ -54,6 +63,8 @@ export default function DepotInvoicesTab({
   materials = [],
   customers = [],
   orders = [],
+  deliveries = [],
+  payments = [],
   deliveryZones = {},
   depotSettings = null,
   onZonesUpdated,
@@ -71,8 +82,14 @@ export default function DepotInvoicesTab({
   const [selectedDate, setSelectedDate] = useState("");
   const [customerFilter, setCustomerFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState("newest"); // "newest" | "oldest" | "amount_desc" | "unpaid_first"
+  const [viewMode, setViewMode] = useState("compact"); // "compact" | "cards"
+  const [expandedOrderId, setExpandedOrderId] = useState(null);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 15;
   const [sendingTgId, setSendingTgId] = useState(null);
   const [sharingPngId, setSharingPngId] = useState(null);
+  const [codOpen, setCodOpen] = useState(false);
 
   // Builder modal state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -83,6 +100,12 @@ export default function DepotInvoicesTab({
   const [siteLocation, setSiteLocation] = useState("");
   const [priceTier, setPriceTier] = useState("retail");
   const [matSearch, setMatSearch] = useState("");
+  const [builderCatFilter, setBuilderCatFilter] = useState("all");
+  const [showBuilderCustom, setShowBuilderCustom] = useState(false);
+  const [customLineName, setCustomLineName] = useState("");
+  const [customLineUnit, setCustomLineUnit] = useState("ដុំ");
+  const [customLineQty, setCustomLineQty] = useState("1");
+  const [customLinePrice, setCustomLinePrice] = useState("");
   const [draftLines, setDraftLines] = useState([]);
   const [discountUsd, setDiscountUsd] = useState("0");
   const [deliveryFeeUsd, setDeliveryFeeUsd] = useState("0");
@@ -288,6 +311,24 @@ export default function DepotInvoicesTab({
     setDraftLines((prev) =>
       prev.map((line, i) => {
         if (i !== idx) return line;
+        if (!line.material_id || line.is_custom) {
+          const nextQty =
+            patch.qty_ordered !== undefined
+              ? Math.max(0.01, Number(patch.qty_ordered || 0))
+              : Number(line.qty_ordered || 1);
+          const nextPrice =
+            patch.unit_price_usd !== undefined
+              ? Math.max(0, Number(patch.unit_price_usd || 0))
+              : Number(line.unit_price_usd || 0);
+          return {
+            ...line,
+            qty_ordered: round2(nextQty),
+            base_qty_ordered: round2(nextQty),
+            unit_price_usd: nextPrice,
+            line_total_usd: round2(nextQty * nextPrice),
+            ...(patch.spec !== undefined ? { spec: patch.spec } : {}),
+          };
+        }
         const mat = materials.find((m) => m.id === line.material_id);
         if (!mat) return line;
         const nextSectionId = patch.section_id ?? line.section_id ?? line.unit_mode;
@@ -325,17 +366,39 @@ export default function DepotInvoicesTab({
     [draftLines, discountUsd, deliveryFeeUsd, paidUsd, docType],
   );
 
+  const builderCategories = useMemo(() => {
+    const present = new Set(materials.map((m) => m.category).filter(Boolean));
+    return DEPOT_CATEGORIES.filter((c) => present.has(c.dbValue));
+  }, [materials]);
+
   const matchingMaterials = useMemo(() => {
     const q = matSearch.trim().toLowerCase();
     return materials
       .filter((m) => {
+        if (m.is_active === false) return false;
+        if (builderCatFilter !== "all" && m.category !== builderCatFilter) return false;
         if (!q) return true;
         return `${m.name} ${m.sku || ""} ${m.spec || ""} ${m.brand || ""}`
           .toLowerCase()
           .includes(q);
       })
-      .slice(0, 12);
-  }, [materials, matSearch]);
+      .slice(0, 18);
+  }, [materials, matSearch, builderCatFilter]);
+
+  const handleAddBuilderCustomLine = () => {
+    if (!customLineName.trim()) return;
+    const item = createCustomDepotLineItem({
+      name: customLineName.trim(),
+      unit: customLineUnit.trim() || "ដុំ",
+      qty: Number(customLineQty || 1),
+      priceUsd: Number(customLinePrice || 0),
+    });
+    setDraftLines((prev) => [...prev, item]);
+    setCustomLineName("");
+    setCustomLineQty("1");
+    setCustomLinePrice("");
+    setShowBuilderCustom(false);
+  };
 
   const handleSaveOrder = async (e) => {
     e.preventDefault();
@@ -407,7 +470,7 @@ export default function DepotInvoicesTab({
     d7.setDate(d7.getDate() - 6);
     const cutoff7Key = toCambodiaDateKey(d7);
 
-    return orders.filter((o) => {
+    const matched = orders.filter((o) => {
       // Manual / 1–5yr Credit Book entries (CR-...) belong exclusively in Credit Book,
       // never in Quotations & Sales Invoices!
       if (isLegacyCreditOrder(o)) return false;
@@ -447,7 +510,30 @@ export default function DepotInvoicesTab({
         .toLowerCase()
         .includes(q);
     });
-  }, [orders, filterTab, dateMode, selectedMonth, selectedDate, customerFilter, search, todayKey, thisMonthKey]);
+
+    if (sortBy === "oldest") {
+      return [...matched].sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+    }
+    if (sortBy === "amount_desc") {
+      return [...matched].sort((a, b) => Number(b.total_usd || 0) - Number(a.total_usd || 0));
+    }
+    if (sortBy === "unpaid_first") {
+      return [...matched].sort((a, b) => {
+        const balA = Math.max(0, Number(a.total_usd || 0) - Number(a.paid_usd || 0));
+        const balB = Math.max(0, Number(b.total_usd || 0) - Number(b.paid_usd || 0));
+        if (balB !== balA) return balB - balA;
+        return Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0);
+      });
+    }
+    return [...matched].sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+  }, [orders, filterTab, dateMode, selectedMonth, selectedDate, customerFilter, search, sortBy, todayKey, thisMonthKey]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedOrders = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredOrders.slice(start, start + PAGE_SIZE);
+  }, [filteredOrders, safePage]);
 
   const filteredSummary = useMemo(() => {
     let salesCount = 0;
@@ -538,8 +624,11 @@ export default function DepotInvoicesTab({
     const a = document.createElement("a");
     a.href = url;
     a.download = `sokleang-depot-orders-${selectedDate || selectedMonth || todayKey}.csv`;
+    a.rel = "noopener";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
     triggerToast?.(
       isKm
         ? `បានទាញយក CSV (${filteredOrders.length} វិក្កយបត្រ)!`
@@ -586,6 +675,9 @@ export default function DepotInvoicesTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button small variant="secondary" onClick={() => setCodOpen(true)}>
+            <FiTruck size={14} /> {isKm ? "បូកសរុបអ្នកដឹក (COD)" : "Driver COD"}
+          </Button>
           <Button small variant="secondary" onClick={() => setZonesModalOpen(true)}>
             <FiMapPin size={14} /> {isKm ? "តារាងថ្លៃដឹក" : "Zone Fees"}
           </Button>
@@ -767,37 +859,81 @@ export default function DepotInvoicesTab({
           </div>
         </div>
 
-        {/* Row 3: Live Filtered Period Summary Strip */}
+        {/* Row 3: Live Filtered Period Summary + Sort + Compact/Cards Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-[11.5px]">
-          <div className="font-bold text-slate-600 dark:text-slate-300">
-            {isKm
-              ? `បង្ហាញ ${filteredSummary.totalDocs} ឯកសារ (${filteredSummary.salesCount} វិក្កយបត្រលក់)`
-              : `Showing ${filteredSummary.totalDocs} docs (${filteredSummary.salesCount} sales invoices)`}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-bold text-slate-600 dark:text-slate-300">
+              {isKm
+                ? `បង្ហាញ ${filteredSummary.totalDocs} ឯកសារ`
+                : `${filteredSummary.totalDocs} docs`}
+            </span>
+            <div className="flex flex-wrap items-center gap-2.5 font-extrabold tabular-nums">
+              <span className="text-slate-900 dark:text-white">
+                {isKm ? "លក់សរុប" : "Total"}: {fmt(filteredSummary.totalUsd)}
+              </span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {isKm ? "បានបង់" : "Paid"}: {fmt(filteredSummary.paidUsd)}
+              </span>
+              <span className={filteredSummary.dueUsd > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}>
+                {isKm ? "នៅខ្វះ" : "Due"}: {fmt(filteredSummary.dueUsd)}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3 font-extrabold tabular-nums">
-            <span className="text-slate-900 dark:text-white">
-              {isKm ? "លក់សរុប" : "Total"}: {fmt(filteredSummary.totalUsd)}
-            </span>
-            <span className="text-emerald-600 dark:text-emerald-400">
-              {isKm ? "បានបង់" : "Paid"}: {fmt(filteredSummary.paidUsd)}
-            </span>
-            <span className={filteredSummary.dueUsd > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}>
-              {isKm ? "នៅខ្វះ" : "Due"}: {fmt(filteredSummary.dueUsd)}
-            </span>
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value);
+                setPage(1);
+              }}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-[11px] font-bold text-slate-700 dark:text-slate-200 outline-none"
+            >
+              <option value="newest">{isKm ? "ថ្មីបំផុត" : "Newest"}</option>
+              <option value="oldest">{isKm ? "ចាស់បំផុត" : "Oldest"}</option>
+              <option value="amount_desc">{isKm ? "ទឹកប្រាក់ខ្ពស់" : "Highest $"}</option>
+              <option value="unpaid_first">{isKm ? "នៅជំពាក់មុនគេ" : "Unpaid First"}</option>
+            </select>
+            <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode("compact")}
+                title={isKm ? "បញ្ជីខ្លី (ងាយរក)" : "Compact List"}
+                className={`p-1.5 rounded-md cursor-pointer transition ${
+                  viewMode === "compact"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                    : "text-slate-500"
+                }`}
+              >
+                <FiList size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("cards")}
+                title={isKm ? "កាតលម្អិត" : "Detailed Cards"}
+                className={`p-1.5 rounded-md cursor-pointer transition ${
+                  viewMode === "cards"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                    : "text-slate-500"
+                }`}
+              >
+                <FiGrid size={13} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Orders List */}
-      <div className="space-y-3">
-        {filteredOrders.length === 0 ? (
+      {/* Orders List (Compact Scannable List or Detailed Cards + Pagination) */}
+      <div className="space-y-2.5">
+        {paginatedOrders.length === 0 ? (
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-xs sm:text-sm text-slate-400">
             {isKm
               ? "មិនទាន់មានសម្រង់តម្លៃ ឬវិក្កយបត្រនៅឡើយទេ។"
               : "No quotations or invoices match your filter."}
           </div>
         ) : (
-          filteredOrders.map((order) => {
+          paginatedOrders.map((order) => {
             const isQuote = order.doc_type === "quotation";
             const isVoid = order.status === "voided";
             const totalUsd = round2(Number(order.total_usd || 0));
@@ -807,24 +943,47 @@ export default function DepotInvoicesTab({
               !isQuote &&
               !isVoid &&
               (order.delivery_status === "pending" || order.delivery_status === "partial");
+            const isExpanded = viewMode === "cards" || expandedOrderId === order.id;
 
             return (
               <div
                 key={order.id}
-                className={`rounded-2xl bg-white dark:bg-slate-900 border p-4 shadow-sm space-y-3 ${
+                className={`rounded-2xl bg-white dark:bg-slate-900 border shadow-sm transition ${
                   isVoid
                     ? "border-slate-200 dark:border-slate-800 opacity-60"
-                    : "border-slate-200 dark:border-slate-800"
+                    : isExpanded && viewMode === "compact"
+                      ? "border-slate-400 dark:border-slate-600"
+                      : "border-slate-200 dark:border-slate-800"
                 }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
+                {/* Clickable Compact Header Row */}
+                <div
+                  role={viewMode === "compact" ? "button" : undefined}
+                  tabIndex={viewMode === "compact" ? 0 : undefined}
+                  onClick={() => {
+                    if (viewMode === "compact") {
+                      setExpandedOrderId((prev) => (prev === order.id ? null : order.id));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (viewMode === "compact" && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      setExpandedOrderId((prev) => (prev === order.id ? null : order.id));
+                    }
+                  }}
+                  className={`flex flex-wrap items-center justify-between gap-2.5 p-3.5 sm:px-4 ${
+                    viewMode === "compact"
+                      ? "cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/30 rounded-2xl"
+                      : ""
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
                         {order.id}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold ${
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                           isVoid
                             ? "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
                             : isQuote
@@ -836,7 +995,7 @@ export default function DepotInvoicesTab({
                       >
                         {isVoid
                           ? isKm
-                            ? "បានបោះបង់ (Void)"
+                            ? "បានបោះបង់"
                             : "Voided"
                           : isQuote
                             ? isKm
@@ -852,7 +1011,7 @@ export default function DepotInvoicesTab({
                       </span>
                       {!isQuote && !isVoid && (
                         <span
-                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                             order.delivery_status === "delivered" ||
                             order.delivery_status === "pickup"
                               ? "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
@@ -864,240 +1023,300 @@ export default function DepotInvoicesTab({
                           {order.delivery_status === "pickup"
                             ? isKm
                               ? "យកនៅដេប៉ូ"
-                              : "Depot Pickup"
+                              : "Pickup"
                             : order.delivery_status === "delivered"
                               ? isKm
                                 ? "ដឹកដល់ហើយ"
                                 : "Delivered"
                               : order.delivery_status === "partial"
                                 ? isKm
-                                  ? "បានផ្ញើឱ្យអ្នកដឹក"
+                                  ? "បានផ្ញើអ្នកដឹក"
                                   : "Sent to Driver"
                                 : isKm
-                                  ? "រង់ចាំដឹកជញ្ជូន"
+                                  ? "រង់ចាំដឹក"
                                   : "To Deliver"}
                         </span>
                       )}
                     </div>
 
-                    <div className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-                      {order.customer_name}
+                    <div className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 flex flex-wrap items-center gap-x-2">
+                      <span>{order.customer_name}</span>
                       {order.customer_phone && (
-                        <span className="font-normal text-slate-500 ml-2">
+                        <span className="font-normal text-slate-500 text-xs">
                           • {order.customer_phone}
                         </span>
                       )}
+                      <span className="font-normal text-[11px] text-slate-400">
+                        • {formatCambodiaDateTime(order.created_at, i18n.language)} •{" "}
+                        {(order.items || []).length} {isKm ? "មុខ" : "items"}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3">
-                      {order.site_location && <span>📍 {order.site_location}</span>}
-                      <span>{formatCambodiaDateTime(order.created_at, i18n.language)}</span>
-                      <span>{(order.items || []).length} {isKm ? "មុខទំនិញ" : "items"}</span>
-                    </div>
+                    {isExpanded && order.site_location && (
+                      <div className="text-[11px] text-slate-500">📍 {order.site_location}</div>
+                    )}
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
-                      {fmt(totalUsd)}
+                  <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                    <div className="text-right tabular-nums">
+                      <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                        {fmt(totalUsd)}
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-slate-400">
+                        {!isQuote && balUsd > 0.009
+                          ? `${isKm ? "បានបង់" : "Paid"}: ${fmt(paidUsd)}`
+                          : fmtKHR(totalUsd)}
+                      </div>
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-400">
-                      {fmtKHR(totalUsd)}
-                    </div>
-                    {!isQuote && (
-                      <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                        {isKm ? "បានបង់" : "Paid"}: {fmt(paidUsd)}
+
+                    {viewMode === "compact" && (
+                      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            printDepotOrderDocument(order, { paper: "A4", depotSettings })
+                          }
+                          title="Print A4"
+                          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                        >
+                          <FiPrinter size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedOrderId((prev) => (prev === order.id ? null : order.id))
+                          }
+                          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          {isExpanded ? <FiChevronUp size={14} /> : <FiChevronDown size={14} />}
+                        </button>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Compact Items Preview */}
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  {(order.items || []).slice(0, 6).map((it, i) => (
-                    <span
-                      key={i}
-                      className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-semibold"
-                    >
-                      {it.name}: <strong>{it.qty_ordered} {it.sale_unit}</strong>
-                    </span>
-                  ))}
-                  {(order.items || []).length > 6 && (
-                    <span className="px-2 py-1 text-slate-400 font-bold">
-                      +{order.items.length - 6} {isKm ? "ទៀត" : "more"}
-                    </span>
-                  )}
-                </div>
+                {/* Expanded Items + Complete Action Bar */}
+                {isExpanded && (
+                  <div className="px-3.5 sm:px-4 pb-3.5 sm:pb-4 space-y-3">
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {(order.items || []).slice(0, 8).map((it, i) => (
+                        <span
+                          key={i}
+                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-semibold"
+                        >
+                          {formatDepotDisplayName(it.name, isKm)}:{" "}
+                          <strong>
+                            {it.qty_ordered} {formatDepotUnitLabel(it.sale_unit, isKm)}
+                          </strong>
+                        </span>
+                      ))}
+                      {(order.items || []).length > 8 && (
+                        <span className="px-2 py-1 text-slate-400 font-bold">
+                          +{order.items.length - 8} {isKm ? "ទៀត" : "more"}
+                        </span>
+                      )}
+                    </div>
 
-                {/* Action Toolbar */}
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  {isQuote && !isVoid && (
-                    <Button
-                      small
-                      variant="success"
-                      onClick={() => {
-                        setConvertQuote(order);
-                        setConvertDeposit(String(totalUsd));
-                        setConvertMethod("cash");
-                        setConvertPickup(false);
-                      }}
-                    >
-                      <FiCheckCircle size={13} />{" "}
-                      {isKm ? "បម្លែងជាវិក្កយបត្រលក់" : "Convert to Invoice"}
-                    </Button>
-                  )}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {isQuote && !isVoid && (
+                        <Button
+                          small
+                          variant="success"
+                          onClick={() => {
+                            setConvertQuote(order);
+                            setConvertDeposit(String(totalUsd));
+                            setConvertMethod("cash");
+                            setConvertPickup(false);
+                          }}
+                        >
+                          <FiCheckCircle size={13} />{" "}
+                          {isKm ? "បម្លែងជាវិក្កយបត្រលក់" : "Convert to Invoice"}
+                        </Button>
+                      )}
 
-                  {!isQuote && !isVoid && balUsd > 0.009 && (
-                    <Button
-                      small
-                      variant="success"
-                      onClick={() => {
-                        setPayModalOrder(order);
-                        setPayAmount(String(balUsd));
-                        setPayMethod("cash");
-                        setPayNote("");
-                      }}
-                    >
-                      <FiDollarSign size={13} /> {isKm ? "ទទួលប្រាក់បន្ថែម" : "Record Payment"}
-                    </Button>
-                  )}
+                      {!isQuote && !isVoid && balUsd > 0.009 && (
+                        <Button
+                          small
+                          variant="success"
+                          onClick={() => {
+                            setPayModalOrder(order);
+                            setPayAmount(String(balUsd));
+                            setPayMethod("cash");
+                            setPayNote("");
+                          }}
+                        >
+                          <FiDollarSign size={13} /> {isKm ? "ទទួលប្រាក់បន្ថែម" : "Record Payment"}
+                        </Button>
+                      )}
 
-                  {!isQuote && !isVoid && (
-                    <Button
-                      small
-                      variant="secondary"
-                      onClick={() => setDriverSlipOrder(order)}
-                      className={
-                        needsDelivery
-                          ? "!bg-slate-900 hover:!bg-slate-800 !text-white !border-slate-900 dark:!bg-white dark:!text-slate-900 dark:!border-white"
-                          : ""
-                      }
-                    >
-                      <FiTruck size={13} />{" "}
-                      {isKm ? "ប័ណ្ណផ្ញើអ្នកដឹក" : "Driver Slip"}
-                    </Button>
-                  )}
+                      {!isQuote && !isVoid && (
+                        <Button
+                          small
+                          variant="secondary"
+                          onClick={() => setDriverSlipOrder(order)}
+                          className={
+                            needsDelivery
+                              ? "!bg-slate-900 hover:!bg-slate-800 !text-white !border-slate-900 dark:!bg-white dark:!text-slate-900 dark:!border-white"
+                              : ""
+                          }
+                        >
+                          <FiTruck size={13} />{" "}
+                          {isKm ? "ប័ណ្ណផ្ញើអ្នកដឹក" : "Driver Slip"}
+                        </Button>
+                      )}
 
-                  {needsDelivery && (
-                    <Button
-                      small
-                      variant="secondary"
-                      disabled={markingDeliveredId === order.id}
-                      onClick={async () => {
-                        setMarkingDeliveredId(order.id);
-                        const { error } = await depotApi.updateOrderDeliveryStatus(
-                          order,
-                          "delivered",
-                        );
-                        setMarkingDeliveredId(null);
-                        if (error) {
-                          triggerToast?.(error.message || "Update failed", "error");
-                          return;
-                        }
-                        triggerToast?.(
-                          isKm ? `បានសម្គាល់ #${order.id} ដឹកដល់ហើយ!` : `Marked #${order.id} delivered!`,
-                          "success",
-                        );
-                        onReload?.(true);
-                      }}
-                    >
-                      <FiCheckCircle size={13} /> {isKm ? "ដឹកដល់ហើយ" : "Delivered"}
-                    </Button>
-                  )}
+                      {needsDelivery && (
+                        <Button
+                          small
+                          variant="secondary"
+                          disabled={markingDeliveredId === order.id}
+                          onClick={async () => {
+                            setMarkingDeliveredId(order.id);
+                            const { error } = await depotApi.updateOrderDeliveryStatus(
+                              order,
+                              "delivered",
+                            );
+                            setMarkingDeliveredId(null);
+                            if (error) {
+                              triggerToast?.(error.message || "Update failed", "error");
+                              return;
+                            }
+                            triggerToast?.(
+                              isKm ? `បានសម្គាល់ #${order.id} ដឹកដល់ហើយ!` : `Marked #${order.id} delivered!`,
+                              "success",
+                            );
+                            onReload?.(true);
+                          }}
+                        >
+                          <FiCheckCircle size={13} /> {isKm ? "ដឹកដល់ហើយ" : "Delivered"}
+                        </Button>
+                      )}
 
-                  <Button
-                    small
-                    variant="secondary"
-                    disabled={sharingPngId === order.id}
-                    onClick={() => handleShareOrderPng(order)}
-                  >
-                    <FiImage size={13} />{" "}
-                    {sharingPngId === order.id ? "..." : isKm ? "រូបភាព" : "PNG"}
-                  </Button>
-                  <Button
-                    small
-                    variant="secondary"
-                    onClick={() =>
-                      printDepotOrderDocument(order, { paper: "A4", depotSettings })
-                    }
-                  >
-                    <FiPrinter size={13} /> A4
-                  </Button>
-                  <Button
-                    small
-                    variant="secondary"
-                    onClick={() =>
-                      printDepotOrderDocument(order, { paper: "A5", depotSettings })
-                    }
-                  >
-                    <FiPrinter size={13} /> A5
-                  </Button>
-                  <Button
-                    small
-                    variant="secondary"
-                    loading={sendingTgId === order.id}
-                    onClick={() => handleSendOrderTelegram(order)}
-                  >
-                    <FiSend size={13} /> Telegram
-                  </Button>
-                  <button
-                    type="button"
-                    onClick={() => openDuplicateBuilder(order)}
-                    title={isKm ? "កម្ម៉ង់ម្តងទៀត (ចម្លងវិក្កយបត្រ)" : "Repeat / Duplicate Order"}
-                    className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
-                  >
-                    <FiCopy size={14} />
-                  </button>
-
-                  {!isVoid && !isQuote && (
-                    <>
                       <Button
                         small
                         variant="secondary"
-                        onClick={() => setReturnOrder(order)}
-                        title={isKm ? "សងទំនិញសល់ចូលឃ្លាំង & កាត់បំណុល" : "Return leftover items & restock"}
+                        disabled={sharingPngId === order.id}
+                        onClick={() => handleShareOrderPng(order)}
                       >
-                        <FiCornerUpLeft size={13} /> {isKm ? "សងទំនិញ" : "Return"}
+                        <FiImage size={13} />{" "}
+                        {sharingPngId === order.id ? "..." : isKm ? "រូបភាព" : "PNG"}
+                      </Button>
+                      <Button
+                        small
+                        variant="secondary"
+                        onClick={() =>
+                          printDepotOrderDocument(order, { paper: "A4", depotSettings })
+                        }
+                      >
+                        <FiPrinter size={13} /> A4
+                      </Button>
+                      <Button
+                        small
+                        variant="secondary"
+                        onClick={() =>
+                          printDepotOrderDocument(order, { paper: "A5", depotSettings })
+                        }
+                      >
+                        <FiPrinter size={13} /> A5
+                      </Button>
+                      <Button
+                        small
+                        variant="secondary"
+                        loading={sendingTgId === order.id}
+                        onClick={() => handleSendOrderTelegram(order)}
+                      >
+                        <FiSend size={13} /> Telegram
                       </Button>
                       <button
                         type="button"
-                        onClick={() =>
-                          setConfirmState({
-                            type: "void",
-                            order,
-                            title: isKm ? "បោះបង់វិក្កយបត្រ & បង្វិលស្តុក" : "Void & Restock Order",
-                            message: isKm
-                              ? `តើអ្នកចង់បោះបង់វិក្កយបត្រ ${order.id} ហើយបង្វិលទំនិញដែលបានដឹកចូលស្តុកវិញមែនទេ?`
-                              : `Void ${order.id} and return any delivered quantities back to Depot stock?`,
-                          })
-                        }
-                        title={isKm ? "បោះបង់ & បង្វិលស្តុក" : "Void & Restock"}
-                        className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
+                        onClick={() => openDuplicateBuilder(order)}
+                        title={isKm ? "កម្ម៉ង់ម្តងទៀត (ចម្លងវិក្កយបត្រ)" : "Repeat / Duplicate Order"}
+                        className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                       >
-                        <FiRotateCcw size={14} />
+                        <FiCopy size={14} />
                       </button>
-                    </>
-                  )}
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmState({
-                          type: "delete",
-                          order,
-                          title: isKm ? "លុបឯកសារជារៀងរហូត" : "Delete Permanently",
-                          message: isKm
-                            ? `តើអ្នកចង់លុប ${order.id} ចេញពីប្រព័ន្ធមែនទេ?`
-                            : `Permanently delete ${order.id}?`,
-                        })
-                      }
-                      className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
-                    >
-                      <FiTrash2 size={14} />
-                    </button>
-                  )}
-                </div>
+
+                      {!isVoid && !isQuote && (
+                        <>
+                          <Button
+                            small
+                            variant="secondary"
+                            onClick={() => setReturnOrder(order)}
+                            title={isKm ? "សងទំនិញសល់ចូលឃ្លាំង & កាត់បំណុល" : "Return leftover items & restock"}
+                          >
+                            <FiCornerUpLeft size={13} /> {isKm ? "សងទំនិញ" : "Return"}
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmState({
+                                type: "void",
+                                order,
+                                title: isKm ? "បោះបង់វិក្កយបត្រ & បង្វិលស្តុក" : "Void & Restock Order",
+                                message: isKm
+                                  ? `តើអ្នកចង់បោះបង់វិក្កយបត្រ ${order.id} ហើយបង្វិលទំនិញដែលបានដឹកចូលស្តុកវិញមែនទេ?`
+                                  : `Void ${order.id} and return any delivered quantities back to Depot stock?`,
+                              })
+                            }
+                            title={isKm ? "បោះបង់ & បង្វិលស្តុក" : "Void & Restock"}
+                            className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
+                          >
+                            <FiRotateCcw size={14} />
+                          </button>
+                        </>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmState({
+                              type: "delete",
+                              order,
+                              title: isKm ? "លុបឯកសារជារៀងរហូត" : "Delete Permanently",
+                              message: isKm
+                                ? `តើអ្នកចង់លុប ${order.id} ចេញពីប្រព័ន្ធមែនទេ?`
+                                : `Permanently delete ${order.id}?`,
+                            })
+                          }
+                          className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                        >
+                          <FiTrash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })
+        )}
+
+        {/* Smart Pagination Controls */}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between gap-2 pt-2 px-1 text-xs">
+            <span className="font-semibold text-slate-500">
+              {isKm
+                ? `ទំព័រ ${safePage} / ${totalPages} (សរុប ${filteredOrders.length} ឯកសារ)`
+                : `Page ${safePage} of ${totalPages} (${filteredOrders.length} docs)`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                small
+                variant="secondary"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                {isKm ? "« មុន" : "« Prev"}
+              </Button>
+              <Button
+                small
+                variant="secondary"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                {isKm ? "បន្ទាប់ »" : "Next »"}
+              </Button>
+            </div>
+          </div>
         )}
       </div>
 
@@ -1246,57 +1465,149 @@ export default function DepotInvoicesTab({
             }
           />
 
-          {/* Material Picker */}
+          {/* Step 2: Clean Monochrome Material Picker with Category Filter & Custom Item */}
           <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
-            <div className="relative">
-              <FiSearch
-                size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-              <input
-                type="text"
-                value={matSearch}
-                onChange={(e) => setMatSearch(e.target.value)}
-                placeholder={
-                  isKm
-                    ? "ស្វែងរកសម្ភារៈដើម្បីបន្ថែមចូលវិក្កយបត្រ (ស៊ីម៉ង់ត៍, ដែក, ខ្សាច់)..."
-                    : "Search material to add (cement, rebar, sand)..."
-                }
-                className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm outline-none focus:border-amber-500"
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-44">
+                <FiSearch
+                  size={14}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  value={matSearch}
+                  onChange={(e) => setMatSearch(e.target.value)}
+                  placeholder={
+                    isKm
+                      ? "ស្វែងរកសម្ភារៈដើម្បីបន្ថែមចូលវិក្កយបត្រ..."
+                      : "Search materials to add..."
+                  }
+                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBuilderCustom((v) => !v)}
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+              >
+                + {isKm ? "ទំនិញផ្សេង" : "Custom Item"}
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto custom-scroll">
+            {showBuilderCustom && (
+              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-5 gap-2 items-end text-xs">
+                <div className="col-span-2">
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                    {isKm ? "ឈ្មោះទំនិញ" : "Item Name"}
+                  </label>
+                  <input
+                    type="text"
+                    value={customLineName}
+                    onChange={(e) => setCustomLineName(e.target.value)}
+                    placeholder={isKm ? "ឧ. ខ្សែភ្លើង / សោ..." : "Item name..."}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                    {isKm ? "ចំនួន" : "Qty"}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.1"
+                    value={customLineQty}
+                    onChange={(e) => setCustomLineQty(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                    {isKm ? "តម្លៃ ($)" : "Price ($)"}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={customLinePrice}
+                    onChange={(e) => setCustomLinePrice(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddBuilderCustomLine}
+                  className="col-span-2 sm:col-span-1 py-1.5 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-extrabold text-xs cursor-pointer"
+                >
+                  + {isKm ? "បន្ថែម" : "Add"}
+                </button>
+              </div>
+            )}
+
+            {builderCategories.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scroll">
+                <button
+                  type="button"
+                  onClick={() => setBuilderCatFilter("all")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                    builderCatFilter === "all"
+                      ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                      : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {isKm ? "ទាំងអស់" : "All"}
+                </button>
+                {builderCategories.map((c) => (
+                  <button
+                    key={c.dbValue}
+                    type="button"
+                    onClick={() => setBuilderCatFilter(c.dbValue)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                      builderCatFilter === c.dbValue
+                        ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                        : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {isKm ? c.km : c.en}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto custom-scroll">
               {matchingMaterials.map((m) => {
                 const saleOptions = getMaterialSaleOptions(m);
+                const cleanName = formatDepotDisplayName(m.name, isKm);
+                const cleanBase = formatDepotUnitLabel(m.base_unit, isKm);
                 return (
                   <div
                     key={m.id}
-                    className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                    className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {m.name}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        {cleanName}
                       </div>
-                      <div className="text-[10.5px] text-slate-500">
-                        {isKm ? "ស្តុក" : "Stock"}: {m.stock_qty} {m.base_unit}
-                      </div>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 whitespace-nowrap shrink-0">
+                        {m.stock_qty} {cleanBase}
+                      </span>
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {saleOptions.slice(0, 4).map((opt, oIdx) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => addMaterialLine(m, opt.id)}
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer ${
-                            oIdx === 0
-                              ? "bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300"
-                              : "bg-blue-100 hover:bg-blue-200 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300"
-                          }`}
-                        >
-                          +{opt.label}
-                        </button>
-                      ))}
+                      {saleOptions.slice(0, 4).map((opt) => {
+                        const optPrice =
+                          priceTier === "contractor" ? opt.contractor_usd : opt.retail_usd;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => addMaterialLine(m, opt.id)}
+                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-slate-800 dark:hover:bg-white dark:hover:text-slate-900 text-slate-700 dark:text-slate-200 text-[10.5px] font-bold transition cursor-pointer"
+                          >
+                            +{formatDepotUnitLabel(opt.label, isKm)} • {fmt(optPrice)}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -1328,14 +1639,14 @@ export default function DepotInvoicesTab({
                       <tr key={`${line.material_id}-${activeSectionId}-${idx}`}>
                         <td className="p-2.5">
                           <div className="font-bold text-slate-900 dark:text-white">
-                            {line.name}
+                            {formatDepotDisplayName(line.name, isKm)}
                           </div>
                           {line.spec && (
                             <div className="text-[10px] text-slate-500">{line.spec}</div>
                           )}
                           {line.conversion !== 1 && (
                             <div className="text-[10px] text-amber-600 dark:text-amber-400">
-                              = {line.base_qty_ordered} {line.base_unit}
+                              = {line.base_qty_ordered} {formatDepotUnitLabel(line.base_unit, isKm)}
                             </div>
                           )}
                           {line.is_below_cost && (
@@ -1359,12 +1670,12 @@ export default function DepotInvoicesTab({
                                 setCalcC("");
                               }
                             }}
-                            className="mt-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                            className="mt-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                           >
                             🧮 {isKm ? "គណនាខ្នាត (ទទឹង×បណ្តោយ / សន្លឹក×ម៉ែត្រ)" : "Measure Calc (W×L / Sheets×m)"}
                           </button>
                           {isCalcOpen && (
-                            <div className="mt-1.5 p-2 rounded-lg bg-blue-50 dark:bg-slate-950 border border-blue-200 dark:border-slate-700 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <div className="mt-1.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-1.5 text-[11px]">
                               <input
                                 type="number"
                                 step="any"
@@ -1410,7 +1721,7 @@ export default function DepotInvoicesTab({
                                     setCalcLineIdx(null);
                                   }
                                 }}
-                                className="px-2 py-1 rounded bg-blue-600 text-white font-bold cursor-pointer"
+                                className="px-2 py-1 rounded bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold cursor-pointer"
                               >
                                 {isKm ? "ប្រើ" : "Apply"}
                               </button>
@@ -1426,12 +1737,14 @@ export default function DepotInvoicesTab({
                             >
                               {saleOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
-                                  {opt.label}
+                                  {formatDepotUnitLabel(opt.label, isKm)}
                                 </option>
                               ))}
                             </select>
                           ) : (
-                            <span className="font-semibold">{line.sale_unit}</span>
+                            <span className="font-semibold">
+                              {formatDepotUnitLabel(line.sale_unit, isKm)}
+                            </span>
                           )}
                         </td>
                         <td className="p-2.5">
@@ -1680,7 +1993,11 @@ export default function DepotInvoicesTab({
                 >
                   {isKm ? "បោះបង់" : "Cancel"}
                 </Button>
-                <Button type="submit" loading={savingOrder}>
+                <Button
+                  type="submit"
+                  loading={savingOrder}
+                  className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+                >
                   {docType === "quotation"
                     ? isKm
                       ? "រក្សាទុកសម្រង់តម្លៃ"
@@ -2028,6 +2345,23 @@ export default function DepotInvoicesTab({
             depotSettings={depotSettings}
             actorEmail={actorEmail}
             onSuccess={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Driver COD Reconciliation Modal */}
+      {codOpen && (
+        <Suspense fallback={null}>
+          <DepotDriverCodModal
+            open={codOpen}
+            onClose={() => setCodOpen(false)}
+            deliveries={deliveries}
+            orders={orders}
+            payments={payments}
+            depotSettings={depotSettings}
+            actorEmail={actorEmail}
+            onReload={onReload}
             triggerToast={triggerToast}
           />
         </Suspense>

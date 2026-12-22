@@ -59,8 +59,15 @@ import {
   getCreditAgingBucket,
   formatDebtAgeHuman,
   computeAccruedCreditInterest,
+  formatDepotDisplayName,
+  formatDepotUnitLabel,
   buildDepotCreditBook,
   computeCreditBookMonthlyCollections,
+  roundPriceStep,
+  computeBulkMaterialPriceUpdates,
+  buildSupplierPayablesBook,
+  allocateSupplierFifoPayment,
+  buildDriverCodSummary,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
@@ -1519,4 +1526,364 @@ test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, 
 
   const analyticsApiSrc = fs.readFileSync(path.join(ROOT, "src/services/analyticsApi.js"), "utf8");
   assert.ok(analyticsApiSrc.includes("credit_meta?.proofPhotos"));
+});
+
+test("Single-language formatting, flexible per-customer interest, print/PNG/Telegram fixes & responsive Depot UI", () => {
+  // 1. Single-language display name & unit formatters (no mixed KM+EN clutter when switching language)
+  assert.equal(
+    formatDepotDisplayName("វីសបាញ់ស័ង្កសី 5–7 ហ៊ុន (Roofing Screws)", true),
+    "វីសបាញ់ស័ង្កសី 5–7 ហ៊ុន",
+  );
+  assert.equal(
+    formatDepotDisplayName("វីសបាញ់ស័ង្កសី 5–7 ហ៊ុន (Roofing Screws)", false),
+    "Roofing Screws",
+  );
+  assert.equal(formatDepotDisplayName("ដែកគោល", false), "ដែកគោល");
+  assert.equal(formatDepotUnitLabel("១ ខាំ (100g)", true), "១ ខាំ");
+  assert.equal(formatDepotUnitLabel("១ ខាំ (100g)", false), "100g");
+  assert.equal(formatDepotUnitLabel("កន្លះគីឡូ (0.5 Kg)", false), "0.5 Kg");
+  assert.equal(formatDepotUnitLabel("គីឡូ", false), "Kg");
+  assert.equal(formatDepotUnitLabel("ដើម", false), "Bar");
+  assert.equal(formatDepotUnitLabel("ម៉ែត្រគូប", false), "m³");
+
+  // 2. Flexible per-customer interest modes: percent, fixed_monthly, custom_usd
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 1000,
+      daysElapsed: 60,
+      monthlyRatePct: 2,
+      interestMode: "percent",
+    }),
+    40,
+  );
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 500,
+      daysElapsed: 90,
+      interestMode: "fixed_monthly",
+      interestFixedUsd: 15,
+    }),
+    45,
+  );
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 35,
+      daysElapsed: 5,
+      interestMode: "custom_usd",
+      interestFixedUsd: 8.5,
+    }),
+    8.5,
+  );
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 0,
+      daysElapsed: 30,
+      interestMode: "custom_usd",
+      interestFixedUsd: 10,
+    }),
+    0,
+  );
+
+  // 3. Same-customer multi-credit merging (Asya $15 + $20 = $35) + custom interest once across account
+  const multiCreditBook = buildDepotCreditBook({
+    customers: [{ id: 12, name: "Asya", phone: "012 345 678" }],
+    orders: [
+      {
+        id: "CR-20261117-60468",
+        doc_type: "invoice",
+        status: "confirmed",
+        customer_id: 12,
+        customer_name: "Asya",
+        customer_phone: "012 345 678",
+        total_usd: 15,
+        paid_usd: 0,
+        payment_method: "credit",
+        created_at: "2026-11-17T05:00:00.000Z",
+        items: [
+          {
+            is_legacy_credit: true,
+            name: "សោ",
+            credit_meta: { interestMode: "custom_usd", interestFixedUsd: 5 },
+          },
+        ],
+      },
+      {
+        id: "CR-20261222-95064",
+        doc_type: "invoice",
+        status: "confirmed",
+        customer_id: null,
+        customer_name: "Asya",
+        customer_phone: "012345678",
+        total_usd: 20,
+        paid_usd: 0,
+        payment_method: "credit",
+        created_at: "2026-12-22T05:00:00.000Z",
+        items: [
+          {
+            is_legacy_credit: true,
+            name: "កាវ",
+            credit_meta: { interestMode: "custom_usd", interestFixedUsd: 5 },
+          },
+        ],
+      },
+      // Different villager with same first name but DIFFERENT phone stays separate!
+      {
+        id: "CR-20261222-99999",
+        doc_type: "invoice",
+        status: "confirmed",
+        customer_id: null,
+        customer_name: "Asya",
+        customer_phone: "099 888 777",
+        total_usd: 50,
+        paid_usd: 0,
+        payment_method: "credit",
+        created_at: "2026-12-22T05:00:00.000Z",
+        items: [{ is_legacy_credit: true, name: "ស៊ីម៉ង់ត៍" }],
+      },
+    ],
+    payments: [],
+    nowMs: Date.parse("2026-12-22T12:00:00+07:00"),
+    todayKey: "2026-12-22",
+  });
+  assert.equal(multiCreditBook.accounts.length, 2);
+  const savedAsya = multiCreditBook.accounts.find((a) => a.customerId === 12);
+  assert.ok(savedAsya);
+  assert.equal(savedAsya.balanceDueUsd, 35);
+  assert.equal(savedAsya.allOrders.length, 2);
+  assert.equal(savedAsya.interestMode, "custom_usd");
+  assert.equal(savedAsya.accruedInterestUsd, 5); // Applied once across account, NOT $10!
+  assert.equal(savedAsya.totalPayableWithInterestUsd, 40);
+
+  // 4. Print, PNG download & Telegram Share fixes verified in source
+  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/utils/thermalPrinter.js"), "utf8");
+  const pageIdx = thermalSrc.indexOf("${pageCss}");
+  const mediaPrintIdx = thermalSrc.indexOf("@media print {");
+  assert.ok(pageIdx > -1 && mediaPrintIdx > pageIdx, "@page must sit outside @media print for iOS/Safari");
+  assert.ok(thermalSrc.includes('iframe.style.width = "210mm"'), "Desktop print iframe must have real width");
+  assert.equal(thermalSrc.includes('iframe.style.width = "0"'), false);
+
+  const depotPrinterSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.ok(
+    (depotPrinterSrc.match(/document\.body\.appendChild\(a\)/g) || []).length >= 5,
+    "All PNG download anchors must attach to document.body for Safari/Firefox",
+  );
+
+  const pickListSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DriverPickListModal.jsx"),
+    "utf8",
+  );
+  const openIdx = pickListSrc.indexOf("window.open(targetUrl");
+  const tgBlockStart = pickListSrc.indexOf("handleDirectTelegramShare");
+  const firstAwaitAfterTg = pickListSrc.indexOf("await ", tgBlockStart);
+  assert.ok(
+    tgBlockStart > -1 && openIdx > tgBlockStart && (firstAwaitAfterTg === -1 || openIdx < firstAwaitAfterTg),
+    "Telegram window.open must fire synchronously before any await to avoid mobile popup blockers",
+  );
+
+  // 5. Responsive Materials, Clean POS, Paginated Invoices & Per-Customer Credit Book wiring
+  const matSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
+  assert.ok(matSrc.includes("priceView") && matSrc.includes("xl:hidden") && matSrc.includes("hidden xl:block"));
+  assert.ok(matSrc.includes("formatDepotDisplayName") && matSrc.includes("formatDepotUnitLabel"));
+
+  const posSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
+  assert.ok(posSrc2.includes("formatDepotDisplayName") && posSrc2.includes("formatDepotUnitLabel"));
+
+  const invSrc3 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  assert.ok(invSrc3.includes("paginatedOrders") && invSrc3.includes("viewMode") && invSrc3.includes("sortBy"));
+  assert.equal(invSrc3.includes("bg-blue-600"), false, "Invoice builder should stay clean monochrome");
+
+  const apiSrc3 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(apiSrc3.includes("async updateAccountCreditTerms"));
+  assert.ok(apiSrc3.includes("async recordCreditSettlementWithInterest"));
+
+  const credSrc3 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"), "utf8");
+  assert.ok(credSrc3.includes("updateAccountCreditTerms"));
+  assert.ok(credSrc3.includes("recordCreditSettlementWithInterest"));
+  assert.ok(credSrc3.includes("includeInterestOnPay"));
+});
+
+test("Bulk category pricing, Supplier Payables Book, Contractor Monthly Pack & Driver COD reconciliation", () => {
+  // 1. Bulk Price Update by Category (USD & Percent + Bulk Pack + Measurement Sections + Below-Cost Flag)
+  assert.equal(roundPriceStep(4.73, 0.05), 4.75);
+  assert.equal(roundPriceStep(4.73, 0.25), 4.75);
+
+  const sampleMats = [
+    {
+      id: 1,
+      name: "ស៊ីម៉ង់ត៍ SCG",
+      category: "ស៊ីម៉ង់ត៍ & កំបោរ",
+      base_unit: "បាវ",
+      units_per_bulk: 20,
+      cost_usd: 4.5,
+      retail_price_usd: 5.0,
+      contractor_price_usd: 4.8,
+      wholesale_price_usd: 4.7,
+      bulk_price_usd: 95.0,
+      price_sections: [],
+    },
+    {
+      id: 2,
+      name: "ដែកគោល 5 ហ៊ុន",
+      category: "សោ វីស & ដែកគោល",
+      base_unit: "គីឡូ",
+      units_per_bulk: 25,
+      cost_usd: 1.3,
+      retail_price_usd: 2.0,
+      contractor_price_usd: 1.8,
+      bulk_price_usd: 45.0,
+      price_sections: [
+        { id: "kham1", label: "១ ខាំ (100g)", factor: 0.1, retail_usd: 0.25, contractor_usd: 0.2 },
+        { id: "halfkg", label: "កន្លះគីឡូ (0.5 Kg)", factor: 0.5, retail_usd: 1.0, contractor_usd: 0.9 },
+      ],
+    },
+  ];
+
+  const cementBump = computeBulkMaterialPriceUpdates(sampleMats, {
+    category: "ស៊ីម៉ង់ត៍ & កំបោរ",
+    mode: "amount_usd",
+    value: 0.25,
+    roundingStep: 0.05,
+  });
+  assert.equal(cementBump.affectedCount, 1);
+  assert.equal(cementBump.updates[0].nextRetailUsd, 5.25);
+  assert.equal(cementBump.updates[0].nextContractorUsd, 5.05);
+  assert.equal(cementBump.updates[0].nextBulkUsd, 100.0); // 95 + 0.25 * 20
+  assert.equal(cementBump.belowCostCount, 0);
+
+  const nailsPct = computeBulkMaterialPriceUpdates(sampleMats, {
+    category: "សោ វីស & ដែកគោល",
+    mode: "percent",
+    value: 10,
+    roundingStep: 0.01,
+  });
+  assert.equal(nailsPct.affectedCount, 1);
+  assert.equal(nailsPct.updates[0].nextRetailUsd, 2.2);
+  assert.equal(nailsPct.updates[0].nextPriceSections[1].retail_usd, 1.1);
+
+  const dropBelowCost = computeBulkMaterialPriceUpdates(sampleMats, {
+    category: "ស៊ីម៉ង់ត៍ & កំបោរ",
+    mode: "amount_usd",
+    value: -1.0,
+  });
+  assert.equal(dropBelowCost.belowCostCount, 1);
+
+  // 2. Supplier Payables Book (SCG / Chip Mong grouping, overdue/due-soon & FIFO settlement)
+  const payables = buildSupplierPayablesBook(
+    [
+      {
+        id: 101,
+        receipt_code: "IN-20261201-1111",
+        supplier_name: "SCG Cement",
+        material_name: "ស៊ីម៉ង់ត៍ SCG 400 បាវ",
+        total_cost_usd: 1800,
+        paid_usd: 800,
+        due_date: "2026-12-15",
+        created_at: "2026-12-01T05:00:00.000Z",
+      },
+      {
+        id: 102,
+        receipt_code: "IN-20261218-2222",
+        supplier_name: "scg cement",
+        material_name: "ស៊ីម៉ង់ត៍ SCG 200 បាវ",
+        total_cost_usd: 900,
+        paid_usd: 0,
+        due_date: "2026-12-28",
+        created_at: "2026-12-18T05:00:00.000Z",
+      },
+      {
+        id: 103,
+        receipt_code: "IN-20261220-3333",
+        supplier_name: "Chip Mong Steel",
+        material_name: "ដែក 12mm",
+        total_cost_usd: 1200,
+        paid_usd: 200,
+        due_date: "2026-12-26",
+        created_at: "2026-12-20T05:00:00.000Z",
+      },
+    ],
+    "2026-12-22",
+  );
+  assert.equal(payables.suppliers.length, 2);
+  assert.equal(payables.summary.totalPayableUsd, 2900); // 1900 SCG + 1000 Chip Mong
+  assert.equal(payables.summary.overdueSuppliersCount, 1);
+  assert.equal(payables.summary.overduePayableUsd, 1000);
+  assert.equal(payables.summary.dueSoonCount, 1);
+
+  const scg = payables.suppliers.find((s) => s.supplierKey === "scg cement");
+  assert.ok(scg && scg.isOverdue === true && scg.balancePayableUsd === 1900);
+  const supFifo = allocateSupplierFifoPayment(scg.unpaidReceipts, 1300);
+  assert.equal(supFifo.appliedUsd, 1300);
+  assert.equal(supFifo.settledCount, 1); // Settles oldest $1000 bill fully + $300 on newer bill
+  assert.equal(supFifo.allocations[0].receiptId, 101);
+  assert.equal(supFifo.allocations[1].applyUsd, 300);
+
+  // 3. Driver COD Reconciliation (explicit depot_deliveries + fallback partial orders)
+  const cod = buildDriverCodSummary({
+    deliveries: [
+      {
+        id: 1,
+        delivery_code: "DL-20261222-01",
+        order_id: "DP-1",
+        driver_name: "បង ធី",
+        vehicle_info: "ឡាន 2.5T",
+        cod_amount_usd: 120,
+        delivery_fee_usd: 10,
+        status: "dispatched",
+        created_at: "2026-12-22T02:00:00.000Z",
+      },
+      {
+        id: 2,
+        delivery_code: "DL-20261222-02",
+        order_id: "DP-2",
+        driver_name: "បង ធី",
+        vehicle_info: "ឡាន 2.5T",
+        cod_amount_usd: 80,
+        delivery_fee_usd: 5,
+        status: "delivered",
+        created_at: "2026-12-22T03:00:00.000Z",
+      },
+    ],
+    orders: [
+      { id: "DP-1", doc_type: "invoice", status: "confirmed", customer_name: "ពូ សុខ", total_usd: 120, paid_usd: 0, delivery_status: "partial" },
+      { id: "DP-2", doc_type: "invoice", status: "completed", customer_name: "មីង លី", total_usd: 80, paid_usd: 80, delivery_status: "delivered" },
+      { id: "DP-3", doc_type: "invoice", status: "confirmed", customer_name: "មេជាង ដា", total_usd: 50, paid_usd: 0, delivery_status: "partial", notes: "អ្នកដឹក៖ បង សំណាង", updated_at: "2026-12-22T04:00:00.000Z" },
+    ],
+    payments: [
+      { id: 50, order_id: "DP-2", amount_usd: 80, payment_method: "cash", reference_note: "[COD] អ្នកដឹក៖ បង ធី", created_at: "2026-12-22T05:00:00.000Z" },
+    ],
+    dateKey: "2026-12-22",
+  });
+  assert.equal(cod.summary.totalTrips, 3);
+  assert.equal(cod.summary.pendingTrips, 2);
+  assert.equal(cod.summary.deliveredTrips, 1);
+  assert.equal(cod.summary.totalExpectedCodUsd, 250);
+  assert.equal(cod.summary.totalCollectedCodUsd, 80);
+  assert.equal(cod.summary.totalPendingCodUsd, 170);
+  assert.equal(cod.drivers.length, 2);
+
+  // 4. Wiring & single-definition verification across new components, API & printer
+  const printerSrc4 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.equal((printerSrc4.match(/export function printSupplierPayableStatement\(/g) || []).length, 1);
+  assert.equal((printerSrc4.match(/export function formatSupplierPayablesTelegram\(/g) || []).length, 1);
+  assert.equal((printerSrc4.match(/export function printContractorMonthlyStatementPack\(/g) || []).length, 1);
+  assert.equal((printerSrc4.match(/export function formatContractorMonthlyPackTelegram\(/g) || []).length, 1);
+  assert.equal((printerSrc4.match(/export function printDriverCodClosingSheet\(/g) || []).length, 1);
+  assert.equal((printerSrc4.match(/export function formatDriverCodClosingTelegram\(/g) || []).length, 1);
+
+  const apiSrc4 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(apiSrc4.includes("async bulkUpdateMaterialPrices"));
+  assert.ok(apiSrc4.includes("async recordManualSupplierBill"));
+  assert.ok(apiSrc4.includes("async settleSupplierAccountFifo"));
+  assert.ok(apiSrc4.includes("async logDriverDispatch"));
+  assert.ok(apiSrc4.includes("async reconcileDriverCodTrip"));
+
+  const matSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
+  assert.ok(matSrc4.includes('import("./DepotBulkPriceModal")'));
+  const repSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotReportsTab.jsx"), "utf8");
+  assert.ok(repSrc4.includes('import("./DepotSupplierPayablesSection")'));
+  assert.ok(repSrc4.includes('import("./DepotDriverCodModal")'));
+  const contSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotContractorsTab.jsx"), "utf8");
+  assert.ok(contSrc4.includes('import("./DepotMonthlyPackModal")'));
+  const invSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  assert.ok(invSrc4.includes('import("./DepotDriverCodModal")'));
 });

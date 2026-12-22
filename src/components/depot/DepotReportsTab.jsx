@@ -9,7 +9,6 @@ import {
   FiDollarSign,
   FiCopy,
   FiCheck,
-  FiCheckCircle,
   FiPlus,
   FiTrash2,
   FiPrinter,
@@ -35,10 +34,12 @@ import {
 import { sendTelegramDetailed } from "../../services/telegram";
 import { depotApi } from "../../services/depotApi";
 import { fmt, fmtKHR } from "../../utils/currency";
-import { toCambodiaDateKey, formatCambodiaDateTime } from "../../utils/product";
+import { toCambodiaDateKey } from "../../utils/product";
 import { sanitizeCsvCell } from "../../utils/security";
 
 const DepotAnalyticsChart = lazy(() => import("./DepotAnalyticsChart"));
+const DepotSupplierPayablesSection = lazy(() => import("./DepotSupplierPayablesSection"));
+const DepotDriverCodModal = lazy(() => import("./DepotDriverCodModal"));
 
 function fmtSignedUsd(val) {
   const n = Number(val || 0);
@@ -54,6 +55,7 @@ export default function DepotReportsTab({
   stockReceipts = [],
   expenses = [],
   depotSettings = null,
+  isAdmin = true,
   actorEmail = "",
   onReload,
   triggerToast,
@@ -62,7 +64,7 @@ export default function DepotReportsTab({
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
   const [sendingTg, setSendingTg] = useState(false);
   const [copiedTg, setCopiedTg] = useState(false);
-  const [settlingReceiptId, setSettlingReceiptId] = useState(null);
+  const [codOpen, setCodOpen] = useState(false);
 
   const todayKey = useMemo(() => toCambodiaDateKey(new Date()), []);
   const [period, setPeriod] = useState("month"); // "today" | "7d" | "month" | "custom_month" | "all"
@@ -221,8 +223,17 @@ export default function DepotReportsTab({
     const a = document.createElement("a");
     a.href = url;
     a.download = `sokleang-depot-pnl-${period === "custom_month" ? selectedMonth : todayKey}.csv`;
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      try {
+        document.body.removeChild(a);
+      } catch {
+        // ignore
+      }
+      URL.revokeObjectURL(url);
+    }, 1000);
     triggerToast?.(
       isKm ? "បានទាញយករបាយការណ៍ P&L (CSV)!" : "Exported P&L report CSV!",
       "success",
@@ -270,27 +281,6 @@ export default function DepotReportsTab({
       triggerToast?.(error.message || "Delete failed", "error");
       return;
     }
-    onReload?.(true);
-  };
-
-  const handleSettleSupplier = async (receipt) => {
-    const remaining = round2(
-      Math.max(0, Number(receipt.total_cost_usd || 0) - Number(receipt.paid_usd || 0)),
-    );
-    if (remaining <= 0 || settlingReceiptId) return;
-    setSettlingReceiptId(receipt.id);
-    const { error } = await depotApi.settleSupplierPayable(receipt, remaining);
-    setSettlingReceiptId(null);
-    if (error) {
-      triggerToast?.(error.message || "Failed to settle supplier payable", "error");
-      return;
-    }
-    triggerToast?.(
-      isKm
-        ? `បានសងបំណុលអ្នកផ្គត់ផ្គង់ ${receipt.supplier_name} (${fmt(remaining)}) រួចរាល់!`
-        : `Settled ${fmt(remaining)} payable to ${receipt.supplier_name}`,
-      "success",
-    );
     onReload?.(true);
   };
 
@@ -361,6 +351,9 @@ export default function DepotReportsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button small variant="secondary" onClick={() => setCodOpen(true)}>
+            <FiTruck size={14} /> {isKm ? "បូកសរុបអ្នកដឹក (COD)" : "Driver COD"}
+          </Button>
           <Button
             small
             variant="secondary"
@@ -904,127 +897,34 @@ export default function DepotReportsTab({
         )}
       </div>
 
-      {/* Supplier Payables & Wholesale Stock-In History */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-              <FiTruck className="text-emerald-600 dark:text-emerald-400" />
-              {isKm
-                ? `បំណុលជំពាក់រោងចក្រ / ប្រវត្តិទទួលស្តុកចូល (${stockReceipts.length})`
-                : `Supplier Payables & Wholesale Stock-In (${stockReceipts.length})`}
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {isKm
-                ? "តាមដានឡានទំនិញទិញចូលដេប៉ូ ថ្លៃដើមមធ្យម និងប្រាក់នៅជំពាក់អ្នកផ្គត់ផ្គង់"
-                : "Track bulk truckload purchases, moving average costs, and supplier credit balances"}
-            </p>
-          </div>
-          <div className="text-right">
-            <div className="text-[10.5px] font-bold text-slate-500">
-              {isKm ? "ជំពាក់រោងចក្រសរុប" : "Total Supplier Payable"}
-            </div>
-            <div
-              className={`text-lg font-black tabular-nums ${
-                stats.totalSupplierPayableUsd > 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : "text-emerald-600 dark:text-emerald-400"
-              }`}
-            >
-              {fmt(stats.totalSupplierPayableUsd)}
-            </div>
-          </div>
-        </div>
+      {/* Full Supplier Payables Book (SCG / Chip Mong / Steel Mills / Truckloads) */}
+      <Suspense fallback={null}>
+        <DepotSupplierPayablesSection
+          stockReceipts={stockReceipts}
+          depotSettings={depotSettings}
+          isAdmin={isAdmin}
+          actorEmail={actorEmail}
+          onReload={onReload}
+          triggerToast={triggerToast}
+        />
+      </Suspense>
 
-        {stockReceipts.length === 0 ? (
-          <div className="text-xs text-slate-400 py-5 text-center">
-            {isKm
-              ? "មិនទាន់មានកំណត់ត្រាទទួលស្តុកចូលឡានធំនៅឡើយទេ — ចូលផ្ទាំង «សម្ភារៈ & តម្លៃ» រួចចុច «ទទួលស្តុកចូល (ឡាន)»។"
-              : "No wholesale stock-in receipts yet — use Stock In (Truck) in the Materials tab."}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[10.5px] font-bold uppercase text-slate-500">
-                  <th className="py-2.5 px-3">{isKm ? "កូដ / កាលបរិច្ឆេទ" : "Code / Date"}</th>
-                  <th className="py-2.5 px-3">{isKm ? "សម្ភារៈ & ចំនួនចូល" : "Material & Qty"}</th>
-                  <th className="py-2.5 px-3">{isKm ? "រោងចក្រ / អ្នកផ្គត់ផ្គង់" : "Supplier"}</th>
-                  <th className="py-2.5 px-3 text-right">{isKm ? "សរុប / បានសង" : "Total / Paid"}</th>
-                  <th className="py-2.5 px-3 text-right">{isKm ? "នៅជំពាក់" : "Payable"}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {stockReceipts.slice(0, 20).map((r) => {
-                  const total = round2(Number(r.total_cost_usd || 0));
-                  const paid = round2(Number(r.paid_usd || 0));
-                  const rem = round2(Math.max(0, total - paid));
-                  return (
-                    <tr key={r.id || r.receipt_code}>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {r.receipt_code}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          {formatCambodiaDateTime(r.created_at, i18n.language)}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-bold text-slate-900 dark:text-white">
-                          {r.material_name}
-                        </div>
-                        <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                          +{r.qty_received} {r.unit_label} ({r.base_qty_added} base)
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {r.supplier_name || "-"}
-                        </div>
-                        {r.due_date && rem > 0.009 && (
-                          <div className="text-[10px] font-bold text-rose-500">
-                            {isKm ? "កំណត់សង" : "Due"}: {r.due_date}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
-                        <div className="font-extrabold text-slate-900 dark:text-white">
-                          {fmt(total)}
-                        </div>
-                        <div className="text-[10.5px] text-emerald-600 dark:text-emerald-400">
-                          {isKm ? "សង" : "Paid"}: {fmt(paid)}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {rem > 0.009 ? (
-                          <div className="inline-flex items-center gap-2">
-                            <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
-                              {fmt(rem)}
-                            </span>
-                            <Button
-                              small
-                              variant="success"
-                              disabled={settlingReceiptId === r.id}
-                              onClick={() => handleSettleSupplier(r)}
-                            >
-                              <FiCheckCircle size={12} />{" "}
-                              {isKm ? "សងរួច" : "Mark Paid"}
-                            </Button>
-                          </div>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-bold">
-                            {isKm ? "សងពេញ" : "Paid"}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      {/* Lazy-Loaded Driver COD Reconciliation Modal */}
+      {codOpen && (
+        <Suspense fallback={null}>
+          <DepotDriverCodModal
+            open={codOpen}
+            onClose={() => setCodOpen(false)}
+            deliveries={deliveries}
+            orders={orders}
+            payments={payments}
+            depotSettings={depotSettings}
+            actorEmail={actorEmail}
+            onReload={onReload}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
 
       {/* Low Stock Watchlist */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">

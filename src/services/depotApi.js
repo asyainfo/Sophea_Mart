@@ -6,6 +6,7 @@ import { recordAdminActivity } from "../utils/security";
 import { extractStorageObjectPath } from "../utils/storageAudit";
 import {
   allocateFifoPayment,
+  allocateSupplierFifoPayment,
   applyDeliveryTripToOrderItems,
   computeDepotReturnPlan,
   computeWeightedAverageCost,
@@ -1299,7 +1300,9 @@ export const depotApi = {
     dueDate = "", // Promised repayment date ("YYYY-MM-DD")
     guarantorName = "",
     guarantorPhone = "",
+    interestMode = "percent",
     interestRateMonthly = 0,
+    interestFixedUsd = 0,
     repaymentNote = "",
     proofPhotos = [],
     notes = "",
@@ -1329,11 +1332,18 @@ export const depotApi = {
           }))
       : [];
 
+    const safeIntMode =
+      interestMode === "fixed_monthly" || interestMode === "custom_usd"
+        ? interestMode
+        : "percent";
+
     const creditMeta = {
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim()) ? String(dueDate).trim() : "",
       guarantorName: String(guarantorName || "").trim(),
       guarantorPhone: String(guarantorPhone || "").trim(),
+      interestMode: safeIntMode,
       interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
+      interestFixedUsd: Math.max(0, round2(Number(interestFixedUsd || 0))),
       repaymentNote: String(repaymentNote || "").trim(),
       proofPhotos: cleanProofs,
     };
@@ -1447,6 +1457,174 @@ export const depotApi = {
     }
   },
 
+  /**
+   * Syncs customer-level credit terms (Interest Mode/Rate/Fixed $, Promise Date, Guarantor)
+   * across ALL active unpaid credit orders of that debtor so adding multiple credits for the
+   * same customer always shares consistent interest terms.
+   */
+  async updateAccountCreditTerms(targetOrders = [], metaPatch = {}, followUpNote = "") {
+    const list = (targetOrders || []).filter((o) => o?.id);
+    if (!list.length) return { error: new Error("No credit entries to update") };
+    try {
+      for (let i = 0; i < list.length; i += 1) {
+        const ord = list[i];
+        const { error } = await depotApi.updateCreditMetadata(
+          ord,
+          metaPatch,
+          i === 0 ? followUpNote : "",
+        );
+        if (error) throw error;
+      }
+      depotApi.clearCache();
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  /**
+   * Settles optional agreed interest + FIFO principal across all unpaid credits of a customer.
+   * Keeps Debit (total_usd), Credit (paid_usd), Balance Due, and depot_payments 100% balanced.
+   */
+  async recordCreditSettlementWithInterest({
+    unpaidOrders = [],
+    amountUsd = 0,
+    agreedInterestUsd = 0,
+    paymentMethod = "cash",
+    referenceNote = "",
+    actorEmail = "",
+  }) {
+    const cleanPay = round2(Math.max(0, Number(amountUsd || 0)));
+    const cleanInterest = round2(Math.max(0, Number(agreedInterestUsd || 0)));
+    const sorted = [...(unpaidOrders || [])].sort(
+      (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0),
+    );
+    if (!sorted.length || cleanPay <= 0.009) {
+      return {
+        settledCount: 0,
+        appliedUsd: 0,
+        interestPaidUsd: 0,
+        principalPaidUsd: 0,
+        allocations: [],
+        error: new Error("No unpaid balance or payment amount"),
+      };
+    }
+
+    let interestPaidUsd = 0;
+    let remainingPay = cleanPay;
+    const allocations = [];
+
+    try {
+      // 1. Settle agreed interest first (if included), updating oldest order transparently
+      if (cleanInterest > 0.009) {
+        interestPaidUsd = round2(Math.min(remainingPay, cleanInterest));
+        remainingPay = round2(Math.max(0, remainingPay - interestPaidUsd));
+        const anchor = sorted[0];
+        const nextTotal = round2(Number(anchor.total_usd || 0) + interestPaidUsd);
+        const nextPaid = round2(Number(anchor.paid_usd || 0) + interestPaidUsd);
+
+        const { error: payErr } = await supabase.from("depot_payments").insert([
+          {
+            order_id: anchor.id,
+            customer_id: anchor.customer_id || null,
+            customer_name: anchor.customer_name || "",
+            amount_usd: interestPaidUsd,
+            payment_method: paymentMethod === "bank" ? "bank" : "cash",
+            reference_note: `[ការប្រាក់ / Interest] ${referenceNote || "ទូទាត់ការប្រាក់ព្រមព្រៀង"}`.trim(),
+            recorded_by: actorEmail || "",
+          },
+        ]);
+        if (payErr) throw payErr;
+
+        const anchorMeta = anchor.items?.[0]?.credit_meta || {};
+        const anchorItems =
+          Array.isArray(anchor.items) && anchor.items.length > 0 ? [...anchor.items] : null;
+        if (anchorItems && anchorMeta.interestMode === "custom_usd" && Number(anchorMeta.interestFixedUsd || 0) > 0) {
+          anchorItems[0] = {
+            ...anchorItems[0],
+            credit_meta: {
+              ...anchorMeta,
+              interestFixedUsd: round2(
+                Math.max(0, Number(anchorMeta.interestFixedUsd || 0) - interestPaidUsd),
+              ),
+            },
+          };
+        }
+
+        const updatePayload = {
+          total_usd: nextTotal,
+          paid_usd: nextPaid,
+          ...(anchorItems ? { items: anchorItems } : {}),
+        };
+        const { data: updAnchor, error: ordErr } = await supabase
+          .from("depot_orders")
+          .update(updatePayload)
+          .eq("id", anchor.id)
+          .select()
+          .single();
+        if (ordErr) throw ordErr;
+
+        sorted[0] = updAnchor || { ...anchor, ...updatePayload };
+        // If customer has multiple orders sharing custom_usd interest, sync remaining custom interest too
+        if (anchorMeta.interestMode === "custom_usd" && sorted.length > 1) {
+          const nextRemainingCustom = round2(
+            Math.max(0, Number(anchorMeta.interestFixedUsd || 0) - interestPaidUsd),
+          );
+          for (let j = 1; j < sorted.length; j += 1) {
+            const extraMeta = sorted[j]?.items?.[0]?.credit_meta || {};
+            if (extraMeta.interestMode === "custom_usd" && Number(extraMeta.interestFixedUsd || 0) > 0) {
+              await depotApi.updateCreditMetadata(sorted[j], {
+                interestFixedUsd: nextRemainingCustom,
+              });
+            }
+          }
+        }
+        allocations.push({
+          orderId: `${anchor.id} (ការប្រាក់)`,
+          applyUsd: interestPaidUsd,
+          remainingAfterUsd: round2(Math.max(0, nextTotal - nextPaid)),
+          willSettle: false,
+        });
+      }
+
+      // 2. Apply remaining payment across unpaid principal via FIFO (oldest first)
+      let principalPaidUsd = 0;
+      let settledCount = 0;
+      if (remainingPay > 0.009) {
+        const res = await depotApi.recordContractorLumpSumPayment({
+          unpaidOrders: sorted,
+          amountUsd: remainingPay,
+          paymentMethod,
+          referenceNote: referenceNote || "បង់សងបំណុល FIFO",
+          actorEmail,
+        });
+        if (res.error) throw res.error;
+        principalPaidUsd = res.appliedUsd;
+        settledCount = res.settledCount;
+        allocations.push(...(res.allocations || []));
+      }
+
+      depotApi.clearCache();
+      return {
+        settledCount,
+        appliedUsd: round2(interestPaidUsd + principalPaidUsd),
+        interestPaidUsd,
+        principalPaidUsd,
+        allocations,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        settledCount: 0,
+        appliedUsd: interestPaidUsd,
+        interestPaidUsd,
+        principalPaidUsd: 0,
+        allocations,
+        error,
+      };
+    }
+  },
+
   async updateLegacyCreditEntry(
     order,
     {
@@ -1460,7 +1638,9 @@ export const depotApi = {
       dueDate = "",
       guarantorName = "",
       guarantorPhone = "",
+      interestMode = "percent",
       interestRateMonthly = 0,
+      interestFixedUsd = 0,
       repaymentNote = "",
       proofPhotos = undefined,
       notes = "",
@@ -1498,6 +1678,10 @@ export const depotApi = {
               addedAt: String(p.addedAt || new Date().toISOString().slice(0, 10)),
             }))
         : prevItem.credit_meta?.proofPhotos || [];
+    const safeIntMode =
+      interestMode === "fixed_monthly" || interestMode === "custom_usd"
+        ? interestMode
+        : "percent";
     const creditMeta = {
       ...(prevItem.credit_meta || {}),
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim())
@@ -1505,7 +1689,9 @@ export const depotApi = {
         : "",
       guarantorName: String(guarantorName || "").trim(),
       guarantorPhone: String(guarantorPhone || "").trim(),
+      interestMode: safeIntMode,
       interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
+      interestFixedUsd: Math.max(0, round2(Number(interestFixedUsd || 0))),
       repaymentNote: String(repaymentNote || "").trim(),
       proofPhotos: resolvedProofs,
     };
@@ -1756,5 +1942,297 @@ export const depotApi = {
     }
     saveDepotOfflinePosQueue(failed);
     return { synced, remaining: failed.length };
+  },
+
+  // ==========================================================================
+  // BULK PRICE UPDATE BY CATEGORY
+  // ==========================================================================
+  async bulkUpdateMaterialPrices(updates = [], actorEmail = "") {
+    const valid = (updates || []).filter((u) => u?.id);
+    if (!valid.length) return { updatedCount: 0, error: null };
+    try {
+      const BATCH_SIZE = 10;
+      let updatedCount = 0;
+      for (let i = 0; i < valid.length; i += BATCH_SIZE) {
+        const chunk = valid.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          chunk.map(async (u) => {
+            const patch = {
+              cost_usd: u.nextCostUsd,
+              retail_price_usd: u.nextRetailUsd,
+              contractor_price_usd: u.nextContractorUsd,
+              wholesale_price_usd: u.nextWholesaleUsd,
+              bulk_price_usd: u.nextBulkUsd,
+              price_sections: u.nextPriceSections,
+            };
+            const { error } = await depotApi.updateMaterial(u.id, patch, "");
+            if (error) throw error;
+            updatedCount += 1;
+          }),
+        );
+      }
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.update",
+        `[Sokleang Depot] Bulk updated prices on ${updatedCount} material(s)`,
+        actorEmail,
+      );
+      return { updatedCount, error: null };
+    } catch (error) {
+      return { updatedCount: 0, error };
+    }
+  },
+
+  // ==========================================================================
+  // SUPPLIER PAYABLES BOOK (DIRECT FACTORY BILLS, FIFO SETTLEMENT & DELETE)
+  // ==========================================================================
+  async recordManualSupplierBill({
+    supplierName = "",
+    materialName = "",
+    unitLabel = "វិក្កយបត្រ",
+    qtyReceived = 1,
+    totalCostUsd = 0,
+    paidUsd = 0,
+    dueDate = null,
+    notes = "",
+    actorEmail = "",
+  } = {}) {
+    const cleanSup = String(supplierName || "").trim();
+    const cleanMat = String(materialName || "").trim();
+    const cleanTotal = round2(Math.max(0, Number(totalCostUsd || 0)));
+    if (!cleanSup) return { data: null, error: new Error("Supplier name is required") };
+    if (cleanTotal <= 0) return { data: null, error: new Error("Bill amount must be > 0") };
+
+    const cleanQty = Math.max(1, round2(Number(qtyReceived || 1)));
+    const safePaid = Math.min(cleanTotal, Math.max(0, round2(Number(paidUsd || 0))));
+    const paymentStatus =
+      safePaid >= cleanTotal - 0.009 ? "paid" : safePaid > 0 ? "partial" : "unpaid";
+
+    const receiptRow = {
+      receipt_code: `SUP-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`,
+      material_id: null,
+      material_name: cleanMat || "វិក្កយបត្រទិញសម្ភារៈពីក្រុមហ៊ុន",
+      supplier_name: cleanSup,
+      unit_label: String(unitLabel || "វិក្កយបត្រ").trim(),
+      qty_received: cleanQty,
+      base_qty_added: cleanQty,
+      unit_cost_usd: round2(cleanTotal / cleanQty),
+      total_cost_usd: cleanTotal,
+      paid_usd: safePaid,
+      payment_status: paymentStatus,
+      due_date: dueDate || null,
+      notes: String(notes || "").trim(),
+      recorded_by: actorEmail || "",
+    };
+
+    try {
+      const { data: dbRow, error: dbErr } = await supabase
+        .from("depot_stock_receipts")
+        .insert([receiptRow])
+        .select()
+        .single();
+
+      let saved = dbRow;
+      if (dbErr || !dbRow) {
+        saved = {
+          ...receiptRow,
+          id: `local-${Date.now()}`,
+          created_at: new Date().toISOString(),
+        };
+        saveLocalStockReceipts([saved, ...loadLocalStockReceipts()]);
+      }
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Supplier Payable] Recorded ${saved.receipt_code} for ${cleanSup} ($${cleanTotal.toFixed(2)})`,
+        actorEmail,
+      );
+      return { data: saved, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async settleSupplierAccountFifo({
+    unpaidReceipts = [],
+    amountUsd = 0,
+    note = "",
+    actorEmail = "",
+  } = {}) {
+    const plan = allocateSupplierFifoPayment(unpaidReceipts, amountUsd);
+    if (!plan.allocations.length) {
+      return { settledCount: 0, appliedUsd: 0, allocations: [], error: new Error("No payable balance") };
+    }
+    try {
+      for (const al of plan.allocations) {
+        const { error } = await depotApi.settleSupplierPayable(al.receipt, al.applyUsd);
+        if (error) throw error;
+      }
+      const supName = plan.allocations[0]?.receipt?.supplier_name || "Supplier";
+      recordAdminActivity(
+        "product.stock",
+        `[Supplier Payable] Paid $${plan.appliedUsd.toFixed(2)} to ${supName}${note ? ` (${note})` : ""}`,
+        actorEmail,
+      );
+      depotApi.clearCache();
+      return {
+        settledCount: plan.settledCount,
+        appliedUsd: plan.appliedUsd,
+        allocations: plan.allocations,
+        error: null,
+      };
+    } catch (error) {
+      return { settledCount: 0, appliedUsd: 0, allocations: [], error };
+    }
+  },
+
+  async deleteStockReceipt(receipt, actorEmail = "") {
+    if (!receipt?.id) return { error: null };
+    try {
+      if (String(receipt.id).startsWith("local-")) {
+        saveLocalStockReceipts(loadLocalStockReceipts().filter((r) => r.id !== receipt.id));
+        depotApi.clearCache();
+        return { error: null };
+      }
+      const { error } = await supabase
+        .from("depot_stock_receipts")
+        .delete()
+        .eq("id", receipt.id);
+      if (error) throw error;
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.delete",
+        `[Supplier Payable] Deleted bill ${receipt.receipt_code || receipt.id}`,
+        actorEmail,
+      );
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+
+  // ==========================================================================
+  // DRIVER DISPATCH LOGGING & CASH-ON-DELIVERY (COD) RECONCILIATION
+  // ==========================================================================
+  async logDriverDispatch({
+    order,
+    driverName = "",
+    vehicleInfo = "",
+    codAmountUsd = 0,
+    notes = "",
+    actorEmail = "",
+  } = {}) {
+    if (!order?.id) return { data: null, error: null };
+    const cleanDriver = String(driverName || "អ្នកដឹកទូទៅ").trim();
+    const cleanCod = round2(Math.max(0, Number(codAmountUsd || 0)));
+    try {
+      // Avoid creating duplicate dispatched rows if owner re-sends pick-list for same order
+      const { data: existing } = await supabase
+        .from("depot_deliveries")
+        .select("*")
+        .eq("order_id", order.id)
+        .eq("status", "dispatched")
+        .limit(1);
+
+      if (existing && existing.length > 0) {
+        const { data: upd, error: updErr } = await supabase
+          .from("depot_deliveries")
+          .update({
+            driver_name: cleanDriver,
+            vehicle_info: String(vehicleInfo || "").trim(),
+            site_location: order.site_location || "",
+            cod_amount_usd: cleanCod,
+            notes: String(notes || "").trim(),
+          })
+          .eq("id", existing[0].id)
+          .select()
+          .single();
+        if (!updErr) depotApi.clearCache();
+        return { data: upd || existing[0], error: updErr || null };
+      }
+
+      const row = {
+        delivery_code: generateDepotDocId("delivery"),
+        order_id: order.id,
+        trip_number: 1,
+        driver_name: cleanDriver,
+        vehicle_info: String(vehicleInfo || "").trim(),
+        site_location: order.site_location || "",
+        items: Array.isArray(order.items) ? order.items : [],
+        delivery_fee_usd: round2(Number(order.delivery_fee_usd || 0)),
+        cod_amount_usd: cleanCod,
+        status: "dispatched",
+        notes: String(notes || "").trim(),
+        created_by: actorEmail || "",
+      };
+      const { data, error } = await supabase
+        .from("depot_deliveries")
+        .insert([row])
+        .select()
+        .single();
+      if (!error) depotApi.clearCache();
+      return { data, error: error || null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async reconcileDriverCodTrip({
+    trip,
+    cashReceivedUsd = 0,
+    paymentMethod = "cash",
+    note = "",
+    actorEmail = "",
+  } = {}) {
+    if (!trip) return { error: new Error("Missing delivery trip") };
+    const cleanCash = round2(Math.max(0, Number(cashReceivedUsd || 0)));
+    try {
+      // 1. Record handed-over COD cash/bank payment into depot_payments + depot_orders.paid_usd
+      if (cleanCash > 0.009 && trip.order?.id) {
+        const refNote = `[COD] អ្នកដឹក៖ ${trip.driverName}${note.trim() ? ` — ${note.trim()}` : ""}`;
+        const payRes = await depotApi.recordPayment({
+          order: trip.order,
+          amountUsd: cleanCash,
+          paymentMethod: paymentMethod === "bank" ? "bank" : "cash",
+          referenceNote: refNote,
+          actorEmail,
+        });
+        if (payRes.error) throw payRes.error;
+      }
+
+      // 2. Mark depot_deliveries row as delivered (if present)
+      if (trip.delivery?.id) {
+        const { error: delErr } = await supabase
+          .from("depot_deliveries")
+          .update({
+            status: "delivered",
+            notes: [trip.delivery.notes, cleanCash > 0 ? `COD ប្រគល់ $${cleanCash.toFixed(2)}` : "ដឹកដល់ (ជំពាក់)"]
+              .filter(Boolean)
+              .join(" | ")
+              .slice(0, 300),
+          })
+          .eq("id", trip.delivery.id);
+        if (delErr) throw delErr;
+      }
+
+      // 3. Mark depot_orders.delivery_status = 'delivered'
+      if (trip.order?.id && trip.order.delivery_status !== "delivered") {
+        const { error: ordErr } = await supabase
+          .from("depot_orders")
+          .update({ delivery_status: "delivered" })
+          .eq("id", trip.order.id);
+        if (ordErr) throw ordErr;
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "order.update",
+        `[Driver COD] Reconciled ${trip.orderId} (${trip.driverName}) — Cash $${cleanCash.toFixed(2)}`,
+        actorEmail,
+      );
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
   },
 };

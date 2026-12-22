@@ -97,7 +97,7 @@ async function postTelegramPayload(payload) {
 
     const sendOnce = async (token) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7000);
+      const timer = setTimeout(() => controller.abort(), 10000);
       try {
         const response = await fetch("/api/send-telegram", {
           method: "POST",
@@ -106,7 +106,6 @@ async function postTelegramPayload(payload) {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify(payload),
-          keepalive: true,
           signal: controller.signal,
         });
         const data = await response.json().catch(() => ({}));

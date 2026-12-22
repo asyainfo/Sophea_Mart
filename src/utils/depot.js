@@ -1070,12 +1070,17 @@ export function extractDepotCreditMeta(order) {
           addedAt: String(p.addedAt || "").trim(),
         }))
     : [];
+  const rawMode = String(meta.interestMode || "percent").trim();
+  const interestMode =
+    rawMode === "fixed_monthly" || rawMode === "custom_usd" ? rawMode : "percent";
   return {
     isLegacyBook: isLegacyCreditOrder(order),
     dueDate: String(meta.dueDate || "").trim(),
     guarantorName: String(meta.guarantorName || "").trim(),
     guarantorPhone: String(meta.guarantorPhone || "").trim(),
+    interestMode,
     interestRateMonthly: Math.max(0, Number(meta.interestRateMonthly || 0)),
+    interestFixedUsd: Math.max(0, round2(Number(meta.interestFixedUsd || 0))),
     repaymentNote: String(meta.repaymentNote || "").trim(),
     proofPhotos,
   };
@@ -1115,18 +1120,106 @@ export function formatDebtAgeHuman(days = 0, isKm = true) {
 }
 
 /**
- * Optional agreed simple monthly interest (0% default = standard interest-free Cambodian depot credit).
+ * Optional agreed interest calculator (0% default = standard interest-free Cambodian depot credit).
+ * Supports per-customer modes:
+ *  - "percent": simple monthly % on principal (e.g. 1.5%/month)
+ *  - "fixed_monthly": fixed $ USD per month (e.g. $15/month flat)
+ *  - "custom_usd": fixed agreed lump-sum interest in $ USD (e.g. $50 total)
  */
 export function computeAccruedCreditInterest({
   principalUsd = 0,
   daysElapsed = 0,
   monthlyRatePct = 0,
+  interestMode = "percent",
+  interestFixedUsd = 0,
 } = {}) {
   const p = Math.max(0, Number(principalUsd || 0));
-  const rate = Math.max(0, Number(monthlyRatePct || 0));
+  if (p <= 0) return 0;
+  if (interestMode === "custom_usd") {
+    return round2(Math.max(0, Number(interestFixedUsd || 0)));
+  }
   const d = Math.max(0, Number(daysElapsed || 0));
-  if (p <= 0 || rate <= 0 || d <= 0) return 0;
+  if (d <= 0) return 0;
+  if (interestMode === "fixed_monthly") {
+    const fixedMonthly = Math.max(0, Number(interestFixedUsd || 0));
+    if (fixedMonthly <= 0) return 0;
+    return round2(fixedMonthly * (d / 30));
+  }
+  const rate = Math.max(0, Number(monthlyRatePct || 0));
+  if (rate <= 0) return 0;
   return round2(p * (rate / 100) * (d / 30));
+}
+
+/**
+ * Single-language material display formatter so switching EN <-> KM shows ONLY one clean sentence
+ * (no duplicated "វីសបាញ់ស័ង្កសី 5–7 ហ៊ុន (Roofing Screws)" mixed text).
+ */
+const HAS_KHMER_RE = /[\u1780-\u17FF]/;
+const HAS_LATIN_RE = /[A-Za-z]/;
+
+const KM_TO_EN_UNITS = {
+  "គីឡូ": "Kg",
+  "គីឡូក្រាម": "Kg",
+  "ដើម": "Bar",
+  "ម៉ែត្រគូប": "m³",
+  "បាវ": "Bag",
+  "កេស": "Case",
+  "ដុំ": "Pcs",
+  "ម៉ែត្រ": "m",
+  "ធុង": "Bucket",
+  "សន្លឹក": "Sheet",
+  "ប្រអប់": "Box",
+  "ឡាន": "Truck",
+  "កំប៉ុង": "Can",
+  "ដប": "Bottle",
+  "ឈុត": "Set",
+  "រមួល": "Roll",
+  "តោន": "Ton",
+  "កញ្ចប់": "Pack",
+  "បំណុល": "Credit",
+};
+
+export function formatDepotDisplayName(rawName, isKm = true) {
+  const str = String(rawName || "").trim();
+  if (!str) return "";
+  // Pattern: "Khmer Name (English Name)"
+  const parenMatch = str.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    const left = parenMatch[1].trim();
+    const inside = parenMatch[2].trim();
+    const leftHasKm = HAS_KHMER_RE.test(left);
+    const insideHasLatin = HAS_LATIN_RE.test(inside) && !HAS_KHMER_RE.test(inside);
+    if (leftHasKm && insideHasLatin) {
+      return isKm ? left : inside;
+    }
+    const leftHasLatinOnly = HAS_LATIN_RE.test(left) && !HAS_KHMER_RE.test(left);
+    const insideHasKm = HAS_KHMER_RE.test(inside);
+    if (leftHasLatinOnly && insideHasKm) {
+      return isKm ? inside : left;
+    }
+  }
+  return str;
+}
+
+export function formatDepotUnitLabel(rawLabel, isKm = true) {
+  const str = String(rawLabel || "").trim();
+  if (!str) return "";
+  // Exact base unit dictionary
+  if (!isKm && KM_TO_EN_UNITS[str]) {
+    return KM_TO_EN_UNITS[str];
+  }
+  // Bilingual section label like "១ ខាំ (100g)", "កន្លះគីឡូ (0.5 Kg)", "១ ឡានតូច (2.5 m³)"
+  const parenMatch = str.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    const left = parenMatch[1].trim();
+    const inside = parenMatch[2].trim();
+    const leftHasKm = HAS_KHMER_RE.test(left);
+    const insideNoKm = !HAS_KHMER_RE.test(inside);
+    if (leftHasKm && insideNoKm) {
+      return isKm ? left : inside;
+    }
+  }
+  return str;
 }
 
 /**
@@ -1142,11 +1235,37 @@ export function buildDepotCreditBook({
 } = {}) {
   const refToday = todayKey || new Date(nowMs).toISOString().slice(0, 10);
   const custById = new Map((customers || []).map((c) => [Number(c.id), c]));
+  const normPhone = (p) => String(p || "").replace(/\D/g, "");
+  const custByPhone = new Map();
+  const custByName = new Map();
+  for (const c of customers || []) {
+    const dp = normPhone(c.phone);
+    if (dp.length >= 7) custByPhone.set(dp, c);
+    const dn = String(c.name || "").trim().toLowerCase();
+    if (dn && !custByName.has(dn)) custByName.set(dn, c);
+  }
   const accountsMap = new Map();
 
   const ensureAccount = (order) => {
-    const hasCid = order.customer_id && custById.has(Number(order.customer_id));
-    const cust = hasCid ? custById.get(Number(order.customer_id)) : null;
+    let cust =
+      order.customer_id && custById.has(Number(order.customer_id))
+        ? custById.get(Number(order.customer_id))
+        : null;
+    if (!cust) {
+      const ordPhone = normPhone(order.customer_phone);
+      if (ordPhone.length >= 7 && custByPhone.has(ordPhone)) {
+        cust = custByPhone.get(ordPhone);
+      } else {
+        const ordNameKey = String(order.customer_name || "").trim().toLowerCase();
+        const candidate = ordNameKey ? custByName.get(ordNameKey) : null;
+        if (candidate) {
+          const candPhone = normPhone(candidate.phone);
+          if (!ordPhone || !candPhone || ordPhone === candPhone) {
+            cust = candidate;
+          }
+        }
+      }
+    }
     const cleanName = String(cust?.name || order.customer_name || "អតិថិជនជំពាក់").trim();
     const key = cust ? `id:${cust.id}` : `name:${cleanName.toLowerCase()}`;
     if (!accountsMap.has(key)) {
@@ -1217,6 +1336,10 @@ export function buildDepotCreditBook({
     let guarantorPhone = "";
     let repaymentNote = "";
     let hasLegacyDebt = false;
+    let interestMode = "percent";
+    let interestRateMonthly = 0;
+    let interestFixedUsd = 0;
+    let hasAccountFixedInterest = false;
     const proofPhotos = [];
     const seenPhotoUrls = new Set();
 
@@ -1233,6 +1356,16 @@ export function buildDepotCreditBook({
       if (meta.guarantorName && !guarantorName) guarantorName = meta.guarantorName;
       if (meta.guarantorPhone && !guarantorPhone) guarantorPhone = meta.guarantorPhone;
       if (meta.repaymentNote && !repaymentNote) repaymentNote = meta.repaymentNote;
+      if (bal > 0.009) {
+        if (meta.interestMode !== "percent" && meta.interestFixedUsd > 0) {
+          interestMode = meta.interestMode;
+          interestFixedUsd = meta.interestFixedUsd;
+          hasAccountFixedInterest = true;
+        } else if (meta.interestRateMonthly > 0 && !hasAccountFixedInterest) {
+          interestMode = "percent";
+          interestRateMonthly = meta.interestRateMonthly;
+        }
+      }
       for (const ph of meta.proofPhotos || []) {
         if (!seenPhotoUrls.has(ph.url)) {
           seenPhotoUrls.add(ph.url);
@@ -1252,7 +1385,7 @@ export function buildDepotCreditBook({
         if (meta.dueDate && (!nextDueDate || meta.dueDate < nextDueDate)) {
           nextDueDate = meta.dueDate;
         }
-        if (meta.interestRateMonthly > 0 && Number.isFinite(createdMs)) {
+        if (meta.interestMode === "percent" && meta.interestRateMonthly > 0 && Number.isFinite(createdMs)) {
           const daysElapsed = Math.max(0, Math.floor((nowMs - createdMs) / 86400000));
           accruedInterestUsd = round2(
             accruedInterestUsd +
@@ -1260,6 +1393,7 @@ export function buildDepotCreditBook({
                 principalUsd: bal,
                 daysElapsed,
                 monthlyRatePct: meta.interestRateMonthly,
+                interestMode: "percent",
               }),
           );
         }
@@ -1270,6 +1404,16 @@ export function buildDepotCreditBook({
       oldestUnpaidMs !== null && balanceDueUsd > 0.009
         ? Math.max(0, Math.floor((nowMs - oldestUnpaidMs) / 86400000))
         : 0;
+
+    // Account-level fixed_monthly or custom_usd interest applies once across the debtor's active balance
+    if (balanceDueUsd > 0.009 && hasAccountFixedInterest && interestFixedUsd > 0) {
+      accruedInterestUsd = computeAccruedCreditInterest({
+        principalUsd: balanceDueUsd,
+        daysElapsed: oldestUnpaidDays,
+        interestMode,
+        interestFixedUsd,
+      });
+    }
     const oldestUnpaidYear = oldestUnpaidDate ? oldestUnpaidDate.slice(0, 4) : "";
     const agingBucket = getCreditAgingBucket(oldestUnpaidDays);
     const isPromiseOverdue = Boolean(
@@ -1347,6 +1491,9 @@ export function buildDepotCreditBook({
       totalDebitUsd,
       totalCreditPaidUsd,
       balanceDueUsd,
+      interestMode,
+      interestRateMonthly,
+      interestFixedUsd,
       accruedInterestUsd,
       totalPayableWithInterestUsd: round2(balanceDueUsd + accruedInterestUsd),
       oldestUnpaidDate,
@@ -1428,5 +1575,493 @@ export function computeCreditBookMonthlyCollections({
     cashUsd,
     bankUsd,
     count,
+  };
+}
+
+// ============================================================================
+// DEPOT MANAGEMENT UPGRADES: BULK PRICING, SUPPLIER PAYABLES & DRIVER COD
+// ============================================================================
+
+export function roundPriceStep(val, step = 0.01) {
+  const n = Math.max(0, Number(val || 0));
+  const s = Number(step || 0.01);
+  if (!Number.isFinite(s) || s <= 0.01) return round2(n);
+  return round2(Math.round(n / s) * s);
+}
+
+/**
+ * Computes safe bulk price updates by category (percent or fixed $ per base unit),
+ * scaling Bulk Pack prices and custom Measurement Sections (e.g. 1 Kham / 0.5kg / 1kg) accurately.
+ */
+export function computeBulkMaterialPriceUpdates(
+  materials = [],
+  {
+    category = "all",
+    search = "",
+    mode = "percent", // "percent" | "amount_usd"
+    value = 0,
+    updateRetail = true,
+    updateContractor = true,
+    updateBulk = true,
+    updateSections = true,
+    updateCost = false,
+    roundingStep = 0.01,
+  } = {},
+) {
+  const numVal = Number(value || 0);
+  if (!Number.isFinite(numVal) || numVal === 0) {
+    return { updates: [], affectedCount: 0, belowCostCount: 0 };
+  }
+
+  const q = String(search || "").trim().toLowerCase();
+  const applyDelta = (basePrice, factor = 1) => {
+    const cur = Math.max(0, Number(basePrice || 0));
+    const nextRaw =
+      mode === "amount_usd"
+        ? cur + numVal * Math.max(0.0001, Number(factor || 1))
+        : cur * (1 + numVal / 100);
+    return roundPriceStep(Math.max(0, nextRaw), roundingStep);
+  };
+
+  const updates = [];
+  let belowCostCount = 0;
+
+  for (const m of materials || []) {
+    if (!m?.id) continue;
+    if (category !== "all" && m.category !== category) continue;
+    if (q) {
+      const hay = `${m.name || ""} ${m.sku || ""} ${m.brand || ""} ${m.supplier || ""} ${m.spec || ""}`
+        .toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    const oldCost = round2(Number(m.cost_usd || 0));
+    const oldRetail = round2(Number(m.retail_price_usd || 0));
+    const oldContractor = round2(Number(m.contractor_price_usd || 0));
+    const oldWholesale = round2(Number(m.wholesale_price_usd || 0));
+    const hasBulkPrice = m.bulk_price_usd !== null && m.bulk_price_usd !== undefined && Number(m.bulk_price_usd) > 0;
+    const oldBulk = hasBulkPrice ? round2(Number(m.bulk_price_usd)) : null;
+    const unitsPerBulk = Math.max(1, Number(m.units_per_bulk || 1));
+
+    const nextCost = updateCost ? applyDelta(oldCost, 1) : oldCost;
+    const nextRetail = updateRetail ? applyDelta(oldRetail, 1) : oldRetail;
+    const nextContractor = updateContractor
+      ? applyDelta(oldContractor || oldRetail, 1)
+      : oldContractor;
+    const nextWholesale = updateContractor && oldWholesale > 0
+      ? applyDelta(oldWholesale, 1)
+      : oldWholesale;
+    const nextBulk =
+      updateBulk && hasBulkPrice ? applyDelta(oldBulk, unitsPerBulk) : oldBulk;
+
+    const rawSections = Array.isArray(m.price_sections) ? m.price_sections : [];
+    const nextPriceSections =
+      updateSections && rawSections.length > 0
+        ? rawSections.map((sec) => {
+            const factor = Math.max(0.001, Number(sec.factor || 1));
+            const sRetail = Number(sec.retail_usd || 0);
+            const sContractor = Number(sec.contractor_usd ?? sec.retail_usd ?? 0);
+            return {
+              ...sec,
+              retail_usd: updateRetail ? applyDelta(sRetail, factor) : round2(sRetail),
+              contractor_usd: updateContractor
+                ? applyDelta(sContractor, factor)
+                : round2(sContractor),
+            };
+          })
+        : rawSections;
+
+    const isBelowCost =
+      nextCost > 0 && (nextRetail < nextCost - 0.001 || (nextContractor > 0 && nextContractor < nextCost - 0.001));
+    if (isBelowCost) belowCostCount += 1;
+
+    updates.push({
+      id: m.id,
+      material: m,
+      oldCostUsd: oldCost,
+      nextCostUsd: nextCost,
+      oldRetailUsd: oldRetail,
+      nextRetailUsd: nextRetail,
+      retailDeltaUsd: round2(nextRetail - oldRetail),
+      oldContractorUsd: oldContractor,
+      nextContractorUsd: nextContractor,
+      contractorDeltaUsd: round2(nextContractor - oldContractor),
+      nextWholesaleUsd: nextWholesale,
+      oldBulkUsd: oldBulk,
+      nextBulkUsd: nextBulk,
+      nextPriceSections,
+      sectionsCount: nextPriceSections.length,
+      isBelowCost,
+    });
+  }
+
+  return {
+    updates,
+    affectedCount: updates.length,
+    belowCostCount,
+  };
+}
+
+/**
+ * Groups wholesale truckload stock-in receipts & supplier factory bills into a structured
+ * Supplier Payables Book (SCG, Chip Mong, Steel Mills, Sand Barges) with due-date aging.
+ */
+export function buildSupplierPayablesBook(stockReceipts = [], todayKey = "") {
+  const refToday = todayKey || new Date().toISOString().slice(0, 10);
+  const todayMs = Date.parse(`${refToday}T00:00:00Z`) || Date.now();
+  const map = new Map();
+
+  for (const r of stockReceipts || []) {
+    const rawName = String(r.supplier_name || "អ្នកផ្គត់ផ្គង់ទូទៅ").trim();
+    const key = rawName.toLowerCase();
+    if (!map.has(key)) {
+      map.set(key, {
+        supplierKey: key,
+        supplierName: rawName,
+        receipts: [],
+        unpaidReceipts: [],
+        totalPurchasedUsd: 0,
+        totalPaidUsd: 0,
+        balancePayableUsd: 0,
+        nextDueDate: "",
+        overdueCount: 0,
+        overdueUsd: 0,
+        lastPurchaseDate: "",
+      });
+    }
+    const sup = map.get(key);
+    const total = round2(Math.max(0, Number(r.total_cost_usd || 0)));
+    const paid = round2(Math.min(total, Math.max(0, Number(r.paid_usd || 0))));
+    const rem = round2(Math.max(0, total - paid));
+    const createdDay = String(r.created_at || "").slice(0, 10);
+    const due = String(r.due_date || "").slice(0, 10);
+    const isRowOverdue = Boolean(rem > 0.009 && due && due < refToday);
+
+    sup.receipts.push({
+      ...r,
+      totalCostUsd: total,
+      paidUsd: paid,
+      remainingUsd: rem,
+      isOverdue: isRowOverdue,
+    });
+    sup.totalPurchasedUsd = round2(sup.totalPurchasedUsd + total);
+    sup.totalPaidUsd = round2(sup.totalPaidUsd + paid);
+    sup.balancePayableUsd = round2(sup.balancePayableUsd + rem);
+    if (createdDay && (!sup.lastPurchaseDate || createdDay > sup.lastPurchaseDate)) {
+      sup.lastPurchaseDate = createdDay;
+    }
+    if (rem > 0.009) {
+      sup.unpaidReceipts.push({
+        ...r,
+        totalCostUsd: total,
+        paidUsd: paid,
+        remainingUsd: rem,
+        isOverdue: isRowOverdue,
+      });
+      if (due && (!sup.nextDueDate || due < sup.nextDueDate)) {
+        sup.nextDueDate = due;
+      }
+      if (isRowOverdue) {
+        sup.overdueCount += 1;
+        sup.overdueUsd = round2(sup.overdueUsd + rem);
+      }
+    }
+  }
+
+  let totalPayableUsd = 0;
+  let overduePayableUsd = 0;
+  let overdueSuppliersCount = 0;
+  let dueSoonCount = 0;
+  let unpaidSuppliersCount = 0;
+
+  const suppliers = [];
+  for (const sup of map.values()) {
+    sup.receipts.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+    sup.unpaidReceipts.sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
+    const isOverdue = sup.overdueCount > 0;
+    let isDueSoon = false;
+    if (!isOverdue && sup.balancePayableUsd > 0.009 && sup.nextDueDate) {
+      const dueMs = Date.parse(`${sup.nextDueDate}T00:00:00Z`);
+      if (Number.isFinite(dueMs)) {
+        const diffDays = Math.ceil((dueMs - todayMs) / 86400000);
+        if (diffDays >= 0 && diffDays <= 7) isDueSoon = true;
+      }
+    }
+
+    if (sup.balancePayableUsd > 0.009) {
+      unpaidSuppliersCount += 1;
+      totalPayableUsd = round2(totalPayableUsd + sup.balancePayableUsd);
+      if (isOverdue) {
+        overdueSuppliersCount += 1;
+        overduePayableUsd = round2(overduePayableUsd + sup.overdueUsd);
+      } else if (isDueSoon) {
+        dueSoonCount += 1;
+      }
+    }
+
+    suppliers.push({
+      ...sup,
+      isOverdue,
+      isDueSoon,
+    });
+  }
+
+  suppliers.sort((a, b) => {
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    if (b.balancePayableUsd !== a.balancePayableUsd) {
+      return b.balancePayableUsd - a.balancePayableUsd;
+    }
+    return b.totalPurchasedUsd - a.totalPurchasedUsd;
+  });
+
+  return {
+    suppliers,
+    summary: {
+      totalSuppliersCount: suppliers.length,
+      unpaidSuppliersCount,
+      totalPayableUsd,
+      overduePayableUsd,
+      overdueSuppliersCount,
+      dueSoonCount,
+    },
+  };
+}
+
+/**
+ * Allocates a supplier lump-sum / partial payment oldest-receipt-first (FIFO).
+ */
+export function allocateSupplierFifoPayment(unpaidReceipts = [], amountUsd = 0) {
+  let remaining = round2(Math.max(0, Number(amountUsd || 0)));
+  const sorted = [...(unpaidReceipts || [])].sort(
+    (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0),
+  );
+  const allocations = [];
+  let appliedUsd = 0;
+
+  for (const r of sorted) {
+    if (remaining <= 0.009) break;
+    const due = round2(Math.max(0, Number(r.total_cost_usd || 0) - Number(r.paid_usd || 0)));
+    if (due <= 0.009) continue;
+    const apply = round2(Math.min(remaining, due));
+    remaining = round2(Math.max(0, remaining - apply));
+    appliedUsd = round2(appliedUsd + apply);
+    allocations.push({
+      receipt: r,
+      receiptId: r.id,
+      receiptCode: r.receipt_code || `#${r.id}`,
+      dueBeforeUsd: due,
+      applyUsd: apply,
+      remainingAfterUsd: round2(Math.max(0, due - apply)),
+      willSettle: due - apply <= 0.009,
+    });
+  }
+
+  return {
+    allocations,
+    appliedUsd,
+    unappliedUsd: remaining,
+    settledCount: allocations.filter((a) => a.willSettle).length,
+  };
+}
+
+/**
+ * Reconciles Driver Cash-on-Delivery (COD) trips for a chosen date (or all active pending trips).
+ * Merges explicit depot_deliveries rows + any legacy "Sent to Driver" orders seamlessly.
+ */
+export function buildDriverCodSummary({
+  deliveries = [],
+  orders = [],
+  payments = [],
+  dateKey = "", // "YYYY-MM-DD" or "all_pending"
+  toDateKey = (v) => String(v || "").slice(0, 10),
+} = {}) {
+  const modeAllPending = dateKey === "all_pending";
+  const targetDay = modeAllPending ? "" : dateKey || toDateKey(new Date());
+  const orderMap = new Map((orders || []).map((o) => [o.id, o]));
+
+  // Map COD payments tagged with [Driver COD] or received on targetDay per order
+  const paymentsByOrder = new Map();
+  for (const p of payments || []) {
+    if (!p?.order_id) continue;
+    const signed = getSignedDepotPaymentAmount(p);
+    if (signed <= 0) continue;
+    if (!paymentsByOrder.has(p.order_id)) paymentsByOrder.set(p.order_id, []);
+    paymentsByOrder.get(p.order_id).push({ ...p, signed });
+  }
+
+  const allTrips = [];
+  const coveredOrderIds = new Set();
+
+  for (const d of deliveries || []) {
+    if (d.status === "cancelled") continue;
+    const tripDay = toDateKey(d.created_at);
+    const ord = orderMap.get(d.order_id) || null;
+    if (ord?.status === "voided") continue;
+
+    const isDelivered = d.status === "delivered" || ord?.delivery_status === "delivered";
+    if (modeAllPending) {
+      if (isDelivered) continue;
+    } else if (tripDay !== targetDay) {
+      continue;
+    }
+
+    if (d.order_id) coveredOrderIds.add(d.order_id);
+    const ordTotal = round2(Number(ord?.total_usd || 0));
+    const ordPaid = round2(Number(ord?.paid_usd || 0));
+    const ordRemaining = round2(Math.max(0, ordTotal - ordPaid));
+    const expectedCodUsd = round2(Math.max(0, Number(d.cod_amount_usd || 0)));
+
+    // Cash collected by driver (either payments tagged with [COD] / delivery_code OR payments recorded after dispatch)
+    const dispatchMs = Date.parse(d.created_at || 0) || 0;
+    const ordPays = paymentsByOrder.get(d.order_id) || [];
+    const collectedCodUsd = round2(
+      Math.min(
+        expectedCodUsd,
+        ordPays
+          .filter(
+            (p) =>
+              String(p.reference_note || "").includes("[COD]") ||
+              (Date.parse(p.created_at || 0) || 0) >= dispatchMs - 60000,
+          )
+          .reduce((s, p) => s + p.signed, 0),
+      ),
+    );
+    const pendingCodUsd = isDelivered
+      ? 0
+      : round2(Math.min(expectedCodUsd, ordRemaining));
+
+    allTrips.push({
+      tripKey: `del-${d.id}`,
+      delivery: d,
+      order: ord,
+      orderId: d.order_id,
+      deliveryCode: d.delivery_code || `DL-${d.id}`,
+      driverName: String(d.driver_name || "អ្នកដឹកទូទៅ").trim(),
+      vehicleInfo: String(d.vehicle_info || "").trim(),
+      customerName: ord?.customer_name || "អតិថិជនទូទៅ",
+      customerPhone: ord?.customer_phone || "",
+      siteLocation: d.site_location || ord?.site_location || "",
+      deliveryFeeUsd: round2(Number(d.delivery_fee_usd || ord?.delivery_fee_usd || 0)),
+      expectedCodUsd,
+      collectedCodUsd,
+      pendingCodUsd,
+      orderRemainingDueUsd: ordRemaining,
+      isDelivered,
+      createdAt: d.created_at || "",
+      notes: d.notes || "",
+    });
+  }
+
+  // Fallback for orders marked "Sent to Driver" (delivery_status='partial') without a depot_deliveries row
+  for (const ord of orders || []) {
+    if (
+      ord.doc_type !== "invoice" ||
+      ord.status === "voided" ||
+      isLegacyCreditOrder(ord) ||
+      coveredOrderIds.has(ord.id)
+    ) {
+      continue;
+    }
+    if (ord.delivery_status !== "partial") continue;
+    const ordDay = toDateKey(ord.updated_at || ord.created_at);
+    if (!modeAllPending && ordDay !== targetDay) continue;
+
+    const noteDriverMatch = String(ord.notes || "").match(/អ្នកដឹក៖\s*([^|]+)/);
+    const extractedDriver = noteDriverMatch ? noteDriverMatch[1].trim() : "អ្នកដឹកទូទៅ";
+    const ordTotal = round2(Number(ord.total_usd || 0));
+    const ordPaid = round2(Number(ord.paid_usd || 0));
+    const ordRemaining = round2(Math.max(0, ordTotal - ordPaid));
+
+    allTrips.push({
+      tripKey: `ord-${ord.id}`,
+      delivery: null,
+      order: ord,
+      orderId: ord.id,
+      deliveryCode: ord.id,
+      driverName: extractedDriver,
+      vehicleInfo: "",
+      customerName: ord.customer_name || "អតិថិជនទូទៅ",
+      customerPhone: ord.customer_phone || "",
+      siteLocation: ord.site_location || "",
+      deliveryFeeUsd: round2(Number(ord.delivery_fee_usd || 0)),
+      expectedCodUsd: ordRemaining,
+      collectedCodUsd: 0,
+      pendingCodUsd: ordRemaining,
+      orderRemainingDueUsd: ordRemaining,
+      isDelivered: false,
+      createdAt: ord.updated_at || ord.created_at || "",
+      notes: ord.notes || "",
+    });
+  }
+
+  allTrips.sort((a, b) => {
+    if (a.isDelivered !== b.isDelivered) return a.isDelivered ? 1 : -1;
+    return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
+  });
+
+  const driverMap = new Map();
+  let totalExpectedCodUsd = 0;
+  let totalCollectedCodUsd = 0;
+  let totalPendingCodUsd = 0;
+  let totalDeliveryFeesUsd = 0;
+  let pendingTrips = 0;
+  let deliveredTrips = 0;
+
+  for (const t of allTrips) {
+    const dk = t.driverName.toLowerCase();
+    if (!driverMap.has(dk)) {
+      driverMap.set(dk, {
+        driverKey: dk,
+        driverName: t.driverName,
+        vehicleInfo: t.vehicleInfo,
+        tripsCount: 0,
+        pendingCount: 0,
+        deliveredCount: 0,
+        expectedCodUsd: 0,
+        collectedCodUsd: 0,
+        pendingCodUsd: 0,
+        deliveryFeesUsd: 0,
+        trips: [],
+      });
+    }
+    const drv = driverMap.get(dk);
+    if (!drv.vehicleInfo && t.vehicleInfo) drv.vehicleInfo = t.vehicleInfo;
+    drv.tripsCount += 1;
+    if (t.isDelivered) {
+      drv.deliveredCount += 1;
+      deliveredTrips += 1;
+    } else {
+      drv.pendingCount += 1;
+      pendingTrips += 1;
+    }
+    drv.expectedCodUsd = round2(drv.expectedCodUsd + t.expectedCodUsd);
+    drv.collectedCodUsd = round2(drv.collectedCodUsd + t.collectedCodUsd);
+    drv.pendingCodUsd = round2(drv.pendingCodUsd + t.pendingCodUsd);
+    drv.deliveryFeesUsd = round2(drv.deliveryFeesUsd + t.deliveryFeeUsd);
+    drv.trips.push(t);
+
+    totalExpectedCodUsd = round2(totalExpectedCodUsd + t.expectedCodUsd);
+    totalCollectedCodUsd = round2(totalCollectedCodUsd + t.collectedCodUsd);
+    totalPendingCodUsd = round2(totalPendingCodUsd + t.pendingCodUsd);
+    totalDeliveryFeesUsd = round2(totalDeliveryFeesUsd + t.deliveryFeeUsd);
+  }
+
+  const drivers = [...driverMap.values()].sort((a, b) => {
+    if (b.pendingCodUsd !== a.pendingCodUsd) return b.pendingCodUsd - a.pendingCodUsd;
+    return b.tripsCount - a.tripsCount;
+  });
+
+  return {
+    drivers,
+    allTrips,
+    summary: {
+      totalTrips: allTrips.length,
+      pendingTrips,
+      deliveredTrips,
+      totalExpectedCodUsd,
+      totalCollectedCodUsd,
+      totalPendingCodUsd,
+      totalDeliveryFeesUsd,
+    },
   };
 }

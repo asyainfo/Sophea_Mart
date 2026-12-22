@@ -15,6 +15,9 @@ import {
   FiTag,
   FiList,
   FiClipboard,
+  FiChevronDown,
+  FiChevronUp,
+  FiSliders,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import ConfirmModal from "../ui/ConfirmModal";
@@ -26,7 +29,13 @@ import {
   getDepotCategoryClasses,
   getDepotCategorySearchString,
 } from "../../data/depotCategories";
-import { getDepotStockHealth, getMaterialSaleOptions, round2 } from "../../utils/depot";
+import {
+  formatDepotDisplayName,
+  formatDepotUnitLabel,
+  getDepotStockHealth,
+  getMaterialSaleOptions,
+  round2,
+} from "../../utils/depot";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { normalizeImageUrl } from "../../utils/product";
 import { sanitizeCsvCell } from "../../utils/security";
@@ -36,6 +45,7 @@ const DepotStarterCatalogModal = lazy(() => import("./DepotStarterCatalogModal")
 const DepotBarcodeLabelsModal = lazy(() => import("./DepotBarcodeLabelsModal"));
 const DepotPriceListModal = lazy(() => import("./DepotPriceListModal"));
 const DepotStocktakeModal = lazy(() => import("./DepotStocktakeModal"));
+const DepotBulkPriceModal = lazy(() => import("./DepotBulkPriceModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
@@ -52,6 +62,8 @@ export default function DepotMaterialsTab({
   const [catFilter, setCatFilter] = useState("all");
   const [stockFilter, setStockFilter] = useState("all");
   const [sortBy, setSortBy] = useState("default");
+  const [priceView, setPriceView] = useState("retail"); // "retail" | "contractor"
+  const [expandedSecId, setExpandedSecId] = useState(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingMat, setEditingMat] = useState(null);
@@ -64,6 +76,7 @@ export default function DepotMaterialsTab({
   const [labelsMatId, setLabelsMatId] = useState(null);
   const [priceListOpen, setPriceListOpen] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -268,9 +281,14 @@ export default function DepotMaterialsTab({
                 <FiTag size={14} /> {isKm ? "ស្លាកបាកូដ" : "Barcodes"}
               </Button>
               {isAdmin && (
-                <Button small variant="secondary" onClick={() => setStocktakeOpen(true)}>
-                  <FiClipboard size={14} /> {isKm ? "រាប់ស្តុកឃ្លាំង" : "Stocktake"}
-                </Button>
+                <>
+                  <Button small variant="secondary" onClick={() => setBulkPriceOpen(true)}>
+                    <FiSliders size={14} /> {isKm ? "កែតម្លៃតាមប្រភេទ" : "Bulk Price"}
+                  </Button>
+                  <Button small variant="secondary" onClick={() => setStocktakeOpen(true)}>
+                    <FiClipboard size={14} /> {isKm ? "រាប់ស្តុកឃ្លាំង" : "Stocktake"}
+                  </Button>
+                </>
               )}
             </>
           )}
@@ -311,35 +329,58 @@ export default function DepotMaterialsTab({
 
       {/* Filter Chips & Search */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-3 shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: "all", label: isKm ? "ទាំងអស់" : "All", count: counts.all },
-            { id: "healthy", label: isKm ? "មានស្តុក" : "In Stock", count: counts.healthy },
-            { id: "low", label: isKm ? "ស្តុកទាប" : "Low Stock", count: counts.low },
-            { id: "out", label: isKm ? "អស់ស្តុក" : "Out of Stock", count: counts.out },
-          ].map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              onClick={() => setStockFilter(chip.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                stockFilter === chip.id
-                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-              }`}
-            >
-              <span>{chip.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "all", label: isKm ? "ទាំងអស់" : "All", count: counts.all },
+              { id: "healthy", label: isKm ? "មានស្តុក" : "In Stock", count: counts.healthy },
+              { id: "low", label: isKm ? "ស្តុកទាប" : "Low Stock", count: counts.low },
+              { id: "out", label: isKm ? "អស់ស្តុក" : "Out of Stock", count: counts.out },
+            ].map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setStockFilter(chip.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   stockFilter === chip.id
-                    ? "bg-white/20 text-white"
-                    : "bg-white dark:bg-slate-900 text-slate-500"
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                 }`}
               >
-                {chip.count}
-              </span>
-            </button>
-          ))}
+                <span>{chip.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                    stockFilter === chip.id
+                      ? "bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900"
+                      : "bg-white dark:bg-slate-900 text-slate-500"
+                  }`}
+                >
+                  {chip.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Clean Retail / Contractor Price View Toggle */}
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+            {[
+              { id: "retail", km: "តម្លៃលក់រាយ", en: "Retail Prices" },
+              { id: "contractor", km: "តម្លៃមេជាង", en: "Contractor Prices" },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setPriceView(t.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                  priceView === t.id
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {isKm ? t.km : t.en}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -425,19 +466,298 @@ export default function DepotMaterialsTab({
           )}
         </div>
       ) : (
-        /* Responsive Materials Table */
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+        /* Responsive Materials Layout: Zero-Overflow Cards on Phone & iPad (<xl), Compact Full-Width Table on Desktop (xl+) */
+        <>
+          {/* PHONE & IPAD CARD VIEW (< xl) — ZERO HORIZONTAL SCROLL */}
+          <div className="xl:hidden grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filtered.map((mat) => {
+              const health = getDepotStockHealth(mat);
+              const imgUrl = normalizeImageUrl(mat.image || "");
+              const isEditingPrice = priceEditId === mat.id;
+              const displayName = formatDepotDisplayName(mat.name, isKm);
+              const baseUnitLabel = formatDepotUnitLabel(mat.base_unit, isKm);
+              const bulkUnitLabel = formatDepotUnitLabel(mat.bulk_unit, isKm);
+              const activeBasePrice =
+                priceView === "contractor"
+                  ? Number(mat.contractor_price_usd ?? mat.retail_price_usd ?? 0)
+                  : Number(mat.retail_price_usd ?? 0);
+              const sections = Array.isArray(mat.price_sections) ? mat.price_sections : [];
+              const isSecOpen = expandedSecId === mat.id;
+
+              return (
+                <div
+                  key={mat.id}
+                  className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 shadow-sm space-y-3"
+                >
+                  {/* Top Row: Photo + Clean Single-Language Name + Active Price */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                        {imgUrl ? (
+                          <img
+                            src={imgUrl}
+                            alt={displayName}
+                            className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
+                          />
+                        ) : (
+                          <FiLayers className="text-slate-400" size={18} />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                          {displayName}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ring-1 ${getDepotCategoryClasses(
+                              mat.category,
+                            )}`}
+                          >
+                            {getDepotCategoryLabel(mat.category, i18n.language)}
+                          </span>
+                          {mat.sku && (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              #{mat.sku}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Tap-to-Edit Active Tier Price */}
+                    <button
+                      type="button"
+                      onClick={() => openInlinePriceEdit(mat)}
+                      className="text-right shrink-0 rounded-xl px-2 py-1 -mr-1 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                      title={isKm ? "ចុចកែតម្លៃ" : "Tap to edit price"}
+                    >
+                      <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">
+                        {fmt(activeBasePrice)}
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-slate-400">
+                        /{baseUnitLabel} • {fmtKHR(activeBasePrice)}
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Inline Quick Price Editor on Card */}
+                  {isEditingPrice && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 space-y-2">
+                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <label className="space-y-0.5">
+                          <span className="text-slate-500 font-bold">{isKm ? "លក់រាយ" : "Retail"}</span>
+                          <input
+                            type="number"
+                            step="any"
+                            value={priceDraft.retail}
+                            onChange={(e) => setPriceDraft({ ...priceDraft, retail: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-500 font-bold">{isKm ? "មេជាង" : "Contractor"}</span>
+                          <input
+                            type="number"
+                            step="any"
+                            value={priceDraft.contractor}
+                            onChange={(e) => setPriceDraft({ ...priceDraft, contractor: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-500 font-bold">{isKm ? "ថ្លៃដើម" : "Cost"}</span>
+                          <input
+                            type="number"
+                            step="any"
+                            value={priceDraft.cost}
+                            onChange={(e) => setPriceDraft({ ...priceDraft, cost: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPriceEditId(null)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold cursor-pointer"
+                        >
+                          <FiX size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingRowId === mat.id}
+                          onClick={() => saveInlinePriceEdit(mat)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <FiCheck size={13} /> {isKm ? "រក្សាទុក" : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Clean Measurement Section Prices Grid (Collapsible if > 2) */}
+                  {sections.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(isSecOpen ? sections : sections.slice(0, 2)).map((sec, sIdx) => {
+                          const secPrice =
+                            priceView === "contractor"
+                              ? Number(sec.contractor_usd ?? sec.retail_usd ?? 0)
+                              : Number(sec.retail_usd ?? 0);
+                          return (
+                            <div
+                              key={sec.id || sIdx}
+                              className="flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-[11px]"
+                            >
+                              <span className="font-semibold text-slate-600 dark:text-slate-300 truncate">
+                                {formatDepotUnitLabel(sec.label, isKm)}
+                              </span>
+                              <span className="font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
+                                {fmt(secPrice)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {sections.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSecId(isSecOpen ? null : mat.id)}
+                          className="text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                        >
+                          {isSecOpen ? <FiChevronUp size={12} /> : <FiChevronDown size={12} />}
+                          {isSecOpen
+                            ? isKm
+                              ? "បង្រួមខ្នាត"
+                              : "Hide extra units"
+                            : isKm
+                              ? `មើលខ្នាតទាំងអស់ (+${sections.length - 2})`
+                              : `Show all units (+${sections.length - 2})`}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    mat.bulk_unit &&
+                    Number(mat.units_per_bulk || 1) > 1 && (
+                      <div className="text-[11px] font-semibold text-slate-500 flex items-center justify-between px-2.5 py-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+                        <span>
+                          1 {bulkUnitLabel} = {mat.units_per_bulk} {baseUnitLabel}
+                        </span>
+                        {Number(mat.bulk_price_usd || 0) > 0 && (
+                          <span className="font-extrabold text-slate-900 dark:text-white">
+                            {fmt(mat.bulk_price_usd)}
+                          </span>
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  {/* Bottom Bar: Stock +/- + Clean Visible Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingRowId === mat.id}
+                        onClick={() => handleQuickStockDelta(mat, -1)}
+                        className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        −
+                      </button>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-xs font-extrabold tabular-nums ${
+                          health.status === "out"
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                            : health.status === "low"
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                              : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                        }`}
+                      >
+                        {mat.stock_qty} {baseUnitLabel}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingRowId === mat.id}
+                        onClick={() => handleQuickStockDelta(mat, 1)}
+                        className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLabelsMatId(mat.id);
+                          setLabelsOpen(true);
+                        }}
+                        title={isKm ? "ស្លាកបាកូដ" : "Barcode"}
+                        className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                      >
+                        <FiTag size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStockInMatId(mat.id);
+                          setStockInOpen(true);
+                        }}
+                        title={isKm ? "ទទួលស្តុកចូល" : "Stock In"}
+                        className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                      >
+                        <FiTruck size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMat(mat);
+                          setFormOpen(true);
+                        }}
+                        title={isKm ? "កែប្រែ" : "Edit"}
+                        className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+                      >
+                        <FiEdit2 size={14} />
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setDeletingMat(mat)}
+                          title={isKm ? "លុប" : "Delete"}
+                          className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                        >
+                          <FiTrash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {filtered.length === 0 && (
+              <div className="md:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-10 text-center text-xs sm:text-sm text-slate-400">
+                {isKm ? "រកមិនឃើញសម្ភារៈទេ។" : "No matching materials found."}
+              </div>
+            )}
+          </div>
+
+          {/* DESKTOP CLEAN TABLE (xl+ >= 1280px) — FITS 100% WIDTH WITH ZERO CLIPPED ACTIONS */}
+          <div className="hidden xl:block rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-4">{isKm ? "សម្ភារៈ / Spec" : "Material & Spec"}</th>
+                  <th className="py-3 px-4">{isKm ? "សម្ភារៈ" : "Material"}</th>
                   <th className="py-3 px-3">{isKm ? "ប្រភេទ" : "Category"}</th>
-                  <th className="py-3 px-3">{isKm ? "ឯកតា / ឯកតាដុំ" : "Unit / Bulk"}</th>
+                  <th className="py-3 px-3">{isKm ? "ឯកតា / ខ្នាតលក់" : "Unit & Sizes"}</th>
                   <th className="py-3 px-3">
-                    {isKm ? "តម្លៃ (លក់រាយ / មេជាង)" : "Pricing (Retail / Contractor)"}
+                    {priceView === "contractor"
+                      ? isKm
+                        ? "តម្លៃមេជាង"
+                        : "Contractor Price"
+                      : isKm
+                        ? "តម្លៃលក់រាយ"
+                        : "Retail Price"}
                   </th>
-                  <th className="py-3 px-3">{isKm ? "ស្តុកក្នុងដេប៉ូ" : "Depot Stock"}</th>
+                  <th className="py-3 px-3">{isKm ? "ស្តុក" : "Stock"}</th>
                   <th className="py-3 px-4 text-right">{isKm ? "សកម្មភាព" : "Actions"}</th>
                 </tr>
               </thead>
@@ -446,6 +766,15 @@ export default function DepotMaterialsTab({
                   const health = getDepotStockHealth(mat);
                   const imgUrl = normalizeImageUrl(mat.image || "");
                   const isEditingPrice = priceEditId === mat.id;
+                  const displayName = formatDepotDisplayName(mat.name, isKm);
+                  const baseUnitLabel = formatDepotUnitLabel(mat.base_unit, isKm);
+                  const bulkUnitLabel = formatDepotUnitLabel(mat.bulk_unit, isKm);
+                  const activeBasePrice =
+                    priceView === "contractor"
+                      ? Number(mat.contractor_price_usd ?? mat.retail_price_usd ?? 0)
+                      : Number(mat.retail_price_usd ?? 0);
+                  const sections = Array.isArray(mat.price_sections) ? mat.price_sections : [];
+                  const isSecOpen = expandedSecId === mat.id;
                   const bulkEquiv =
                     mat.bulk_unit && Number(mat.units_per_bulk || 1) > 1
                       ? round2(Number(mat.stock_qty || 0) / Number(mat.units_per_bulk))
@@ -456,25 +785,25 @@ export default function DepotMaterialsTab({
                       key={mat.id}
                       className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
                     >
-                      {/* Material Name + Photo + Spec */}
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-3 min-w-52">
-                          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                      {/* Clean Single-Language Material Name + Photo */}
+                      <td className="py-3 px-4 max-w-xs">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                             {imgUrl ? (
                               <img
                                 src={imgUrl}
-                                alt={mat.name}
+                                alt={displayName}
                                 className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
                               />
                             ) : (
-                              <FiLayers className="text-amber-500/70" size={18} />
+                              <FiLayers className="text-slate-400" size={16} />
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white leading-snug">
-                              {mat.name}
+                            <div className="font-bold text-slate-900 dark:text-white leading-snug truncate">
+                              {displayName}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 mt-0.5">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 mt-0.5 truncate">
                               {mat.spec && <span>{mat.spec}</span>}
                               {mat.brand && <span>• {mat.brand}</span>}
                               {mat.sku && <span className="font-mono">#{mat.sku}</span>}
@@ -486,7 +815,7 @@ export default function DepotMaterialsTab({
                       {/* Category */}
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span
-                          className={`inline-flex px-2.5 py-1 rounded-lg text-[11px] font-bold ring-1 ${getDepotCategoryClasses(
+                          className={`inline-flex px-2 py-0.5 rounded-lg text-[11px] font-bold ring-1 ${getDepotCategoryClasses(
                             mat.category,
                           )}`}
                         >
@@ -494,41 +823,62 @@ export default function DepotMaterialsTab({
                         </span>
                       </td>
 
-                      {/* Base & Bulk Unit / Price Sections */}
+                      {/* Clean Unit & Compact Collapsible Section Prices */}
                       <td className="py-3 px-3">
-                        <div className="font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                          {mat.base_unit}
-                        </div>
-                        {Array.isArray(mat.price_sections) && mat.price_sections.length > 0 ? (
-                          <div className="flex flex-wrap gap-1 mt-1 max-w-52">
-                            {mat.price_sections.slice(0, 3).map((sec, sIdx) => (
-                              <span
-                                key={sec.id || sIdx}
-                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold whitespace-nowrap"
-                              >
-                                {sec.label}: {fmt(sec.retail_usd)}
+                        {sections.length > 0 ? (
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedSecId(isSecOpen ? null : mat.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <span>
+                                {baseUnitLabel} • {sections.length} {isKm ? "ខ្នាត" : "sizes"}
                               </span>
-                            ))}
-                            {mat.price_sections.length > 3 && (
-                              <span className="text-[10px] text-slate-400 font-bold">
-                                +{mat.price_sections.length - 3}
-                              </span>
+                              {isSecOpen ? <FiChevronUp size={12} /> : <FiChevronDown size={12} />}
+                            </button>
+                            {isSecOpen && (
+                              <div className="grid grid-cols-2 gap-1 max-w-60 pt-0.5">
+                                {sections.map((sec, sIdx) => {
+                                  const sp =
+                                    priceView === "contractor"
+                                      ? Number(sec.contractor_usd ?? sec.retail_usd ?? 0)
+                                      : Number(sec.retail_usd ?? 0);
+                                  return (
+                                    <span
+                                      key={sec.id || sIdx}
+                                      className="flex items-center justify-between gap-1 px-2 py-0.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[10.5px] font-bold"
+                                    >
+                                      <span className="text-slate-600 dark:text-slate-300 truncate">
+                                        {formatDepotUnitLabel(sec.label, isKm)}
+                                      </span>
+                                      <span className="text-slate-900 dark:text-white tabular-nums">
+                                        {fmt(sp)}
+                                      </span>
+                                    </span>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
                         ) : (
-                          mat.bulk_unit &&
-                          Number(mat.units_per_bulk || 1) > 1 && (
-                            <div className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold whitespace-nowrap">
-                              1 {mat.bulk_unit} = {mat.units_per_bulk} {mat.base_unit}
+                          <div>
+                            <div className="font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                              {baseUnitLabel}
                             </div>
-                          )
+                            {mat.bulk_unit && Number(mat.units_per_bulk || 1) > 1 && (
+                              <div className="text-[10.5px] text-slate-400 font-semibold whitespace-nowrap">
+                                1 {bulkUnitLabel} = {mat.units_per_bulk} {baseUnitLabel}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
 
-                      {/* 3-Tier Prices + Instant Inline Edit */}
-                      <td className="py-3 px-3">
+                      {/* Clean Single Active-Tier Price + Inline Edit */}
+                      <td className="py-3 px-3 whitespace-nowrap">
                         {isEditingPrice ? (
-                          <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 space-y-1.5 min-w-56">
+                          <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 space-y-1.5 min-w-52">
                             <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                               <label className="space-y-0.5">
                                 <span className="text-slate-500">{isKm ? "លក់រាយ" : "Retail"}</span>
@@ -539,11 +889,11 @@ export default function DepotMaterialsTab({
                                   onChange={(e) =>
                                     setPriceDraft({ ...priceDraft, retail: e.target.value })
                                   }
-                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                  className="w-full px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
                                 />
                               </label>
                               <label className="space-y-0.5">
-                                <span className="text-slate-500">{isKm ? "មេជាង" : "Contractor"}</span>
+                                <span className="text-slate-500">{isKm ? "មេជាង" : "Contr."}</span>
                                 <input
                                   type="number"
                                   step="any"
@@ -551,7 +901,7 @@ export default function DepotMaterialsTab({
                                   onChange={(e) =>
                                     setPriceDraft({ ...priceDraft, contractor: e.target.value })
                                   }
-                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                  className="w-full px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
                                 />
                               </label>
                               <label className="space-y-0.5">
@@ -563,11 +913,11 @@ export default function DepotMaterialsTab({
                                   onChange={(e) =>
                                     setPriceDraft({ ...priceDraft, cost: e.target.value })
                                   }
-                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                                  className="w-full px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
                                 />
                               </label>
                             </div>
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 onClick={() => setPriceEditId(null)}
@@ -592,21 +942,11 @@ export default function DepotMaterialsTab({
                             title={isKm ? "ចុចដើម្បីកែតម្លៃភ្លាមៗ" : "Click to edit prices inline"}
                             className="text-left group cursor-pointer rounded-xl p-1.5 -m-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                           >
-                            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                              <span>{fmt(mat.retail_price_usd)}</span>
-                              <span className="text-[10.5px] font-semibold text-slate-400">
-                                ({fmtKHR(mat.retail_price_usd)})
-                              </span>
+                            <div className="font-extrabold text-slate-900 dark:text-white tabular-nums">
+                              {fmt(activeBasePrice)}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2">
-                              <span className="font-semibold">
-                                {isKm ? "មេជាង" : "Contr"}: {fmt(mat.contractor_price_usd)}
-                              </span>
-                              {mat.bulk_unit && Number(mat.bulk_price_usd || 0) > 0 && (
-                                <span className="text-slate-400">
-                                  • 1 {mat.bulk_unit}: {fmt(mat.bulk_price_usd)}
-                                </span>
-                              )}
+                            <div className="text-[10.5px] font-semibold text-slate-400">
+                              {fmtKHR(activeBasePrice)}
                             </div>
                           </button>
                         )}
@@ -614,7 +954,7 @@ export default function DepotMaterialsTab({
 
                       {/* Live Stock + Quick +/- */}
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
                             disabled={savingRowId === mat.id}
@@ -624,7 +964,7 @@ export default function DepotMaterialsTab({
                             −
                           </button>
                           <span
-                            className={`px-2 py-0.5 rounded-lg text-xs font-extrabold ${
+                            className={`px-2 py-0.5 rounded-lg text-xs font-extrabold tabular-nums ${
                               health.status === "out"
                                 ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
                                 : health.status === "low"
@@ -632,7 +972,7 @@ export default function DepotMaterialsTab({
                                   : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
                             }`}
                           >
-                            {mat.stock_qty} {mat.base_unit}
+                            {mat.stock_qty} {baseUnitLabel}
                           </span>
                           <button
                             type="button"
@@ -644,8 +984,8 @@ export default function DepotMaterialsTab({
                           </button>
                         </div>
                         {bulkEquiv !== null && (
-                          <div className="text-[10.5px] text-slate-400 mt-0.5">
-                            ≈ {bulkEquiv} {mat.bulk_unit}
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            ≈ {bulkEquiv} {bulkUnitLabel}
                           </div>
                         )}
                       </td>
@@ -660,7 +1000,7 @@ export default function DepotMaterialsTab({
                               setLabelsOpen(true);
                             }}
                             title={isKm ? "បោះពុម្ពស្លាកបាកូដ" : "Print Barcode Label"}
-                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                           >
                             <FiTag size={14} />
                           </button>
@@ -671,7 +1011,7 @@ export default function DepotMaterialsTab({
                               setStockInOpen(true);
                             }}
                             title={isKm ? "ទទួលស្តុកចូល" : "Receive Stock"}
-                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                           >
                             <FiTruck size={14} />
                           </button>
@@ -682,7 +1022,7 @@ export default function DepotMaterialsTab({
                               setFormOpen(true);
                             }}
                             title={isKm ? "កែប្រែ" : "Edit"}
-                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                           >
                             <FiEdit2 size={14} />
                           </button>
@@ -700,7 +1040,7 @@ export default function DepotMaterialsTab({
                                   setFormOpen(true);
                                 }}
                                 title={isKm ? "ចម្លងបន្ថែម" : "Duplicate"}
-                                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 cursor-pointer"
                               >
                                 <FiCopy size={14} />
                               </button>
@@ -708,7 +1048,7 @@ export default function DepotMaterialsTab({
                                 type="button"
                                 onClick={() => setDeletingMat(mat)}
                                 title={isKm ? "លុបចេញ" : "Delete"}
-                                className="p-2 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-600 dark:bg-slate-800 dark:hover:bg-rose-500/20 dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-600 dark:bg-slate-800 dark:hover:bg-rose-500/20 dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer"
                               >
                                 <FiTrash2 size={14} />
                               </button>
@@ -729,7 +1069,7 @@ export default function DepotMaterialsTab({
               </tbody>
             </table>
           </div>
-        </div>
+        </>
       )}
 
       {/* Material Add / Edit Modal */}
@@ -811,6 +1151,20 @@ export default function DepotMaterialsTab({
           <DepotStocktakeModal
             open={stocktakeOpen}
             onClose={() => setStocktakeOpen(false)}
+            materials={materials}
+            actorEmail={actorEmail}
+            onSuccess={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Bulk Price Update by Category Modal */}
+      {bulkPriceOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <DepotBulkPriceModal
+            open={bulkPriceOpen}
+            onClose={() => setBulkPriceOpen(false)}
             materials={materials}
             actorEmail={actorEmail}
             onSuccess={() => onReload?.(true)}
