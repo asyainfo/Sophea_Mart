@@ -178,8 +178,8 @@ export default function BarcodeLabelPrinter({ open, onClose, products = [] }) {
         new CustomEvent("global-toast", {
           detail: {
             message: isKm
-              ? `🖨️ បានបោះពុម្ពស្លាកបាកូដ ${expandedLabels.length} តាម Bluetooth!`
-              : `🖨️ Printed ${expandedLabels.length} barcode label(s) via Bluetooth!`,
+              ? `បានបោះពុម្ពស្លាកបាកូដ ${expandedLabels.length} តាម Bluetooth!`
+              : `Printed ${expandedLabels.length} barcode label(s) via Bluetooth!`,
             type: "success",
           },
         }),

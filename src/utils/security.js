@@ -40,6 +40,28 @@ export function sanitizeCsvCell(value) {
   return `"${needsEscape ? `'${str}` : str}"`;
 }
 
+// Cross-browser safe file download (attaches anchor to DOM for Safari/iOS/Firefox reliability)
+export function downloadBlobFile(blob, filename) {
+  if (!blob || typeof document === "undefined") return false;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = String(filename || "download");
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      if (a.parentNode) a.parentNode.removeChild(a);
+    } catch {
+      // ignore
+    }
+    URL.revokeObjectURL(url);
+  }, 1500);
+  return true;
+}
+
 // Lightweight local session audit trail (non-sensitive operational log)
 const AUDIT_KEY = "sophea_admin_audit_v2";
 const MAX_AUDIT_ITEMS = 60;

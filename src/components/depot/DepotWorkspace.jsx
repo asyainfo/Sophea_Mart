@@ -2,12 +2,12 @@ import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } fro
 import { useTranslation } from "react-i18next";
 import { FiDatabase, FiRefreshCw, FiLoader } from "react-icons/fi";
 import Button from "../ui/Button";
-import DepotMaterialsTab from "./DepotMaterialsTab";
-import DepotInvoicesTab from "./DepotInvoicesTab";
-import DepotContractorsTab from "./DepotContractorsTab";
-import DepotReportsTab from "./DepotReportsTab";
-import DepotSettingsTab from "./DepotSettingsTab";
 
+const DepotMaterialsTab = lazy(() => import("./DepotMaterialsTab"));
+const DepotInvoicesTab = lazy(() => import("./DepotInvoicesTab"));
+const DepotContractorsTab = lazy(() => import("./DepotContractorsTab"));
+const DepotReportsTab = lazy(() => import("./DepotReportsTab"));
+const DepotSettingsTab = lazy(() => import("./DepotSettingsTab"));
 const DepotPosTab = lazy(() => import("./DepotPosTab"));
 const DepotCreditBookTab = lazy(() => import("./DepotCreditBookTab"));
 const DepotCommandPalette = lazy(() => import("./DepotCommandPalette"));
@@ -33,6 +33,7 @@ export default function DepotWorkspace({
   refreshSignal = 0,
   paletteSignal = 0,
   onBadgesChange,
+  onOpenOwnerDashboard,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
@@ -236,26 +237,27 @@ export default function DepotWorkspace({
     );
   }
 
+  const tabFallback = (
+    <div className="flex items-center justify-center py-16 text-slate-500">
+      <FiLoader className="animate-spin" size={24} />
+    </div>
+  );
+
   return (
-    <>
+    <Suspense fallback={tabFallback}>
       {resolvedTab === "depot_pos" && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center py-16 text-slate-500">
-              <FiLoader className="animate-spin" size={24} />
-            </div>
-          }
-        >
-          <DepotPosTab
-            materials={state.materials}
-            customers={state.customers}
-            deliveryZones={state.deliveryZones}
-            depotSettings={state.depotSettings}
-            actorEmail={actorEmail}
-            onReload={loadDepotData}
-            triggerToast={triggerToast}
-          />
-        </Suspense>
+        <DepotPosTab
+          materials={state.materials}
+          customers={state.customers}
+          orders={state.orders}
+          payments={state.payments}
+          expenses={state.expenses}
+          deliveryZones={state.deliveryZones}
+          depotSettings={state.depotSettings}
+          actorEmail={actorEmail}
+          onReload={loadDepotData}
+          triggerToast={triggerToast}
+        />
       )}
       {resolvedTab === "materials" && (
         <DepotMaterialsTab
@@ -284,24 +286,16 @@ export default function DepotWorkspace({
         />
       )}
       {resolvedTab === "depot_credits" && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center py-16 text-slate-500">
-              <FiLoader className="animate-spin" size={24} />
-            </div>
-          }
-        >
-          <DepotCreditBookTab
-            customers={state.customers}
-            orders={state.orders}
-            payments={state.payments}
-            depotSettings={state.depotSettings}
-            isAdmin={isAdmin}
-            actorEmail={actorEmail}
-            onReload={loadDepotData}
-            triggerToast={triggerToast}
-          />
-        </Suspense>
+        <DepotCreditBookTab
+          customers={state.customers}
+          orders={state.orders}
+          payments={state.payments}
+          depotSettings={state.depotSettings}
+          isAdmin={isAdmin}
+          actorEmail={actorEmail}
+          onReload={loadDepotData}
+          triggerToast={triggerToast}
+        />
       )}
       {resolvedTab === "contractors" && (
         <DepotContractorsTab
@@ -327,6 +321,7 @@ export default function DepotWorkspace({
           depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
+          onOpenOwnerDashboard={onOpenOwnerDashboard}
           onReload={loadDepotData}
           triggerToast={triggerToast}
         />
@@ -348,18 +343,16 @@ export default function DepotWorkspace({
         />
       )}
       {paletteOpen && (
-        <Suspense fallback={null}>
-          <DepotCommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            materials={state.materials}
-            customers={state.customers}
-            orders={state.orders}
-            payments={state.payments}
-            onSelectTab={onSelectTab}
-          />
-        </Suspense>
+        <DepotCommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          materials={state.materials}
+          customers={state.customers}
+          orders={state.orders}
+          payments={state.payments}
+          onSelectTab={onSelectTab}
+        />
       )}
-    </>
+    </Suspense>
   );
 }

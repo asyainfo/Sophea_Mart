@@ -87,8 +87,8 @@ export default function DepotStocktakeModal({
       }
       triggerToast?.(
         isKm
-          ? `✅ បានកែតម្រូវស្តុកឃ្លាំងជាក់ស្តែង ${updatedCount} មុខរួចរាល់!`
-          : `✅ Applied physical yard count for ${updatedCount} material(s)!`,
+          ? `បានកែតម្រូវស្តុកឃ្លាំងជាក់ស្តែង ${updatedCount} មុខរួចរាល់!`
+          : `Applied physical yard count for ${updatedCount} material(s)!`,
         "success",
       );
       onSuccess?.();

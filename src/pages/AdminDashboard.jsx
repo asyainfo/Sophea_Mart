@@ -38,6 +38,10 @@ const SupplierRestockModal = lazy(() => import("../components/admin/SupplierRest
 const ShiftManagerModal = lazy(() => import("../components/admin/ShiftManagerModal"));
 const StockReceiveModal = lazy(() => import("../components/admin/StockReceiveModal"));
 const StocktakeModal = lazy(() => import("../components/admin/StocktakeModal"));
+const MartExpiryMarkdownModal = lazy(() => import("../components/admin/MartExpiryMarkdownModal"));
+const OwnerCombinedDashboardModal = lazy(
+  () => import("../components/admin/OwnerCombinedDashboardModal"),
+);
 const DepotWorkspace = lazy(() => import("../components/depot/DepotWorkspace"));
 
 const WORKSPACE_STORAGE_KEY = "sophea_active_workspace_v1";
@@ -121,6 +125,8 @@ export default function AdminDashboard() {
   const [activeShift, setActiveShift] = useState(null);
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [expiryAssistantOpen, setExpiryAssistantOpen] = useState(false);
+  const [ownerDashboardOpen, setOwnerDashboardOpen] = useState(false);
   const [exchangeRate, setExchangeRate] = useState(() => loadLocalExchangeRate());
   const [khqrConfig, setKhqrConfig] = useState(() => loadLocalKhqrConfig());
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
@@ -1102,6 +1108,7 @@ export default function AdminDashboard() {
             refreshSignal={depotRefreshSignal}
             paletteSignal={depotPaletteSignal}
             onBadgesChange={setDepotBadges}
+            onOpenOwnerDashboard={isAdmin ? () => setOwnerDashboardOpen(true) : undefined}
             triggerToast={triggerGlobalToast}
           />
         </Suspense>
@@ -1122,7 +1129,9 @@ export default function AdminDashboard() {
             restockOpen ||
             shiftOpen ||
             receiveOpen ||
-            stocktakeOpen
+            stocktakeOpen ||
+            expiryAssistantOpen ||
+            ownerDashboardOpen
           }
           onAddNew={() => {
             setEditingProduct(null);
@@ -1148,6 +1157,7 @@ export default function AdminDashboard() {
           onOpenRestockList={() => setRestockOpen(true)}
           onOpenReceiveStock={() => setReceiveOpen(true)}
           onOpenStocktake={() => setStocktakeOpen(true)}
+          onOpenExpiryAssistant={isAdmin ? () => setExpiryAssistantOpen(true) : undefined}
           onDelete={handleDeleteProduct}
           onToggleStock={handleToggleStock}
           onQuickStockChange={handleQuickStockChange}
@@ -1180,6 +1190,8 @@ export default function AdminDashboard() {
             onInspectProduct={(p) => setInspectedProduct(p)}
             onGoToProducts={() => setTab("products")}
             onOpenDailyClosing={() => setDailyClosingOpen(true)}
+            onOpenExpiryAssistant={isAdmin ? () => setExpiryAssistantOpen(true) : undefined}
+            onOpenOwnerDashboard={isAdmin ? () => setOwnerDashboardOpen(true) : undefined}
           />
         )}
 
@@ -1294,6 +1306,7 @@ export default function AdminDashboard() {
             userEmail={user?.email}
             userRole={profile?.role}
             syncMode={syncMode}
+            products={dbProducts}
             productsCount={dbProducts.length}
             onResyncCatalog={async () => {
               await adminApi.clearCache();
@@ -1429,6 +1442,34 @@ export default function AdminDashboard() {
             onClose={() => setStocktakeOpen(false)}
             products={dbProducts}
             user={user}
+            triggerToast={triggerGlobalToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy Sophea Mart Expiry & Slow-Mover Clearance Assistant */}
+      {expiryAssistantOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <MartExpiryMarkdownModal
+            open={expiryAssistantOpen}
+            onClose={() => setExpiryAssistantOpen(false)}
+            products={dbProducts}
+            actorEmail={user?.email || ""}
+            onApplied={async () => {
+              await syncProductsDelta?.();
+            }}
+            triggerToast={triggerGlobalToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy Owner Combined Executive Dashboard (Mart + Depot) */}
+      {ownerDashboardOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <OwnerCombinedDashboardModal
+            open={ownerDashboardOpen}
+            onClose={() => setOwnerDashboardOpen(false)}
+            martProducts={dbProducts}
             triggerToast={triggerGlobalToast}
           />
         </Suspense>

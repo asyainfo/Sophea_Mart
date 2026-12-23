@@ -87,8 +87,8 @@ export default function StorageAuditModal({ open, onClose, triggerToast }) {
       if (error) throw error;
       triggerToast?.(
         isKm
-          ? `✅ បានលុបរូបភាពដែលមិនប្រើចំនួន ${deletedCount} (${formatBytes(selectedBytes)})`
-          : `✅ Removed ${deletedCount} unused file(s), freed ${formatBytes(selectedBytes)}`,
+          ? `បានលុបរូបភាពដែលមិនប្រើចំនួន ${deletedCount} (${formatBytes(selectedBytes)})`
+          : `Removed ${deletedCount} unused file(s), freed ${formatBytes(selectedBytes)}`,
         "success",
       );
       setConfirmOpen(false);

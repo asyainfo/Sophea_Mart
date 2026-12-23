@@ -12,6 +12,8 @@ import {
   FiArrowRight,
   FiClock,
   FiFileText,
+  FiLayers,
+  FiPercent,
 } from "react-icons/fi";
 import {
   AreaChart,
@@ -46,6 +48,8 @@ export default function OverviewTab({
   onInspectProduct,
   onGoToProducts,
   onOpenDailyClosing,
+  onOpenExpiryAssistant,
+  onOpenOwnerDashboard,
 }) {
   const { t, i18n } = useTranslation();
   const { isDark } = useTheme();
@@ -155,12 +159,26 @@ export default function OverviewTab({
                 revenue: fmt(todayRevenue),
               })}`}
         </div>
-        {onOpenDailyClosing && (
-          <Button small variant="primary" onClick={onOpenDailyClosing}>
-            <FiFileText size={14} />{" "}
-            {t("admin.overview.daily_closing_btn", "Daily Closing Report")}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && onOpenOwnerDashboard && (
+            <Button small variant="secondary" onClick={onOpenOwnerDashboard}>
+              <FiLayers size={14} />{" "}
+              {lang.startsWith("km") ? "សរុប ២ ហាង (ម៉ាត + ដេប៉ូ)" : "Mart + Depot Brief"}
+            </Button>
+          )}
+          {isAdmin && onOpenExpiryAssistant && (
+            <Button small variant="secondary" onClick={onOpenExpiryAssistant}>
+              <FiPercent size={14} className="text-amber-600 dark:text-amber-400" />{" "}
+              {lang.startsWith("km") ? "បញ្ចុះតម្លៃជិតផុតកំណត់" : "Clearance Assistant"}
+            </Button>
+          )}
+          {onOpenDailyClosing && (
+            <Button small variant="primary" onClick={onOpenDailyClosing}>
+              <FiFileText size={14} />{" "}
+              {t("admin.overview.daily_closing_btn", "Daily Closing Report")}
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* KPI Grid */}
@@ -341,10 +359,22 @@ export default function OverviewTab({
 
           {expiringProducts.length > 0 && (
             <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1.5 mb-2.5">
-                <FiClock size={13} />{" "}
-                {t("admin.overview.expiry_watchlist", "Expiry Watchlist (≤30d / Expired)")}
-              </h4>
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                  <FiClock size={13} />{" "}
+                  {t("admin.overview.expiry_watchlist", "Expiry Watchlist (≤30d / Expired)")}
+                </h4>
+                {isAdmin && onOpenExpiryAssistant && (
+                  <button
+                    type="button"
+                    onClick={onOpenExpiryAssistant}
+                    className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <FiPercent size={11} />{" "}
+                    {lang.startsWith("km") ? "បញ្ចុះតម្លៃរហ័ស" : "Quick Markdown"}
+                  </button>
+                )}
+              </div>
               <div className="space-y-2">
                 {expiringProducts.map(({ product: p, exp }) => (
                   <button

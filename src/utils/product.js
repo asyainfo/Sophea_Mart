@@ -129,3 +129,116 @@ export function formatCambodiaDateTime(dateInput, lang = "en") {
     return "";
   }
 }
+
+/**
+ * Compute a clean retail clearance price after applying a percentage discount.
+ * Rounds down/nearest to `step` (default $0.05) so cashier prices stay clean in USD & KHR.
+ */
+export function computeClearancePrice(currentPrice, discountPct, step = 0.05) {
+  const price = Math.max(0, Number(currentPrice || 0));
+  const pct = Math.min(90, Math.max(0, Number(discountPct || 0)));
+  if (price <= 0) return 0;
+  const raw = price * (1 - pct / 100);
+  const safeStep = Number(step) > 0 ? Number(step) : 0.01;
+  const rounded = Math.round(raw / safeStep) * safeStep;
+  return Math.max(0.05, Math.round(rounded * 100) / 100);
+}
+
+/**
+ * Categorize Sophea Mart products into actionable clearance buckets:
+ *  - expired: expiry_date <= today (should be hidden from active POS/catalog immediately)
+ *  - urgent7d: expiring within 1..7 days (recommend -30% to -50% fast markdown)
+ *  - soon30d: expiring within 8..30 days (recommend -15% to -25% markdown)
+ *  - slowMovers: visible products with stock >= slowStockThreshold and 0 sales in recent 30 days
+ */
+export function computeMartExpiryAndSlowMovers({
+  products = [],
+  recentSoldProductIds = null,
+  slowStockThreshold = 10,
+} = {}) {
+  const soldSet =
+    recentSoldProductIds instanceof Set
+      ? recentSoldProductIds
+      : new Set(Array.isArray(recentSoldProductIds) ? recentSoldProductIds : []);
+  const hasSalesLookup = recentSoldProductIds !== null && recentSoldProductIds !== undefined;
+
+  const expired = [];
+  const urgent7d = [];
+  const soon30d = [];
+  const slowMovers = [];
+
+  for (const p of products || []) {
+    if (!p) continue;
+    const stock = Math.max(0, Number(p.stock ?? 0) || 0);
+    const isVisible = p.in_stock !== false;
+    const exp = getExpiryHealth(p.expiry_date);
+    const price = Number(p.price || 0);
+    const cost = Number(p.cost_price || 0);
+    const stockValueUsd = Math.round(stock * (cost > 0 ? cost : price) * 100) / 100;
+
+    if (exp.hasExpiry && exp.status === "expired") {
+      expired.push({
+        ...p,
+        expiryHealth: exp,
+        stockValueUsd,
+        suggestedDiscountPct: 50,
+      });
+      continue;
+    }
+
+    if (exp.hasExpiry && exp.status === "soon") {
+      if (exp.daysLeft <= 7) {
+        urgent7d.push({
+          ...p,
+          expiryHealth: exp,
+          stockValueUsd,
+          suggestedDiscountPct: 30,
+        });
+      } else {
+        soon30d.push({
+          ...p,
+          expiryHealth: exp,
+          stockValueUsd,
+          suggestedDiscountPct: 15,
+        });
+      }
+      continue;
+    }
+
+    if (
+      hasSalesLookup &&
+      isVisible &&
+      stock >= Math.max(1, Number(slowStockThreshold || 10)) &&
+      !soldSet.has(String(p.id)) &&
+      !soldSet.has(Number(p.id))
+    ) {
+      slowMovers.push({
+        ...p,
+        expiryHealth: exp,
+        stockValueUsd,
+        suggestedDiscountPct: 15,
+      });
+    }
+  }
+
+  expired.sort((a, b) => (a.expiryHealth.daysLeft ?? 0) - (b.expiryHealth.daysLeft ?? 0));
+  urgent7d.sort((a, b) => (a.expiryHealth.daysLeft ?? 0) - (b.expiryHealth.daysLeft ?? 0));
+  soon30d.sort((a, b) => (a.expiryHealth.daysLeft ?? 0) - (b.expiryHealth.daysLeft ?? 0));
+  slowMovers.sort((a, b) => b.stockValueUsd - a.stockValueUsd);
+
+  const expiringSoon = [...urgent7d, ...soon30d];
+  const atRiskValueUsd =
+    Math.round(
+      [...expired, ...expiringSoon].reduce((sum, item) => sum + item.stockValueUsd, 0) * 100,
+    ) / 100;
+
+  return {
+    expired,
+    urgent7d,
+    soon30d,
+    expiringSoon,
+    slowMovers,
+    atRiskValueUsd,
+    actionableCount: expired.length + expiringSoon.length,
+  };
+}

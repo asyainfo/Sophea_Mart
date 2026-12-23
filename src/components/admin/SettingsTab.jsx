@@ -22,6 +22,8 @@ import {
   FiBluetooth,
   FiSend,
   FiShare2,
+  FiDownload,
+  FiAlertTriangle,
 } from "react-icons/fi";
 import { QRCodeSVG } from "qrcode.react";
 import Button from "../ui/Button";
@@ -43,11 +45,17 @@ import {
 } from "../../utils/thermalPrinter";
 import { supabase } from "../../services/supabase";
 import { analyticsApi } from "../../services/analyticsApi";
+import { depotApi } from "../../services/depotApi";
+import {
+  exportCombinedSystemBackup,
+  getBackupReminderStatus,
+} from "../../utils/backupPrefs";
 
 const SecurityMfaModal = lazy(() => import("./SecurityMfaModal"));
 const StaffManagerModal = lazy(() => import("./StaffManagerModal"));
 const AuditHistoryModal = lazy(() => import("./AuditHistoryModal"));
 const StorageAuditModal = lazy(() => import("./StorageAuditModal"));
+const SystemMaintenanceModal = lazy(() => import("./SystemMaintenanceModal"));
 
 function getFriendlyActivityMeta(action = "", t) {
   if (action === "product.stock") {
@@ -114,6 +122,7 @@ export default function SettingsTab({
   userEmail,
   userRole,
   syncMode = "synced",
+  products = [],
   productsCount = 0,
   onResyncCatalog,
   onOpenDailyClosing,
@@ -130,6 +139,7 @@ export default function SettingsTab({
   const [staffModalOpen, setStaffModalOpen] = useState(false);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [storageAuditOpen, setStorageAuditOpen] = useState(false);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [mfaEnabled, setMfaEnabled] = useState(false);
   const [resyncing, setResyncing] = useState(false);
   const [rateInput, setRateInput] = useState(() => String(exchangeRate || 4000));
@@ -147,6 +157,48 @@ export default function SettingsTab({
   const [printerStatus, setPrinterStatus] = useState(() => getPrinterStatus());
   const [printerBusy, setPrinterBusy] = useState(false);
   const [testingTelegram, setTestingTelegram] = useState(false);
+  const [backupStatus, setBackupStatus] = useState(() => getBackupReminderStatus());
+  const [exportingBackup, setExportingBackup] = useState(false);
+
+  useEffect(() => {
+    const syncBackup = () => setBackupStatus(getBackupReminderStatus());
+    window.addEventListener("sophea-backup-updated", syncBackup);
+    return () => window.removeEventListener("sophea-backup-updated", syncBackup);
+  }, []);
+
+  const handleExportCombinedBackup = async () => {
+    if (exportingBackup) return;
+    setExportingBackup(true);
+    try {
+      const [ordersRes, creditsRes, depotRes] = await Promise.all([
+        supabase
+          .from("Orders")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(1000),
+        supabase.from("customer_credits").select("*").limit(500),
+        depotApi.fetchAll(false).catch(() => ({})),
+      ]);
+      const payload = exportCombinedSystemBackup({
+        martProducts: products || [],
+        martOrders: Array.isArray(ordersRes.data) ? ordersRes.data : [],
+        martCredits: Array.isArray(creditsRes.data) ? creditsRes.data : [],
+        depotData: depotRes || {},
+        exchangeRate: Number(exchangeRate || 4000),
+      });
+      setBackupStatus(getBackupReminderStatus());
+      triggerToast?.(
+        isKm
+          ? `បានទាញយកឯកសារ Backup រួម (Mart ${payload.counts.mart_products} + Depot ${payload.counts.depot_materials} មុខ)!`
+          : `Exported combined backup (${payload.counts.mart_products} Mart + ${payload.counts.depot_materials} Depot items)!`,
+        "success",
+      );
+    } catch (err) {
+      triggerToast?.(err?.message || "Backup export failed", "error");
+    } finally {
+      setExportingBackup(false);
+    }
+  };
 
   const handleTestTelegram = async () => {
     if (testingTelegram) return;
@@ -166,8 +218,8 @@ export default function SettingsTab({
       triggerToast?.(
         res.ok
           ? isKm
-            ? "✅ ភ្ជាប់ Telegram ជោគជ័យ! សូមពិនិត្យសារក្នុង Telegram ។"
-            : "✅ Telegram test message delivered!"
+            ? "ភ្ជាប់ Telegram ជោគជ័យ! សូមពិនិត្យសារក្នុង Telegram ។"
+            : "Telegram test message delivered!"
           : isKm
             ? `មិនអាចផ្ញើ Telegram៖ ${res.error || "សូមពិនិត្យ Vercel Env"}`
             : `Telegram failed: ${res.error || "Check Vercel server env vars"}`,
@@ -198,8 +250,8 @@ export default function SettingsTab({
         Number(data?.deleted_logs || 0) + Number(data?.deleted_tombstones || 0);
       triggerToast?.(
         isKm
-          ? `✅ បានសម្អាតកំណត់ត្រាចាស់ៗ (>៩០ ថ្ងៃ) ចំនួន ${totalDeleted}`
-          : `✅ Pruned ${totalDeleted} old audit/tombstone record(s) (>90 days)`,
+          ? `បានសម្អាតកំណត់ត្រាចាស់ៗ (>៩០ ថ្ងៃ) ចំនួន ${totalDeleted}`
+          : `Pruned ${totalDeleted} old audit/tombstone record(s) (>90 days)`,
         "success",
       );
       loadStorageHealth();
@@ -283,8 +335,8 @@ export default function SettingsTab({
       }));
       triggerToast?.(
         isKm
-          ? `✅ ទាញបាន Bakong ID: ${parsed.bakong_account_id} — សូមចុច 'រក្សាទុក'`
-          : `✅ Extracted Bakong ID: ${parsed.bakong_account_id} — click Save to apply`,
+          ? `ទាញបាន Bakong ID: ${parsed.bakong_account_id} — សូមចុច 'រក្សាទុក'`
+          : `Extracted Bakong ID: ${parsed.bakong_account_id} — click Save to apply`,
         "success",
       );
     } catch (err) {
@@ -357,8 +409,8 @@ export default function SettingsTab({
       const next = await connectBluetoothPrinter();
       triggerToast?.(
         isKm
-          ? `✅ បានភ្ជាប់ម៉ាស៊ីនបោះពុម្ព៖ ${next.deviceName}`
-          : `✅ Connected thermal printer: ${next.deviceName}`,
+          ? `បានភ្ជាប់ម៉ាស៊ីនបោះពុម្ព៖ ${next.deviceName}`
+          : `Connected thermal printer: ${next.deviceName}`,
         "success",
       );
     } catch (err) {
@@ -377,8 +429,8 @@ export default function SettingsTab({
       const next = await connectSerialPrinter(printerPrefs.serialBaudRate);
       triggerToast?.(
         isKm
-          ? `✅ បានភ្ជាប់ម៉ាស៊ីន Serial/USB៖ ${next.deviceName}`
-          : `✅ Connected serial printer: ${next.deviceName}`,
+          ? `បានភ្ជាប់ម៉ាស៊ីន Serial/USB៖ ${next.deviceName}`
+          : `Connected serial printer: ${next.deviceName}`,
         "success",
       );
     } catch (err) {
@@ -396,7 +448,7 @@ export default function SettingsTab({
     try {
       await printTestBluetoothReceipt(printerPrefs.paperWidth);
       triggerToast?.(
-        isKm ? "🖨️ បានបោះពុម្ពសាកល្បងតាម Bluetooth!" : "🖨️ Test receipt sent to Bluetooth printer!",
+        isKm ? "បានបោះពុម្ពសាកល្បងតាម Bluetooth!" : "Test receipt sent to Bluetooth printer!",
         "success",
       );
     } catch (err) {
@@ -637,6 +689,56 @@ export default function SettingsTab({
             </div>
           </div>
         )}
+
+        {/* 30-Day Combined Full Backup Card (Mart + Depot JSON) */}
+        <div
+          className={`mt-4 p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+            backupStatus.isDue
+              ? "bg-amber-50/80 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30"
+              : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800"
+          }`}
+        >
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+              {backupStatus.isDue ? (
+                <FiAlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              ) : (
+                <FiCheckCircle size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              )}
+              {backupStatus.neverBackedUp
+                ? isKm
+                  ? "បម្រុងទុកទិន្នន័យរួមប្រចាំខែ (Sophea Mart + ដេប៉ូ សុខលាង)"
+                  : "Monthly Combined Backup (Sophea Mart + Sokleang Depot)"
+                : backupStatus.isDue
+                  ? isKm
+                    ? `ដល់ពេល Backup ប្រចាំខែហើយ (${backupStatus.daysSinceBackup} ថ្ងៃកន្លងផុត)`
+                    : `Monthly Backup Due (${backupStatus.daysSinceBackup} days since last backup)`
+                  : isKm
+                    ? `បាន Backup រួមចុងក្រោយ៖ ${backupStatus.lastBackupAt.slice(0, 10)} (${backupStatus.daysSinceBackup} ថ្ងៃមុន)`
+                    : `Last Combined Backup: ${backupStatus.lastBackupAt.slice(0, 10)} (${backupStatus.daysSinceBackup}d ago)`}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isKm
+                ? "ទាញយកទិន្នន័យទាំង ២ ហាងចូលឯកសារ JSON តែមួយ រក្សាទុកក្នុងទូរស័ព្ទ ឬកុំព្យូទ័រ (ឥតគិតថ្លៃ)"
+                : "Downloads 1 offline JSON archive of both Mart & Depot — zero Supabase storage used"}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button small variant="secondary" onClick={() => setMaintenanceOpen(true)}>
+              <FiHardDrive size={13} />{" "}
+              {isKm ? "ពិនិត្យ Backup & ប័ណ្ណសារ" : "Verify & Archive"}
+            </Button>
+            <Button
+              small
+              variant="secondary"
+              loading={exportingBackup}
+              onClick={handleExportCombinedBackup}
+            >
+              <FiDownload size={13} />{" "}
+              {isKm ? "ទាញយក Backup រួម (JSON)" : "Export Combined JSON"}
+            </Button>
+          </div>
+        </div>
       </div>
 
       {/* Store Configuration */}
@@ -847,17 +949,22 @@ export default function SettingsTab({
                 : "Thermal Receipt & Barcode Printer (Bluetooth / USB)"}
             </div>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 ${
                 printerStatus.connected
                   ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
                   : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
               }`}
             >
-              {printerStatus.connected
-                ? `🟢 ${printerStatus.deviceName}`
-                : isKm
-                  ? "មិនទាន់ភ្ជាប់ផ្ទាល់ (ប្រើ OS Print)"
-                  : "Not directly paired (System Print Ready)"}
+              {printerStatus.connected ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  <span>{printerStatus.deviceName}</span>
+                </>
+              ) : isKm ? (
+                "មិនទាន់ភ្ជាប់ផ្ទាល់ (ប្រើ OS Print)"
+              ) : (
+                "Not directly paired (System Print Ready)"
+              )}
             </span>
           </div>
 
@@ -1116,6 +1223,17 @@ export default function SettingsTab({
           <StorageAuditModal
             open={storageAuditOpen}
             onClose={() => setStorageAuditOpen(false)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {maintenanceOpen && (
+        <Suspense fallback={null}>
+          <SystemMaintenanceModal
+            open={maintenanceOpen}
+            onClose={() => setMaintenanceOpen(false)}
+            actorEmail={userEmail || ""}
             triggerToast={triggerToast}
           />
         </Suspense>

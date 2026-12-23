@@ -99,8 +99,8 @@ export default function DepotReturnModal({
       });
       triggerToast?.(
         isKm
-          ? `✅ បានទទួលសម្ភារៈសងចូលស្តុក (-${fmt(data.plan.totalCreditUsd)}) រួចរាល់!`
-          : `✅ Returned & restocked items (-${fmt(data.plan.totalCreditUsd)})!`,
+          ? `បានទទួលសម្ភារៈសងចូលស្តុក (-${fmt(data.plan.totalCreditUsd)}) រួចរាល់!`
+          : `Returned & restocked items (-${fmt(data.plan.totalCreditUsd)})!`,
         "success",
       );
       onSuccess?.(data.order);

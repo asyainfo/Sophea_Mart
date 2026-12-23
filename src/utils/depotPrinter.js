@@ -3333,3 +3333,213 @@ export function formatDriverCodClosingTelegram(
   }
   return lines.join("\n");
 }
+
+// ============================================================================
+// DEPOT SHIFT DRAWER HANDOVER & OWNER COMBINED (MART + DEPOT) BRIEF
+// ============================================================================
+
+export function printDepotShiftHandoverSlip(shiftRecord, depotSettings = null) {
+  if (!shiftRecord) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const variance = round2(Number(shiftRecord.variance_usd || 0));
+  const varianceLabel =
+    Math.abs(variance) < 0.01
+      ? "ត្រូវគ្នា ($0.00)"
+      : `${variance > 0 ? "+" : "-"}${fmt(Math.abs(variance))} (${variance > 0 ? "លើស" : "ខ្វះ"})`;
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        </div>
+        <div>
+          <div class="doc-title">បង្កាន់ដៃបិទវេនថតលុយ / SHIFT CLOSE</div>
+          <div class="sub" style="text-align:right;">#${escapePrintHtml(shiftRecord.id || "")}</div>
+        </div>
+      </div>
+      <div class="meta-grid">
+        <div>
+          <div><strong>បុគ្គលិក៖</strong> ${escapePrintHtml(shiftRecord.cashier_name || "-")}</div>
+          <div><strong>ម៉ោងបើកវេន៖</strong> ${escapePrintHtml(formatCambodiaDateTime(shiftRecord.opened_at, "en"))}</div>
+        </div>
+        <div>
+          <div><strong>ម៉ោងបិទវេន៖</strong> ${escapePrintHtml(formatCambodiaDateTime(shiftRecord.closed_at || new Date().toISOString(), "en"))}</div>
+          <div><strong>វិក្កយបត្រក្នុងវេន៖</strong> ${Number(shiftRecord.orders_count || 0)}</div>
+        </div>
+      </div>
+      <table>
+        <tbody>
+          <tr><td>ប្រាក់បម្រុងបើកថត (Opening Float)</td><td class="num"><strong>${escapePrintHtml(fmt(shiftRecord.opening_float_usd || 0))}</strong></td></tr>
+          <tr><td>សាច់ប្រាក់ប្រមូលបាន (Cash In)</td><td class="num"><strong>+${escapePrintHtml(fmt(shiftRecord.cash_collected_usd || 0))}</strong></td></tr>
+          <tr><td>ចំណាយសាច់ប្រាក់ក្នុងវេន (Cash Expenses)</td><td class="num"><strong>-${escapePrintHtml(fmt(shiftRecord.expenses_usd || 0))}</strong></td></tr>
+          <tr><td><strong>សាច់ប្រាក់ត្រូវមានក្នុងថត (Expected Cash)</strong></td><td class="num"><strong>${escapePrintHtml(fmt(shiftRecord.expected_cash_usd || 0))}</strong></td></tr>
+          <tr><td><strong>សាច់ប្រាក់រាប់ជាក់ស្តែង (Counted USD + KHR)</strong></td><td class="num"><strong>${escapePrintHtml(fmt(shiftRecord.counted_total_usd || 0))} (${escapePrintHtml(fmtKHR(shiftRecord.counted_total_usd || 0, rate))})</strong></td></tr>
+          <tr><td><strong>ភាពខុសគ្នា (Over / Short)</strong></td><td class="num"><strong>${escapePrintHtml(varianceLabel)}</strong></td></tr>
+          <tr><td>ទទួលតាម ABA / KHQR (ផ្ទៀងផ្ទាត់ធនាគារ)</td><td class="num">${escapePrintHtml(fmt(shiftRecord.bank_collected_usd || 0))}</td></tr>
+        </tbody>
+      </table>
+      ${shiftRecord.notes ? `<div style="margin-top:8px;font-size:11px;"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml(shiftRecord.notes)}</div>` : ""}
+      <div class="sigs">
+        <div><div class="sig-line">អ្នកគិតលុយប្រចាំវេន</div></div>
+        <div></div>
+        <div><div class="sig-line">ម្ចាស់ដេប៉ូ / អ្នកទទួលប្រាក់</div></div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A5 portrait; margin: 8mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+export function formatDepotShiftClosingTelegram(shiftRecord, depotSettings = null) {
+  const info = getHeaderInfo(depotSettings);
+  const variance = round2(Number(shiftRecord?.variance_usd || 0));
+  const varianceText =
+    Math.abs(variance) < 0.01
+      ? "ត្រូវគ្នា ($0.00)"
+      : `${variance > 0 ? "+" : "-"}${fmt(Math.abs(variance))} (${variance > 0 ? "លើសប្រាក់" : "ខ្វះប្រាក់"})`;
+
+  const lines = [
+    `🏗️ <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — របាយការណ៍បិទវេនថតលុយ (${escTg(shiftRecord?.id || "")})</b>`,
+    `📞 ទូរស័ព្ទដេប៉ូ៖ ${escTg(info.phone)}`,
+    `👤 បុគ្គលិក៖ <b>${escTg(shiftRecord?.cashier_name || "បុគ្គលិក")}</b>`,
+    `🟢 បើកវេន៖ ${escTg(formatCambodiaDateTime(shiftRecord?.opened_at, "en"))}`,
+    `🔴 បិទវេន៖ ${escTg(formatCambodiaDateTime(shiftRecord?.closed_at || new Date().toISOString(), "en"))}`,
+    `----------------------------------------`,
+    `💵 បើកថត៖ ${fmt(shiftRecord?.opening_float_usd || 0)}`,
+    `💰 សាច់ប្រាក់ប្រមូលបាន៖ +${fmt(shiftRecord?.cash_collected_usd || 0)}`,
+    `💸 ចំណាយសាច់ប្រាក់ក្នុងវេន៖ -${fmt(shiftRecord?.expenses_usd || 0)}`,
+    `🏦 ABA / KHQR ក្នុងវេន៖ ${fmt(shiftRecord?.bank_collected_usd || 0)}`,
+    `----------------------------------------`,
+    `📦 ត្រូវមានក្នុងថត៖ <b>${fmt(shiftRecord?.expected_cash_usd || 0)}</b>`,
+    `🧮 រាប់ជាក់ស្តែង៖ <b>${fmt(shiftRecord?.counted_total_usd || 0)}</b>`,
+    `⚖️ ភាពខុសគ្នា៖ <b>${varianceText}</b>`,
+  ];
+  if (shiftRecord?.notes) lines.push(`📝 កំណត់ចំណាំ៖ ${escTg(shiftRecord.notes)}`);
+  return lines.join("\n");
+}
+
+export function printOwnerCombinedBrief(combined, { periodLabel = "", depotSettings = null } = {}) {
+  if (!combined) return;
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const c = combined.combined;
+  const m = combined.mart;
+  const d = combined.depot;
+
+  const html = `
+    <div class="doc">
+      <div class="head">
+        <div>
+          <div class="brand">SOPHEA MART + ${escapePrintHtml(info.nameEn)}</div>
+          <div class="sub">របាយការណ៍សង្ខេបរួមសម្រាប់ម្ចាស់អាជីវកម្ម (Owner Combined Brief)</div>
+        </div>
+        <div>
+          <div class="doc-title">COMBINED EXECUTIVE BRIEF</div>
+          <div class="sub" style="text-align:right;">${escapePrintHtml(periodLabel || combined.dateRef)}</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>សូចនាករហិរញ្ញវត្ថុ (Metric)</th>
+            <th class="num">Sophea Mart</th>
+            <th class="num">${escapePrintHtml(info.nameKm)}</th>
+            <th class="num">សរុបរួម (Combined)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>ការលក់ / វិក្កយបត្រសរុប</td>
+            <td class="num">${escapePrintHtml(fmt(m.revenueUsd))} (${m.ordersCount})</td>
+            <td class="num">${escapePrintHtml(fmt(d.salesUsd))} (${d.invoicesCount})</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.salesUsd))}</strong></td>
+          </tr>
+          <tr>
+            <td>ប្រាក់ប្រមូលបានពិតប្រាកដ (Cash + Bank)</td>
+            <td class="num">${escapePrintHtml(fmt(m.revenueUsd))}</td>
+            <td class="num">${escapePrintHtml(fmt(d.collectedUsd))}</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.cashInUsd))}</strong></td>
+          </tr>
+          <tr>
+            <td>សាច់ប្រាក់ / ABA KHQR</td>
+            <td class="num">${escapePrintHtml(fmt(m.cashUsd))} / ${escapePrintHtml(fmt(m.bankUsd))}</td>
+            <td class="num">${escapePrintHtml(fmt(d.cashUsd))} / ${escapePrintHtml(fmt(d.bankUsd))}</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.cashUsd))} / ${escapePrintHtml(fmt(c.bankUsd))}</strong></td>
+          </tr>
+          <tr>
+            <td>បំណុលអតិថិជនមិនទាន់សង (Receivables)</td>
+            <td class="num">${escapePrintHtml(fmt(m.receivablesUsd))}</td>
+            <td class="num">${escapePrintHtml(fmt(d.receivablesUsd))}</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.receivablesUsd))}</strong></td>
+          </tr>
+          <tr>
+            <td>បំណុលជំពាក់រោងចក្រ (Supplier Payables)</td>
+            <td class="num">—</td>
+            <td class="num">${escapePrintHtml(fmt(d.supplierPayableUsd))}</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.supplierPayableUsd))}</strong></td>
+          </tr>
+          <tr>
+            <td>តម្លៃស្តុកទំនិញសរុប (Inventory Assets)</td>
+            <td class="num">${escapePrintHtml(fmt(m.stockValueUsd))}</td>
+            <td class="num">${escapePrintHtml(fmt(d.stockValueUsd))}</td>
+            <td class="num"><strong>${escapePrintHtml(fmt(c.inventoryUsd))}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="totals">
+        <div class="t-row"><span>ចំណែកចំណូល (Mart / Depot)៖</span><span>${c.martSharePct}% / ${c.depotSharePct}%</span></div>
+        <div class="t-row due"><span>ប្រាក់ចូលសរុបទាំង ២ ហាង៖</span><span>${escapePrintHtml(fmt(c.cashInUsd))} (${escapePrintHtml(fmtKHR(c.cashInUsd, rate))})</span></div>
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 10mm; }",
+    bodyCss: BASE_DOC_CSS,
+    html,
+  });
+}
+
+export function formatOwnerCombinedBriefTelegram(
+  combined,
+  { periodLabel = "", depotSettings = null } = {},
+) {
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const c = combined?.combined || {};
+  const m = combined?.mart || {};
+  const d = combined?.depot || {};
+
+  return [
+    `📊 <b>[SOPHEA MART + ដេប៉ូ សុខលាង] — របាយការណ៍សង្ខេបម្ចាស់អាជីវកម្ម (${escTg(periodLabel || combined?.dateRef || "")})</b>`,
+    `----------------------------------------`,
+    `🛒 <b>Sophea Mart</b>៖ ${fmt(m.revenueUsd || 0)} (${m.ordersCount || 0} វិក្កយបត្រ)`,
+    `  • សាច់ប្រាក់ ${fmt(m.cashUsd || 0)} | ABA ${fmt(m.bankUsd || 0)} | ជំពាក់ ${fmt(m.receivablesUsd || 0)}`,
+    `🏗️ <b>${escTg(info.nameKm)}</b>៖ លក់ ${fmt(d.salesUsd || 0)} | ប្រមូលបាន ${fmt(d.collectedUsd || 0)}`,
+    `  • ចំណេញសុទ្ធដេប៉ូ ${fmt(d.netProfitUsd || 0)} | ចំណាយ -${fmt(d.expensesUsd || 0)}`,
+    `  • ជំពាក់អតិថិជន ${fmt(d.receivablesUsd || 0)} | ជំពាក់រោងចក្រ ${fmt(d.supplierPayableUsd || 0)}`,
+    `----------------------------------------`,
+    `💰 <b>ប្រាក់ចូលសរុបទាំង ២ ហាង៖ ${fmt(c.cashInUsd || 0)}</b> (${fmtKHR(c.cashInUsd || 0, rate)})`,
+    `💳 បំណុលត្រូវទារសរុប៖ <b>${fmt(c.receivablesUsd || 0)}</b>`,
+    `📦 តម្លៃស្តុកសរុបទាំង ២ ហាង៖ <b>${fmt(c.inventoryUsd || 0)}</b>`,
+  ].join("\n");
+}
+
+export function formatDepotTelegramTestMessage(depotSettings = null) {
+  const info = getHeaderInfo(depotSettings);
+  return [
+    `🏗️ <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — សាកល្បងការភ្ជាប់ Telegram</b>`,
+    `🏪 ដេប៉ូ៖ ${escTg(info.nameKm)}`,
+    `📞 ទូរស័ព្ទ៖ ${escTg(info.phone)}`,
+    `✅ ការភ្ជាប់ដំណើរការល្អ ១០០%!`,
+  ].join("\n");
+}

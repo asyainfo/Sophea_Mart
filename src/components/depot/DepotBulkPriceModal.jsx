@@ -97,8 +97,8 @@ export default function DepotBulkPriceModal({
       }
       triggerToast?.(
         isKm
-          ? `✅ បានកែតម្លៃសម្ភារៈ ${updatedCount} មុខរួចរាល់!`
-          : `✅ Updated prices on ${updatedCount} material(s)!`,
+          ? `បានកែតម្លៃសម្ភារៈ ${updatedCount} មុខរួចរាល់!`
+          : `Updated prices on ${updatedCount} material(s)!`,
         "success",
       );
       onSuccess?.();

@@ -590,12 +590,13 @@ export function computeWeightedAverageCost({
   return round4((oldQty * oldCost + addQty * newCost) / totalQty);
 }
 
-// Depot Daily Operating Expense Categories (សាំងឡាន / កម្មករ / ជួសជុល)
+// Depot Daily Operating Expense Categories (សាំងឡាន / កម្មករ / ជួសជុល / ទំនិញខូច)
 export const DEPOT_EXPENSE_CATEGORIES = [
   { id: "fuel", km: "សាំងឡាន / ប្រេងម៉ាស៊ូត", en: "Truck Fuel / Diesel" },
   { id: "labor", km: "កម្មករលើកដាក់", en: "Loading / Unloading Labor" },
   { id: "maintenance", km: "ជួសជុលឡាន / ថែទាំ", en: "Truck Repair & Maintenance" },
   { id: "utilities", km: "ភ្លើង / ទឹក / ឈ្នួល", en: "Utilities & Yard Rent" },
+  { id: "damaged_writeoff", km: "ទំនិញខូច / បែកបាក់ (Write-Off)", en: "Damaged / Broken Write-Off" },
   { id: "other", km: "ចំណាយផ្សេងៗ", en: "Other Operating Expense" },
 ];
 
@@ -2062,6 +2063,450 @@ export function buildDriverCodSummary({
       totalCollectedCodUsd,
       totalPendingCodUsd,
       totalDeliveryFeesUsd,
+    },
+  };
+}
+
+/**
+ * Computes Sokleang Depot Cashier Shift & Physical Cash-Drawer Reconciliation.
+ * Supports Cambodia mixed USD + KHR cash counting and optional cash expense deduction.
+ */
+export function computeDepotShiftDrawerSummary({
+  shift = null,
+  orders = [],
+  payments = [],
+  expenses = [],
+  includeExpensesInDrawer = true,
+  countedUsd = 0,
+  countedKhr = 0,
+  exchangeRate = 4000,
+  toDateKey = (v) => String(v || "").slice(0, 10),
+} = {}) {
+  const openingFloatUsd = round2(Math.max(0, Number(shift?.opening_float_usd || 0)));
+  const openedMs = Date.parse(shift?.opened_at || "") || 0;
+  const openDayKey = shift?.opened_at ? toDateKey(shift.opened_at) : toDateKey(new Date());
+
+  let ordersCount = 0;
+  let salesUsd = 0;
+  let creditIssuedUsd = 0;
+
+  for (const o of orders || []) {
+    if (o.doc_type !== "invoice" || o.status === "voided" || isLegacyCreditOrder(o)) continue;
+    const ms = Date.parse(o.created_at || "") || 0;
+    if (openedMs > 0 && ms < openedMs - 5000) continue;
+    ordersCount += 1;
+    const tot = round2(Number(o.total_usd || 0));
+    const paid = round2(Number(o.paid_usd || 0));
+    salesUsd = round2(salesUsd + tot);
+    if (tot - paid > 0.009) {
+      creditIssuedUsd = round2(creditIssuedUsd + (tot - paid));
+    }
+  }
+
+  let cashCollectedUsd = 0;
+  let bankCollectedUsd = 0;
+  let refundsUsd = 0;
+  let paymentsCount = 0;
+
+  for (const p of payments || []) {
+    const ms = Date.parse(p.created_at || "") || 0;
+    if (openedMs > 0 && ms < openedMs - 5000) continue;
+    const signed = getSignedDepotPaymentAmount(p);
+    paymentsCount += 1;
+    if (signed < 0) refundsUsd = round2(refundsUsd + Math.abs(signed));
+    if (p.payment_method === "bank") bankCollectedUsd = round2(bankCollectedUsd + signed);
+    else cashCollectedUsd = round2(cashCollectedUsd + signed);
+  }
+
+  let expensesUsd = 0;
+  for (const exp of expenses || []) {
+    const expMs = Date.parse(exp.created_at || "") || 0;
+    const expDay = exp.expense_date || (exp.created_at ? toDateKey(exp.created_at) : "");
+    const inShift = openedMs > 0 ? expMs >= openedMs - 5000 : expDay === openDayKey;
+    if (!inShift) continue;
+    expensesUsd = round2(expensesUsd + Math.max(0, Number(exp.amount_usd || 0)));
+  }
+
+  const deductedExpensesUsd = includeExpensesInDrawer ? expensesUsd : 0;
+  const expectedCashInDrawerUsd = round2(
+    openingFloatUsd + cashCollectedUsd - deductedExpensesUsd,
+  );
+  const safeRate = Math.max(1000, Number(exchangeRate || 4000));
+  const countedTotalUsd = round2(
+    Math.max(0, Number(countedUsd || 0)) + Math.max(0, Number(countedKhr || 0)) / safeRate,
+  );
+  const varianceUsd = round2(countedTotalUsd - expectedCashInDrawerUsd);
+
+  return {
+    openingFloatUsd,
+    ordersCount,
+    salesUsd,
+    creditIssuedUsd,
+    paymentsCount,
+    cashCollectedUsd,
+    bankCollectedUsd,
+    totalCollectedUsd: round2(cashCollectedUsd + bankCollectedUsd),
+    refundsUsd,
+    expensesUsd,
+    deductedExpensesUsd,
+    expectedCashInDrawerUsd,
+    countedTotalUsd,
+    varianceUsd,
+  };
+}
+
+/**
+ * Computes Owner Combined Executive Summary across Sophea Mart + Sokleang Depot.
+ */
+export function computeCombinedOwnerSummary({
+  martOrders = [],
+  martProducts = [],
+  martCredits = [],
+  depotOrders = [],
+  depotPayments = [],
+  depotExpenses = [],
+  depotMaterials = [],
+  depotStockReceipts = [],
+  period = "month", // "today" | "month"
+  todayKey = "",
+  toDateKey = (v) => String(v || "").slice(0, 10),
+} = {}) {
+  const refToday = todayKey || toDateKey(new Date());
+  const refMonth = refToday.slice(0, 7);
+  const inPeriod = (dateVal) => {
+    const d = toDateKey(dateVal);
+    if (!d) return false;
+    return period === "today" ? d === refToday : d.slice(0, 7) === refMonth;
+  };
+
+  // 1. Sophea Mart metrics
+  let martRevenueUsd = 0;
+  let martCashUsd = 0;
+  let martBankUsd = 0;
+  let martOrdersCount = 0;
+  for (const o of martOrders || []) {
+    if (o.status !== "completed" || !inPeriod(o.created_at)) continue;
+    const amt = round2(Number(o.total_usd || 0));
+    martRevenueUsd = round2(martRevenueUsd + amt);
+    martOrdersCount += 1;
+    if (String(o.payment_method || "cash").toLowerCase() === "bank") {
+      martBankUsd = round2(martBankUsd + amt);
+    } else {
+      martCashUsd = round2(martCashUsd + amt);
+    }
+  }
+  const martStockCostUsd = round2(
+    (martProducts || []).reduce(
+      (s, p) => s + Math.max(0, Number(p.stock || 0)) * Math.max(0, Number(p.cost_price || p.price || 0)),
+      0,
+    ),
+  );
+  const martReceivablesUsd = round2(
+    (martCredits || [])
+      .filter((c) => String(c.status || "").toLowerCase() === "unpaid")
+      .reduce((s, c) => s + Math.max(0, Number(c.total_usd || 0)), 0),
+  );
+
+  // 2. Sokleang Depot metrics (reusing computeDepotAnalytics)
+  const depotPnl = computeDepotAnalytics({
+    orders: depotOrders,
+    payments: depotPayments,
+    expenses: depotExpenses,
+    period: period === "today" ? "today" : "month",
+    todayKey: refToday,
+    toDateKey,
+  });
+
+  let depotReceivablesUsd = 0;
+  for (const o of depotOrders || []) {
+    if (o.doc_type !== "invoice" || o.status === "voided") continue;
+    const rem = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+    depotReceivablesUsd = round2(depotReceivablesUsd + rem);
+  }
+  const depotStockCostUsd = round2(
+    (depotMaterials || []).reduce(
+      (s, m) => s + Math.max(0, Number(m.stock_qty || 0)) * Math.max(0, Number(m.cost_usd || 0)),
+      0,
+    ),
+  );
+  const depotSupplierPayableUsd = round2(
+    (depotStockReceipts || []).reduce(
+      (s, r) => s + Math.max(0, Number(r.total_cost_usd || 0) - Number(r.paid_usd || 0)),
+      0,
+    ),
+  );
+
+  // 3. Combined Totals
+  const combinedSalesUsd = round2(martRevenueUsd + depotPnl.salesUsd);
+  const combinedCashInUsd = round2(martRevenueUsd + depotPnl.collectedUsd);
+  const combinedCashUsd = round2(martCashUsd + depotPnl.cashUsd);
+  const combinedBankUsd = round2(martBankUsd + depotPnl.bankUsd);
+  const combinedReceivablesUsd = round2(martReceivablesUsd + depotReceivablesUsd);
+  const combinedInventoryUsd = round2(martStockCostUsd + depotStockCostUsd);
+  const martSharePct =
+    combinedCashInUsd > 0.01 ? Math.round((martRevenueUsd / combinedCashInUsd) * 100) : 50;
+
+  return {
+    period,
+    dateRef: period === "today" ? refToday : refMonth,
+    mart: {
+      revenueUsd: martRevenueUsd,
+      cashUsd: martCashUsd,
+      bankUsd: martBankUsd,
+      ordersCount: martOrdersCount,
+      receivablesUsd: martReceivablesUsd,
+      stockValueUsd: martStockCostUsd,
+    },
+    depot: {
+      salesUsd: depotPnl.salesUsd,
+      collectedUsd: depotPnl.collectedUsd,
+      cashUsd: depotPnl.cashUsd,
+      bankUsd: depotPnl.bankUsd,
+      expensesUsd: depotPnl.expensesUsd,
+      grossProfitUsd: depotPnl.grossProfitUsd,
+      netProfitUsd: depotPnl.netProfitUsd,
+      invoicesCount: depotPnl.invoicesCount,
+      receivablesUsd: depotReceivablesUsd,
+      supplierPayableUsd: depotSupplierPayableUsd,
+      stockValueUsd: depotStockCostUsd,
+    },
+    combined: {
+      salesUsd: combinedSalesUsd,
+      cashInUsd: combinedCashInUsd,
+      cashUsd: combinedCashUsd,
+      bankUsd: combinedBankUsd,
+      receivablesUsd: combinedReceivablesUsd,
+      supplierPayableUsd: depotSupplierPayableUsd,
+      inventoryUsd: combinedInventoryUsd,
+      martSharePct,
+      depotSharePct: 100 - martSharePct,
+    },
+  };
+}
+
+// ============================================================================
+// DEPOT BUNDLES / PROJECT KITS, DAMAGE WRITE-OFF & CONTRACTOR SPECIAL RATE MEMORY
+// ============================================================================
+
+export const DEPOT_DAMAGE_REASONS = [
+  { id: "broken_unload", km: "បែកបាក់ពេលលើកដាក់ / ដឹកជញ្ជូន", en: "Broken during loading / delivery" },
+  { id: "hardened_wet", km: "រឹង / ទទឹកភ្លៀង (ស៊ីម៉ង់ត៍ / ម្នាងសិលា)", en: "Hardened / Rain moisture damage" },
+  { id: "rusted_expired", km: "ច្រែះ / ហួសគុណភាព", en: "Rusted / Deteriorated" },
+  { id: "defect", km: "ខូចគុណភាពពីរោងចក្រ", en: "Factory defect" },
+  { id: "other", km: "មូលហេតុផ្សេងៗ", en: "Other shrinkage / loss" },
+];
+
+export const DEFAULT_DEPOT_BUNDLES = [
+  {
+    id: "kit-roofing",
+    name: "ឈុតប្រក់ដំបូលស័ង្កសី (Roofing Kit)",
+    description: "ស័ង្កសី 0.35mm + ព្រំដំបូល + វីសបាញ់ស័ង្កសី + ស៊ីលីកូន",
+    items: [
+      { sku: "RF-035", fallbackName: "ស័ង្កសី", sectionId: "base", qty: 24 },
+      { sku: "RF-CAP", fallbackName: "ព្រំដំបូល", sectionId: "base", qty: 4 },
+      { sku: "SC-ROOF", fallbackName: "វីសបាញ់ស័ង្កសី", sectionId: "kg1", qty: 2 },
+      { sku: "PN-SIL", fallbackName: "ស៊ីលីកូន", sectionId: "base", qty: 2 },
+    ],
+  },
+  {
+    id: "kit-plumbing",
+    name: "ឈុតតបំពង់ទឹកបន្ទប់ទឹក (Bathroom Plumbing Kit)",
+    description: "ទុយោ PVC Ø27 + កែង + តេ + វ៉ាន + រ៉ូប៊ីណេ + កាវទុយោ",
+    items: [
+      { sku: "PVC-27", fallbackName: "PVC Ø27", sectionId: "base", qty: 4 },
+      { sku: "PVC-EL27", fallbackName: "កែងទុយោ", sectionId: "base", qty: 8 },
+      { sku: "PVC-TEE27", fallbackName: "តេទុយោ", sectionId: "base", qty: 4 },
+      { sku: "PL-VALVE27", fallbackName: "វ៉ាន", sectionId: "base", qty: 2 },
+      { sku: "PL-TAP", fallbackName: "រ៉ូប៊ីណេ", sectionId: "base", qty: 2 },
+      { sku: "PVC-GLUE", fallbackName: "កាវបិទទុយោ", sectionId: "base", qty: 1 },
+    ],
+  },
+  {
+    id: "kit-masonry",
+    name: "ឈុតរៀបឥដ្ឋ & បូកជញ្ជាំង (Masonry & Plaster Kit)",
+    description: "ស៊ីម៉ង់ត៍ 20 បាវ (1 តោន) + ឥដ្ឋ 1,000 ដុំ + ខ្សាច់បូក 2 m³",
+    items: [
+      { sku: "CM-CAMEL-50", fallbackName: "ស៊ីម៉ង់ត៍", sectionId: "base", qty: 20 },
+      { sku: "BR-4H", fallbackName: "ឥដ្ឋប្រហោង", sectionId: "base", qty: 1000 },
+      { sku: "SD-PLAST", fallbackName: "ខ្សាច់", sectionId: "base", qty: 2 },
+    ],
+  },
+  {
+    id: "kit-painting",
+    name: "ឈុតលាបថ្នាំជញ្ជាំង (Wall Painting Kit)",
+    description: "ម្សៅបៀក + ទ្រនាប់ + ថ្នាំលាបជញ្ជាំង + រ៉ូឡូ + ជក់",
+    items: [
+      { sku: "PT-40KG", fallbackName: "ម្សៅបៀក", sectionId: "base", qty: 2 },
+      { sku: "PN-PRIMER", fallbackName: "ទ្រនាប់", sectionId: "l18", qty: 1 },
+      { sku: "PN-JOTUN", fallbackName: "ថ្នាំលាប", sectionId: "l18", qty: 1 },
+      { sku: "TL-ROLLER9", fallbackName: "រ៉ូឡូ", sectionId: "base", qty: 2 },
+      { sku: "TL-BRUSH3", fallbackName: "ជក់លាបថ្នាំ", sectionId: "base", qty: 2 },
+    ],
+  },
+];
+
+/**
+ * Builds an in-memory map of each contractor's last negotiated unit price
+ * from their most recent active (non-voided, non-legacy) Depot invoices.
+ * Key format: `${customerId}::${materialId}::${sectionKey}` -> { priceUsd, orderId, dateKey }
+ */
+export function buildContractorPriceMemory(orders = []) {
+  const memory = new Map();
+  const sorted = [...(orders || [])]
+    .filter(
+      (o) =>
+        o &&
+        o.doc_type === "invoice" &&
+        o.status !== "voided" &&
+        !isLegacyCreditOrder(o) &&
+        o.customer_id,
+    )
+    .sort((a, b) => (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0));
+
+  for (const ord of sorted) {
+    const custKey = String(ord.customer_id);
+    const items = Array.isArray(ord.items) ? ord.items : [];
+    for (const it of items) {
+      if (!it?.material_id) continue;
+      const price = round2(Number(it.unit_price_usd || 0));
+      if (price <= 0) continue;
+      const secKey = String(it.section_id || it.unit_mode || "base");
+      const fullKey = `${custKey}::${it.material_id}::${secKey}`;
+      if (!memory.has(fullKey)) {
+        memory.set(fullKey, {
+          priceUsd: price,
+          orderId: ord.id,
+          dateKey: String(ord.created_at || "").slice(0, 10),
+          saleUnit: it.sale_unit || it.base_unit || "",
+        });
+      }
+    }
+  }
+  return memory;
+}
+
+export function lookupContractorRememberedPrice(
+  memoryMap,
+  { customerId, materialId, sectionId = "base" } = {},
+) {
+  if (!memoryMap || !customerId || !materialId) return null;
+  const secKey = String(sectionId || "base");
+  return (
+    memoryMap.get(`${customerId}::${materialId}::${secKey}`) ||
+    (secKey === "base" ? null : memoryMap.get(`${customerId}::${materialId}::base`)) ||
+    null
+  );
+}
+
+/**
+ * Resolves a Depot Material Bundle / Kit against live yard catalog items,
+ * automatically respecting Retail/Contractor tier & contractor rate memory!
+ */
+export function resolveDepotBundleItems({
+  bundle,
+  materials = [],
+  priceTier = "retail",
+  contractorId = null,
+  contractorPriceMemory = null,
+} = {}) {
+  const resolvedLines = [];
+  const missingItems = [];
+  const matList = (materials || []).filter((m) => m && m.is_active !== false);
+
+  for (const item of bundle?.items || []) {
+    let mat = null;
+    if (item.material_id) {
+      mat = matList.find((m) => String(m.id) === String(item.material_id));
+    }
+    if (!mat && item.sku) {
+      const targetSku = String(item.sku).trim().toLowerCase();
+      mat = matList.find((m) => String(m.sku || "").trim().toLowerCase() === targetSku);
+    }
+    if (!mat && item.fallbackName) {
+      const kw = String(item.fallbackName).trim().toLowerCase();
+      mat = matList.find((m) => String(m.name || "").toLowerCase().includes(kw));
+    }
+
+    if (!mat) {
+      missingItems.push({
+        sku: item.sku || "",
+        label: item.fallbackName || item.name || item.sku || "Material",
+        qty: Number(item.qty || 1),
+      });
+      continue;
+    }
+
+    const options = getMaterialSaleOptions(mat);
+    const chosen =
+      (item.sectionId && options.find((o) => o.id === String(item.sectionId))) || options[0];
+    const targetSecId = chosen?.id || "base";
+    const remembered = contractorId
+      ? lookupContractorRememberedPrice(contractorPriceMemory, {
+          customerId: contractorId,
+          materialId: mat.id,
+          sectionId: targetSecId,
+        })
+      : null;
+
+    const line = computeDepotLineItem({
+      material: mat,
+      unitMode: chosen?.isCustom ? chosen.id : targetSecId,
+      sectionId: targetSecId,
+      qty: Math.max(0.01, Number(item.qty || 1)),
+      priceTier,
+      customUnitPrice: remembered ? remembered.priceUsd : null,
+    });
+    if (remembered) {
+      line.remembered_rate = remembered.priceUsd;
+    }
+    resolvedLines.push(line);
+  }
+
+  const estimatedTotalUsd = round2(
+    resolvedLines.reduce((sum, l) => sum + Number(l.line_total_usd || 0), 0),
+  );
+
+  return {
+    resolvedLines,
+    missingItems,
+    estimatedTotalUsd,
+  };
+}
+
+/**
+ * Computes yard stock deduction & cost-loss expense entry for Damaged / Broken stock write-off.
+ */
+export function computeDepotWriteOffPlan({
+  material,
+  qtyDamaged = 0,
+  reason = "",
+  notes = "",
+  expenseDate = "",
+} = {}) {
+  const currentStock = Math.max(0, round2(Number(material?.stock_qty || 0)));
+  const cleanQty = Math.min(currentStock, Math.max(0, round2(Number(qtyDamaged || 0))));
+  const unitCostUsd = Math.max(0, Number(material?.cost_usd || 0));
+  const costLossUsd = round2(cleanQty * unitCostUsd);
+  const nextStockQty = Math.max(0, round2(currentStock - cleanQty));
+  const reasonLabel = String(reason || DEPOT_DAMAGE_REASONS[0].km).trim();
+  const detailParts = [
+    `[Write-Off] ${material?.name || "Material"} (-${cleanQty} ${material?.base_unit || ""})`,
+    reasonLabel,
+    String(notes || "").trim(),
+  ].filter(Boolean);
+
+  return {
+    valid: Boolean(material?.id) && cleanQty > 0,
+    currentStock,
+    deductedBaseQty: cleanQty,
+    nextStockQty,
+    unitCostUsd,
+    costLossUsd,
+    expensePayload: {
+      category: "ទំនិញខូច / បែកបាក់ (Write-Off)",
+      amount_usd: costLossUsd,
+      description: detailParts.join(" • "),
+      expense_date: expenseDate || new Date().toISOString().slice(0, 10),
     },
   };
 }

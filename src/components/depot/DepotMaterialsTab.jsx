@@ -18,6 +18,8 @@ import {
   FiChevronDown,
   FiChevronUp,
   FiSliders,
+  FiAlertTriangle,
+  FiImage,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import ConfirmModal from "../ui/ConfirmModal";
@@ -38,7 +40,7 @@ import {
 } from "../../utils/depot";
 import { fmt, fmtKHR } from "../../utils/currency";
 import { normalizeImageUrl } from "../../utils/product";
-import { sanitizeCsvCell } from "../../utils/security";
+import { downloadBlobFile, sanitizeCsvCell } from "../../utils/security";
 import { depotApi } from "../../services/depotApi";
 
 const DepotStarterCatalogModal = lazy(() => import("./DepotStarterCatalogModal"));
@@ -46,6 +48,8 @@ const DepotBarcodeLabelsModal = lazy(() => import("./DepotBarcodeLabelsModal"));
 const DepotPriceListModal = lazy(() => import("./DepotPriceListModal"));
 const DepotStocktakeModal = lazy(() => import("./DepotStocktakeModal"));
 const DepotBulkPriceModal = lazy(() => import("./DepotBulkPriceModal"));
+const DepotBundlesModal = lazy(() => import("./DepotBundlesModal"));
+const DepotDamageWriteOffModal = lazy(() => import("./DepotDamageWriteOffModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
@@ -77,6 +81,8 @@ export default function DepotMaterialsTab({
   const [priceListOpen, setPriceListOpen] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
   const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
+  const [bundlesOpen, setBundlesOpen] = useState(false);
+  const [writeOffOpen, setWriteOffOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -92,13 +98,15 @@ export default function DepotMaterialsTab({
     let healthy = 0;
     let low = 0;
     let out = 0;
+    let noPhoto = 0;
     for (const m of materials) {
       const h = getDepotStockHealth(m);
       if (h.status === "out") out += 1;
       else if (h.status === "low") low += 1;
       else if (h.status === "healthy") healthy += 1;
+      if (!normalizeImageUrl(m.image_url)) noPhoto += 1;
     }
-    return { all: materials.length, healthy, low, out };
+    return { all: materials.length, healthy, low, out, noPhoto };
   }, [materials]);
 
   const filtered = useMemo(() => {
@@ -109,6 +117,7 @@ export default function DepotMaterialsTab({
       if (stockFilter === "low" && h.status !== "low") return false;
       if (stockFilter === "out" && h.status !== "out") return false;
       if (stockFilter === "healthy" && h.status !== "healthy") return false;
+      if (stockFilter === "no_photo" && normalizeImageUrl(m.image_url)) return false;
       if (!q) return true;
       const haystack = [
         m.name,
@@ -238,12 +247,7 @@ export default function DepotMaterialsTab({
     );
     const csv = "\uFEFF" + [header.join(","), ...rows].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sokleang-depot-materials-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    downloadBlobFile(blob, `sokleang-depot-materials-${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   return (
@@ -288,16 +292,23 @@ export default function DepotMaterialsTab({
                   <Button small variant="secondary" onClick={() => setStocktakeOpen(true)}>
                     <FiClipboard size={14} /> {isKm ? "រាប់ស្តុកឃ្លាំង" : "Stocktake"}
                   </Button>
+                  <Button small variant="secondary" onClick={() => setWriteOffOpen(true)}>
+                    <FiAlertTriangle size={14} className="text-rose-500" />{" "}
+                    {isKm ? "ទំនិញខូច" : "Write-Off"}
+                  </Button>
                 </>
               )}
             </>
           )}
+          <Button small variant="secondary" onClick={() => setBundlesOpen(true)}>
+            <FiLayers size={14} /> {isKm ? "ឈុតសម្ភារៈ" : "Kits"}
+          </Button>
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
             <FiDownload size={14} /> CSV
           </Button>
           {isAdmin && (
             <Button small variant="secondary" onClick={() => setCatalogOpen(true)}>
-              <FiPackage size={14} /> {isKm ? "កាតាឡុកគំរូ (38)" : "Starter Catalog"}
+              <FiPackage size={14} /> {isKm ? "កាតាឡុកសម្ភារៈ (84)" : "Depot Catalog (84)"}
             </Button>
           )}
           {materials.length > 0 && (
@@ -336,6 +347,12 @@ export default function DepotMaterialsTab({
               { id: "healthy", label: isKm ? "មានស្តុក" : "In Stock", count: counts.healthy },
               { id: "low", label: isKm ? "ស្តុកទាប" : "Low Stock", count: counts.low },
               { id: "out", label: isKm ? "អស់ស្តុក" : "Out of Stock", count: counts.out },
+              {
+                id: "no_photo",
+                label: isKm ? "គ្មានរូបភាព" : "No Photo",
+                count: counts.noPhoto,
+                icon: <FiImage size={12} />,
+              },
             ].map((chip) => (
               <button
                 key={chip.id}
@@ -347,6 +364,7 @@ export default function DepotMaterialsTab({
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                 }`}
               >
+                {chip.icon}
                 <span>{chip.label}</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-md text-[10px] ${
@@ -1165,6 +1183,34 @@ export default function DepotMaterialsTab({
           <DepotBulkPriceModal
             open={bulkPriceOpen}
             onClose={() => setBulkPriceOpen(false)}
+            materials={materials}
+            actorEmail={actorEmail}
+            onSuccess={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Material Bundles / Project Kits Manager */}
+      {bundlesOpen && (
+        <Suspense fallback={null}>
+          <DepotBundlesModal
+            open={bundlesOpen}
+            onClose={() => setBundlesOpen(false)}
+            materials={materials}
+            isAdmin={isAdmin}
+            actorEmail={actorEmail}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Damaged / Broken Stock Write-Off Modal */}
+      {writeOffOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <DepotDamageWriteOffModal
+            open={writeOffOpen}
+            onClose={() => setWriteOffOpen(false)}
             materials={materials}
             actorEmail={actorEmail}
             onSuccess={() => onReload?.(true)}

@@ -228,15 +228,15 @@ export const KH_WEIGHT_SECTION_TEMPLATE = [
 export const DEPOT_QUICK_SECTION_TEMPLATES = {
   weight: {
     id: "weight",
-    km: "⚖️ ទម្ងន់ (1ខាំ / 0.5kg / 1kg)",
-    en: "⚖️ Weight (100g / 0.5kg / 1kg)",
+    km: "ទម្ងន់ (1ខាំ / 0.5kg / 1kg)",
+    en: "Weight (100g / 0.5kg / 1kg)",
     base_unit: "គីឡូ",
     sections: KH_WEIGHT_SECTION_TEMPLATE,
   },
   length: {
     id: "length",
-    km: "📏 ប្រវែង (0.5m / 1m / 5m / 10m / 20m)",
-    en: "📏 Length (0.5m / 1m / 5m / 10m / 20m)",
+    km: "ប្រវែង (0.5m / 1m / 5m / 10m / 20m)",
+    en: "Length (0.5m / 1m / 5m / 10m / 20m)",
     base_unit: "ម៉ែត្រ",
     sections: [
       { label: "កន្លះម៉ែត្រ (0.5m)", factor: 0.5, markup: 1.15 },
@@ -249,8 +249,8 @@ export const DEPOT_QUICK_SECTION_TEMPLATES = {
   },
   liquid: {
     id: "liquid",
-    km: "🪣 លីត្រ / ធុង (1L / 3.5L / 5L / 18L)",
-    en: "🪣 Paint/Liquid (1L / 3.5L / 5L / 18L)",
+    km: "លីត្រ / ធុង (1L / 3.5L / 5L / 18L)",
+    en: "Paint/Liquid (1L / 3.5L / 5L / 18L)",
     base_unit: "លីត្រ",
     sections: [
       { label: "កំប៉ុង 1L", factor: 1, markup: 1.1 },
@@ -261,8 +261,8 @@ export const DEPOT_QUICK_SECTION_TEMPLATES = {
   },
   volume: {
     id: "volume",
-    km: "🚚 ម៉ែត្រគូប (1m³ / 2.5m³ / 5m³)",
-    en: "🚚 Volume (1m³ / 2.5m³ / 5m³)",
+    km: "ម៉ែត្រគូប (1m³ / 2.5m³ / 5m³)",
+    en: "Volume (1m³ / 2.5m³ / 5m³)",
     base_unit: "ម៉ែត្រគូប",
     sections: [
       { label: "១ បាវ (ច្រក)", factor: 0.04, markup: 1.6 },
@@ -274,8 +274,8 @@ export const DEPOT_QUICK_SECTION_TEMPLATES = {
   },
   count: {
     id: "count",
-    km: "📦 ដុំ / ចំនួន (1 / 10 / 100 / 1,000)",
-    en: "📦 Pieces (1 / 10 / 100 / 1,000)",
+    km: "ដុំ / ចំនួន (1 / 10 / 100 / 1,000)",
+    en: "Pieces (1 / 10 / 100 / 1,000)",
     base_unit: "ដុំ",
     sections: [
       { label: "១ ដុំ", factor: 1, markup: 1.0 },

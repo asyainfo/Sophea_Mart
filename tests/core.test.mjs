@@ -19,11 +19,20 @@ import {
   getProfitMetrics,
   getExpiryHealth,
   extractLinkedOrderId,
+  computeClearancePrice,
+  computeMartExpiryAndSlowMovers,
 } from "../src/utils/product.js";
+import {
+  getBackupReminderStatus,
+  buildCombinedBackupPayload,
+  inspectBackupJsonText,
+  findArchivableOldRecords,
+} from "../src/utils/backupPrefs.js";
 import {
   validateImageFile,
   sanitizeText,
   sanitizeCsvCell,
+  downloadBlobFile,
 } from "../src/utils/security.js";
 import {
   PRODUCT_CATEGORIES,
@@ -68,6 +77,14 @@ import {
   buildSupplierPayablesBook,
   allocateSupplierFifoPayment,
   buildDriverCodSummary,
+  computeDepotShiftDrawerSummary,
+  computeCombinedOwnerSummary,
+  DEFAULT_DEPOT_BUNDLES,
+  DEPOT_DAMAGE_REASONS,
+  buildContractorPriceMemory,
+  lookupContractorRememberedPrice,
+  resolveDepotBundleItems,
+  computeDepotWriteOffPlan,
 } from "../src/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
@@ -1886,4 +1903,372 @@ test("Bulk category pricing, Supplier Payables Book, Contractor Monthly Pack & D
   assert.ok(contSrc4.includes('import("./DepotMonthlyPackModal")'));
   const invSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
   assert.ok(invSrc4.includes('import("./DepotDriverCodModal")'));
+});
+
+test("Security CSP, lazy Depot tabs, safe downloads, daily-report ordering & emoji-free professional UI", () => {
+  // 1. Strict CSP includes form-action 'self'
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8"));
+  const globalHeaders = vercelCfg.headers.find((h) => h.source === "/(.*)")?.headers || [];
+  const csp = globalHeaders.find((h) => h.key === "Content-Security-Policy")?.value || "";
+  assert.ok(csp.includes("form-action 'self'"), "CSP must include form-action 'self'");
+  assert.ok(csp.includes("frame-ancestors 'none'"));
+
+  // 2. Daily report orders depot_orders newest-first, skips legacy credits in delivery count & tracks COD
+  const dailySrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  assert.ok(dailySrc.includes("order=created_at.desc&limit=1000"));
+  assert.ok(dailySrc.includes("!isLegacy && (o.delivery_status"));
+  assert.ok(dailySrc.includes("pendingDriverCodUsd"));
+
+  // 3. DepotWorkspace lazy-loads all 7 tabs for fast mobile startup
+  const wsSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"), "utf8");
+  for (const tab of [
+    "DepotMaterialsTab",
+    "DepotInvoicesTab",
+    "DepotContractorsTab",
+    "DepotReportsTab",
+    "DepotSettingsTab",
+    "DepotPosTab",
+    "DepotCreditBookTab",
+  ]) {
+    assert.ok(wsSrc.includes(`lazy(() => import("./${tab}"))`), `${tab} should be lazy-loaded`);
+  }
+
+  // 4. Safe cross-browser download helper wired into Depot exports
+  assert.equal(typeof downloadBlobFile, "function");
+  const matTab = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
+  const setTab = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"), "utf8");
+  assert.ok(matTab.includes("downloadBlobFile("));
+  assert.ok(setTab.includes("downloadBlobFile("));
+
+  // 5. Emoji-free professional UI across Mart & Depot components
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const rel of [
+    "src/components/layout/AdminLayout.jsx",
+    "src/components/admin/PosCashierTab.jsx",
+    "src/components/admin/BarcodeLabelPrinter.jsx",
+    "src/components/admin/StockReceiveModal.jsx",
+    "src/components/admin/StocktakeModal.jsx",
+    "src/components/admin/StorageAuditModal.jsx",
+    "src/components/auth/ForgotPasswordModal.jsx",
+    "src/components/depot/DepotPosTab.jsx",
+    "src/components/depot/DepotInvoicesTab.jsx",
+    "src/components/depot/DriverPickListModal.jsx",
+    "src/components/depot/DepotPriceListModal.jsx",
+    "src/components/depot/DepotMaterialFormModal.jsx",
+    "src/components/depot/DepotBarcodeLabelsModal.jsx",
+    "src/components/depot/DepotBulkPriceModal.jsx",
+    "src/components/depot/DepotReturnModal.jsx",
+    "src/components/depot/DepotStocktakeModal.jsx",
+    "src/components/depot/DepotReportsTab.jsx",
+    "src/components/depot/DepotSupplierPayablesSection.jsx",
+    "src/components/depot/DepotDriverCodModal.jsx",
+    "src/components/depot/DepotShiftDrawerModal.jsx",
+    "src/components/depot/DepotSettingsTab.jsx",
+    "src/components/depot/DepotBundlesModal.jsx",
+    "src/components/depot/DepotDamageWriteOffModal.jsx",
+    "src/components/depot/DepotStarterCatalogModal.jsx",
+    "src/components/depot/DepotMaterialsTab.jsx",
+    "src/components/admin/MartExpiryMarkdownModal.jsx",
+    "src/components/admin/OwnerCombinedDashboardModal.jsx",
+    "src/components/admin/SystemMaintenanceModal.jsx",
+    "src/data/depotCategories.js",
+  ]) {
+    const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(emojiRe.test(content), false, `UI file ${rel} must not contain raw OS emojis`);
+  }
+});
+
+test("Depot Shift Drawer, Mart Expiry Clearance Assistant, Owner Combined Dashboard & 30-Day Backup", () => {
+  // 1. Depot Shift Drawer Reconciliation (Float + Cash - Expenses vs Mixed USD + KHR Count)
+  const shift = {
+    id: "DSH-100001",
+    opened_at: "2026-12-23T01:00:00.000Z",
+    opening_float_usd: 50,
+    cashier_name: "Sokha",
+  };
+  const drawer = computeDepotShiftDrawerSummary({
+    shift,
+    orders: [
+      { id: "DP-101", doc_type: "invoice", status: "completed", total_usd: 120, paid_usd: 120, created_at: "2026-12-23T02:00:00.000Z" },
+      { id: "DP-102", doc_type: "invoice", status: "confirmed", total_usd: 80, paid_usd: 30, created_at: "2026-12-23T03:00:00.000Z" },
+      { id: "DP-OLD", doc_type: "invoice", status: "completed", total_usd: 500, paid_usd: 500, created_at: "2026-12-22T09:00:00.000Z" },
+    ],
+    payments: [
+      { amount_usd: 100, payment_method: "cash", created_at: "2026-12-23T02:01:00.000Z" },
+      { amount_usd: 50, payment_method: "bank", created_at: "2026-12-23T03:01:00.000Z" },
+      { amount_usd: 999, payment_method: "cash", created_at: "2026-12-22T09:01:00.000Z" },
+    ],
+    expenses: [
+      { amount_usd: 15, created_at: "2026-12-23T04:00:00.000Z" },
+    ],
+    includeExpensesInDrawer: true,
+    countedUsd: 125,
+    countedKhr: 40000, // $10 at 4000 -> total $135
+    exchangeRate: 4000,
+  });
+  assert.equal(drawer.ordersCount, 2);
+  assert.equal(drawer.salesUsd, 200);
+  assert.equal(drawer.creditIssuedUsd, 50);
+  assert.equal(drawer.cashCollectedUsd, 100);
+  assert.equal(drawer.bankCollectedUsd, 50);
+  assert.equal(drawer.deductedExpensesUsd, 15);
+  assert.equal(drawer.expectedCashInDrawerUsd, 135); // 50 + 100 - 15
+  assert.equal(drawer.countedTotalUsd, 135);
+  assert.equal(drawer.varianceUsd, 0);
+
+  // Without deducting expenses from drawer -> expected is $150, counted $135 -> -$15 short
+  const drawerNoExp = computeDepotShiftDrawerSummary({
+    shift,
+    orders: [],
+    payments: [{ amount_usd: 100, payment_method: "cash", created_at: "2026-12-23T02:01:00.000Z" }],
+    expenses: [{ amount_usd: 15, created_at: "2026-12-23T04:00:00.000Z" }],
+    includeExpensesInDrawer: false,
+    countedUsd: 135,
+    countedKhr: 0,
+    exchangeRate: 4000,
+  });
+  assert.equal(drawerNoExp.expectedCashInDrawerUsd, 150);
+  assert.equal(drawerNoExp.varianceUsd, -15);
+
+  // 2. Sophea Mart Expiry & Slow-Mover Clearance Assistant
+  assert.equal(computeClearancePrice(4.0, 25, 0.05), 3.0);
+  assert.equal(computeClearancePrice(1.33, 15, 0.05), 1.15);
+  assert.equal(computeClearancePrice(0.1, 90, 0.05), 0.05);
+
+  const martAnalysis = computeMartExpiryAndSlowMovers({
+    products: [
+      { id: 1, name: "Expired Milk", price: 2.5, cost_price: 1.8, stock: 5, in_stock: true, expiry_date: offsetIsoDate(-2) },
+      { id: 2, name: "Urgent Yogurt", price: 1.5, cost_price: 1.0, stock: 8, in_stock: true, expiry_date: offsetIsoDate(4) },
+      { id: 3, name: "Soon Snack", price: 3.0, cost_price: 2.0, stock: 12, in_stock: true, expiry_date: offsetIsoDate(20) },
+      { id: 4, name: "Slow Shampoo", price: 6.0, cost_price: 4.0, stock: 15, in_stock: true, expiry_date: offsetIsoDate(180) },
+      { id: 5, name: "Fast Water", price: 0.5, cost_price: 0.3, stock: 40, in_stock: true, expiry_date: offsetIsoDate(180) },
+    ],
+    recentSoldProductIds: new Set(["5"]),
+    slowStockThreshold: 10,
+  });
+  assert.equal(martAnalysis.expired.length, 1);
+  assert.equal(martAnalysis.urgent7d.length, 1);
+  assert.equal(martAnalysis.soon30d.length, 1);
+  assert.equal(martAnalysis.expiringSoon.length, 2);
+  assert.equal(martAnalysis.slowMovers.length, 1);
+  assert.equal(martAnalysis.slowMovers[0].id, 4);
+  assert.equal(martAnalysis.actionableCount, 3);
+
+  // 3. Owner Combined Executive Dashboard (Mart + Depot)
+  const combined = computeCombinedOwnerSummary({
+    martOrders: [
+      { id: "M-1", status: "completed", payment_method: "cash", total_usd: 150, created_at: "2026-12-23T02:00:00.000Z" },
+      { id: "M-2", status: "completed", payment_method: "bank", total_usd: 50, created_at: "2026-12-23T03:00:00.000Z" },
+      { id: "M-3", status: "voided", payment_method: "cash", total_usd: 99, created_at: "2026-12-23T04:00:00.000Z" },
+    ],
+    martProducts: [{ id: 1, stock: 10, cost_price: 5, price: 8 }],
+    martCredits: [
+      { id: 1, status: "Unpaid", total_usd: 35 },
+      { id: 2, status: "Paid", total_usd: 100 },
+    ],
+    depotOrders: [
+      { id: "DP-1", doc_type: "invoice", status: "confirmed", total_usd: 300, paid_usd: 200, created_at: "2026-12-23T05:00:00.000Z", items: [] },
+    ],
+    depotPayments: [
+      { amount_usd: 120, payment_method: "cash", created_at: "2026-12-23T05:01:00.000Z" },
+      { amount_usd: 80, payment_method: "bank", created_at: "2026-12-23T05:02:00.000Z" },
+    ],
+    depotExpenses: [{ amount_usd: 25, expense_date: "2026-12-23" }],
+    depotMaterials: [{ id: 10, stock_qty: 20, cost_usd: 4.5 }],
+    depotStockReceipts: [{ id: 1, total_cost_usd: 500, paid_usd: 300 }],
+    period: "today",
+    todayKey: "2026-12-23",
+  });
+  assert.equal(combined.mart.revenueUsd, 200);
+  assert.equal(combined.mart.receivablesUsd, 35);
+  assert.equal(combined.mart.stockValueUsd, 50);
+  assert.equal(combined.depot.salesUsd, 300);
+  assert.equal(combined.depot.collectedUsd, 200);
+  assert.equal(combined.depot.receivablesUsd, 100);
+  assert.equal(combined.depot.supplierPayableUsd, 200);
+  assert.equal(combined.depot.stockValueUsd, 90);
+  assert.equal(combined.combined.salesUsd, 500);
+  assert.equal(combined.combined.cashInUsd, 400);
+  assert.equal(combined.combined.cashUsd, 270);
+  assert.equal(combined.combined.bankUsd, 130);
+  assert.equal(combined.combined.receivablesUsd, 135);
+  assert.equal(combined.combined.inventoryUsd, 140);
+  assert.equal(combined.combined.martSharePct, 50);
+  assert.equal(combined.combined.depotSharePct, 50);
+
+  // 4. 30-Day Combined Backup Payload & Reminder
+  const backupStatus = getBackupReminderStatus();
+  assert.equal(backupStatus.isDue, true); // no localStorage in Node test env
+  const backupPayload = buildCombinedBackupPayload({
+    martProducts: [{ id: 1 }],
+    martOrders: [{ id: "M-1" }],
+    martCredits: [],
+    depotData: { materials: [{ id: 10 }, { id: 11 }], orders: [{ id: "DP-1" }] },
+    exchangeRate: 4050,
+  });
+  assert.equal(backupPayload.schema_version, "V1.0.0-combined");
+  assert.equal(backupPayload.counts.mart_products, 1);
+  assert.equal(backupPayload.counts.depot_materials, 2);
+
+  // 5. Orphan cleanup & single-definition printer / wiring verification
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "src/components/depot/DepotDeliveriesTab.jsx")),
+    false,
+    "Unused orphan DepotDeliveriesTab.jsx must remain deleted",
+  );
+  const printerSrc5 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.equal((printerSrc5.match(/export function printDepotShiftHandoverSlip\(/g) || []).length, 1);
+  assert.equal((printerSrc5.match(/export function formatDepotShiftClosingTelegram\(/g) || []).length, 1);
+  assert.equal((printerSrc5.match(/export function printOwnerCombinedBrief\(/g) || []).length, 1);
+  assert.equal((printerSrc5.match(/export function formatOwnerCombinedBriefTelegram\(/g) || []).length, 1);
+
+  const dashSrc5 = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8");
+  assert.ok(dashSrc5.includes('import("../components/admin/MartExpiryMarkdownModal")'));
+  assert.ok(dashSrc5.includes('import("../components/admin/OwnerCombinedDashboardModal")'));
+});
+
+test("Expanded 84-item Cambodian Depot catalog, Material Bundles, Damage Write-Off, Contractor Rate Memory & Maintenance Archiver", () => {
+  // 1. Expanded real Cambodian construction catalog (>=80 items, all 12 categories, unique SKUs)
+  assert.ok(DEPOT_STARTER_CATALOG.length >= 80, `Expected >=80 catalog items, got ${DEPOT_STARTER_CATALOG.length}`);
+  const catSet = new Set(DEPOT_STARTER_CATALOG.map((i) => i.category));
+  assert.equal(catSet.size, DEPOT_CATEGORIES.length);
+  const skuSet = new Set(DEPOT_STARTER_CATALOG.map((i) => i.sku));
+  assert.equal(skuSet.size, DEPOT_STARTER_CATALOG.length);
+  for (const item of DEPOT_STARTER_CATALOG) {
+    assert.ok(item.name && item.sku && item.base_unit && item.retail_price_usd > 0);
+  }
+
+  // 2. Contractor Special Rate Memory (picks newest active invoice rate, ignores voided & CR- legacy)
+  const mem = buildContractorPriceMemory([
+    {
+      id: "DP-OLD",
+      doc_type: "invoice",
+      status: "completed",
+      customer_id: 7,
+      created_at: "2026-11-01T00:00:00.000Z",
+      items: [{ material_id: 101, section_id: "base", unit_price_usd: 4.8 }],
+    },
+    {
+      id: "DP-NEW",
+      doc_type: "invoice",
+      status: "confirmed",
+      customer_id: 7,
+      created_at: "2026-12-20T00:00:00.000Z",
+      items: [{ material_id: 101, section_id: "base", unit_price_usd: 4.55 }],
+    },
+    {
+      id: "DP-VOID",
+      doc_type: "invoice",
+      status: "voided",
+      customer_id: 7,
+      created_at: "2026-12-23T00:00:00.000Z",
+      items: [{ material_id: 101, section_id: "base", unit_price_usd: 1.0 }],
+    },
+  ]);
+  const hit = lookupContractorRememberedPrice(mem, {
+    customerId: 7,
+    materialId: 101,
+    sectionId: "base",
+  });
+  assert.ok(hit);
+  assert.equal(hit.priceUsd, 4.55);
+  assert.equal(hit.orderId, "DP-NEW");
+
+  // 3. Material Bundles / Kits resolution with contractor rate memory + missing item reporting
+  assert.ok(DEFAULT_DEPOT_BUNDLES.length >= 4);
+  const resolvedKit = resolveDepotBundleItems({
+    bundle: {
+      id: "test-kit",
+      name: "Test Masonry Kit",
+      items: [
+        { sku: "CM-CAMEL-50", fallbackName: "Camel", sectionId: "base", qty: 10 },
+        { sku: "MISSING-ITEM", fallbackName: "NotInYard", sectionId: "base", qty: 2 },
+      ],
+    },
+    materials: [
+      {
+        id: 101,
+        sku: "CM-CAMEL-50",
+        name: "Camel Cement",
+        base_unit: "បាវ",
+        cost_usd: 4.2,
+        retail_price_usd: 4.9,
+        contractor_price_usd: 4.7,
+        is_active: true,
+      },
+    ],
+    priceTier: "contractor",
+    contractorId: 7,
+    contractorPriceMemory: mem,
+  });
+  assert.equal(resolvedKit.resolvedLines.length, 1);
+  assert.equal(resolvedKit.resolvedLines[0].unit_price_usd, 4.55); // Used contractor's remembered rate!
+  assert.equal(resolvedKit.resolvedLines[0].line_total_usd, 45.5);
+  assert.equal(resolvedKit.missingItems.length, 1);
+  assert.equal(resolvedKit.estimatedTotalUsd, 45.5);
+
+  // 4. Damaged / Broken Stock Write-Off plan
+  assert.ok(DEPOT_DAMAGE_REASONS.length >= 4);
+  const writeOff = computeDepotWriteOffPlan({
+    material: { id: 55, name: "Porcelain Tile 60x60", base_unit: "ម៉ែត្រការ៉េ", stock_qty: 20, cost_usd: 6.2 },
+    qtyDamaged: 3,
+    reason: DEPOT_DAMAGE_REASONS[0].km,
+    expenseDate: "2026-12-24",
+  });
+  assert.equal(writeOff.valid, true);
+  assert.equal(writeOff.nextStockQty, 17);
+  assert.equal(writeOff.costLossUsd, 18.6);
+  assert.equal(writeOff.expensePayload.category, "ទំនិញខូច / បែកបាក់ (Write-Off)");
+  assert.equal(writeOff.expensePayload.amount_usd, 18.6);
+
+  // 5. JSON Backup Verifier & Safe Annual Archiver (>1 Year, protects unpaid & CR-* credit books)
+  assert.equal(inspectBackupJsonText("{bad json").valid, false);
+  const goodCombinedJson = JSON.stringify(
+    buildCombinedBackupPayload({
+      martProducts: [{ id: 1 }, { id: 2 }],
+      martOrders: [{ id: "M-1" }],
+      depotData: {
+        materials: [{ id: 10 }],
+        orders: [{ id: "DP-1" }],
+        depotSettings: { phone: "012239140" },
+      },
+    }),
+  );
+  const inspected = inspectBackupJsonText(goodCombinedJson);
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.format, "combined");
+  assert.equal(inspected.counts.martProducts, 2);
+  assert.equal(inspected.counts.depotMaterials, 1);
+  assert.equal(inspected.restorable.depotSettings.phone, "012239140");
+
+  const nowMs = Date.parse("2026-12-24T00:00:00.000Z");
+  const arch = findArchivableOldRecords({
+    depotOrders: [
+      { id: "DP-OLD-SETTLED", doc_type: "invoice", status: "completed", total_usd: 100, paid_usd: 100, delivery_status: "delivered", created_at: "2025-06-01T00:00:00.000Z" },
+      { id: "DP-OLD-UNPAID", doc_type: "invoice", status: "confirmed", total_usd: 100, paid_usd: 50, delivery_status: "delivered", created_at: "2025-06-01T00:00:00.000Z" },
+      { id: "CR-20230101-1", doc_type: "invoice", status: "confirmed", total_usd: 500, paid_usd: 500, delivery_status: "delivered", created_at: "2023-01-01T00:00:00.000Z", items: [{ is_legacy_credit: true }] },
+      { id: "DP-RECENT", doc_type: "invoice", status: "completed", total_usd: 50, paid_usd: 50, delivery_status: "pickup", created_at: "2026-11-01T00:00:00.000Z" },
+    ],
+    martOrders: [
+      { id: "M-OLD-DONE", status: "completed", total_usd: 12, created_at: "2025-05-01T00:00:00.000Z" },
+      { id: "M-OLD-PEND", status: "pending", total_usd: 20, created_at: "2025-05-01T00:00:00.000Z" },
+    ],
+    olderThanDays: 365,
+    nowMs,
+  });
+  assert.equal(arch.depotArchiveOrders.length, 1);
+  assert.equal(arch.depotArchiveOrders[0].id, "DP-OLD-SETTLED");
+  assert.equal(arch.martArchiveOrders.length, 1);
+  assert.equal(arch.martArchiveOrders[0].id, "M-OLD-DONE");
+  assert.equal(arch.skippedUnpaidCount, 3); // DP-OLD-UNPAID + CR-* + M-OLD-PEND protected!
+
+  // 6. Lazy wiring check across Settings, POS, Invoices & Materials
+  const posSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
+  const invSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  const setSrc6 = fs.readFileSync(path.join(ROOT, "src/components/admin/SettingsTab.jsx"), "utf8");
+  const dSetSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"), "utf8");
+  assert.ok(posSrc6.includes('import("./DepotBundlesModal")') && posSrc6.includes("buildContractorPriceMemory"));
+  assert.ok(invSrc6.includes('import("./DepotBundlesModal")') && invSrc6.includes("buildContractorPriceMemory"));
+  assert.ok(setSrc6.includes('import("./SystemMaintenanceModal")'));
+  assert.ok(dSetSrc6.includes('import("../admin/SystemMaintenanceModal")'));
 });

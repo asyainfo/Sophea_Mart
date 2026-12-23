@@ -16,6 +16,9 @@ import {
   FiCalendar,
   FiTrendingUp,
   FiAward,
+  FiCreditCard,
+  FiClock,
+  FiLayers,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import {
@@ -40,6 +43,8 @@ import { sanitizeCsvCell } from "../../utils/security";
 const DepotAnalyticsChart = lazy(() => import("./DepotAnalyticsChart"));
 const DepotSupplierPayablesSection = lazy(() => import("./DepotSupplierPayablesSection"));
 const DepotDriverCodModal = lazy(() => import("./DepotDriverCodModal"));
+const DepotShiftDrawerModal = lazy(() => import("./DepotShiftDrawerModal"));
+const DepotDamageWriteOffModal = lazy(() => import("./DepotDamageWriteOffModal"));
 
 function fmtSignedUsd(val) {
   const n = Number(val || 0);
@@ -57,6 +62,7 @@ export default function DepotReportsTab({
   depotSettings = null,
   isAdmin = true,
   actorEmail = "",
+  onOpenOwnerDashboard,
   onReload,
   triggerToast,
 }) {
@@ -65,6 +71,8 @@ export default function DepotReportsTab({
   const [sendingTg, setSendingTg] = useState(false);
   const [copiedTg, setCopiedTg] = useState(false);
   const [codOpen, setCodOpen] = useState(false);
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [writeOffOpen, setWriteOffOpen] = useState(false);
 
   const todayKey = useMemo(() => toCambodiaDateKey(new Date()), []);
   const [period, setPeriod] = useState("month"); // "today" | "7d" | "month" | "custom_month" | "all"
@@ -351,9 +359,23 @@ export default function DepotReportsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenOwnerDashboard && (
+            <Button small variant="secondary" onClick={onOpenOwnerDashboard}>
+              <FiLayers size={14} /> {isKm ? "សរុប ២ ហាង" : "Mart + Depot"}
+            </Button>
+          )}
+          <Button small variant="secondary" onClick={() => setShiftOpen(true)}>
+            <FiClock size={14} /> {isKm ? "វេនថតលុយ" : "Shift Drawer"}
+          </Button>
           <Button small variant="secondary" onClick={() => setCodOpen(true)}>
             <FiTruck size={14} /> {isKm ? "បូកសរុបអ្នកដឹក (COD)" : "Driver COD"}
           </Button>
+          {isAdmin && (
+            <Button small variant="secondary" onClick={() => setWriteOffOpen(true)}>
+              <FiAlertTriangle size={14} className="text-rose-500" />{" "}
+              {isKm ? "ទំនិញខូច" : "Write-Off"}
+            </Button>
+          )}
           <Button
             small
             variant="secondary"
@@ -648,8 +670,12 @@ export default function DepotReportsTab({
               />
             </div>
             <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-500 tabular-nums">
-              <span>💵 {isKm ? "សាច់ប្រាក់" : "Cash"}: {fmt(analytics.cashUsd)}</span>
-              <span>🏦 ABA / KHQR: {fmt(analytics.bankUsd)}</span>
+              <span className="inline-flex items-center gap-1">
+                <FiDollarSign size={11} /> {isKm ? "សាច់ប្រាក់" : "Cash"}: {fmt(analytics.cashUsd)}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <FiCreditCard size={11} /> ABA / KHQR: {fmt(analytics.bankUsd)}
+              </span>
             </div>
           </div>
         </div>
@@ -921,6 +947,34 @@ export default function DepotReportsTab({
             depotSettings={depotSettings}
             actorEmail={actorEmail}
             onReload={onReload}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {shiftOpen && (
+        <Suspense fallback={null}>
+          <DepotShiftDrawerModal
+            open={shiftOpen}
+            onClose={() => setShiftOpen(false)}
+            orders={orders}
+            payments={payments}
+            expenses={expenses}
+            depotSettings={depotSettings}
+            actorEmail={actorEmail}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {writeOffOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <DepotDamageWriteOffModal
+            open={writeOffOpen}
+            onClose={() => setWriteOffOpen(false)}
+            materials={materials}
+            actorEmail={actorEmail}
+            onSuccess={() => onReload?.(true)}
             triggerToast={triggerToast}
           />
         </Suspense>

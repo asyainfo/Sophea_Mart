@@ -24,6 +24,8 @@ import {
   FiChevronUp,
   FiList,
   FiGrid,
+  FiSliders,
+  FiLayers,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -35,8 +37,10 @@ import DriverPickListModal from "./DriverPickListModal";
 
 const DepotReturnModal = lazy(() => import("./DepotReturnModal"));
 const DepotDriverCodModal = lazy(() => import("./DepotDriverCodModal"));
+const DepotBundlesModal = lazy(() => import("./DepotBundlesModal"));
 import { DEPOT_CATEGORIES } from "../../data/depotCategories";
 import {
+  buildContractorPriceMemory,
   buildRepeatOrderItems,
   computeDepotLineItem,
   computeDepotOrderTotals,
@@ -45,6 +49,7 @@ import {
   formatDepotUnitLabel,
   getMaterialSaleOptions,
   isLegacyCreditOrder,
+  lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
   round2,
 } from "../../utils/depot";
@@ -145,6 +150,9 @@ export default function DepotInvoicesTab({
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [returnOrder, setReturnOrder] = useState(null);
   const [markingDeliveredId, setMarkingDeliveredId] = useState(null);
+  const [bundlesOpen, setBundlesOpen] = useState(false);
+
+  const contractorPriceMemory = useMemo(() => buildContractorPriceMemory(orders), [orders]);
 
   const applyAutoZoneFee = ({ districtCode = "", addressText = "", forceOther = false } = {}) => {
     const res = lookupDeliveryZoneFee(deliveryZones, { districtCode, addressText });
@@ -235,18 +243,26 @@ export default function DepotInvoicesTab({
       }
       const nextTier = cust.customer_type === "contractor" ? "contractor" : "retail";
       setPriceTier(nextTier);
-      // Re-price existing lines to match contractor tier
+      // Re-price existing lines using contractor's last remembered rate first, then tier
       setDraftLines((prev) =>
         prev.map((line) => {
           const mat = materials.find((m) => m.id === line.material_id);
           if (!mat) return line;
-          return computeDepotLineItem({
+          const remembered = lookupContractorRememberedPrice(contractorPriceMemory, {
+            customerId: cust.id,
+            materialId: mat.id,
+            sectionId: line.section_id || line.unit_mode || "base",
+          });
+          const next = computeDepotLineItem({
             material: mat,
             unitMode: line.unit_mode,
             sectionId: line.section_id,
             qty: line.qty_ordered,
             priceTier: nextTier,
+            customUnitPrice: remembered ? remembered.priceUsd : null,
           });
+          if (remembered) next.remembered_rate = remembered.priceUsd;
+          return next;
         }),
       );
     }
@@ -275,6 +291,13 @@ export default function DepotInvoicesTab({
       (sectionId && options.find((o) => o.id === String(sectionId))) || options[0];
     const targetSectionId = chosen?.id || "base";
     const targetUnitMode = chosen?.isCustom ? chosen.id : targetSectionId;
+    const remembered = selectedCustomerId
+      ? lookupContractorRememberedPrice(contractorPriceMemory, {
+          customerId: selectedCustomerId,
+          materialId: mat.id,
+          sectionId: targetSectionId,
+        })
+      : null;
 
     setDraftLines((prev) => {
       const existingIdx = prev.findIndex(
@@ -294,16 +317,46 @@ export default function DepotInvoicesTab({
             : l,
         );
       }
-      return [
-        ...prev,
-        computeDepotLineItem({
-          material: mat,
-          unitMode: targetUnitMode,
-          sectionId: targetSectionId,
-          qty: 1,
-          priceTier,
-        }),
-      ];
+      const nextLine = computeDepotLineItem({
+        material: mat,
+        unitMode: targetUnitMode,
+        sectionId: targetSectionId,
+        qty: 1,
+        priceTier,
+        customUnitPrice: remembered ? remembered.priceUsd : null,
+      });
+      if (remembered) nextLine.remembered_rate = remembered.priceUsd;
+      return [...prev, nextLine];
+    });
+  };
+
+  const handleApplyBundleLines = (lines = []) => {
+    if (!lines.length) return;
+    setDraftLines((prev) => {
+      const next = [...prev];
+      for (const line of lines) {
+        const idx = next.findIndex(
+          (l) =>
+            l.material_id === line.material_id &&
+            String(l.section_id || l.unit_mode) === String(line.section_id || line.unit_mode),
+        );
+        if (idx >= 0) {
+          const mat = materials.find((m) => m.id === line.material_id);
+          if (mat) {
+            next[idx] = computeDepotLineItem({
+              material: mat,
+              unitMode: line.unit_mode,
+              sectionId: line.section_id,
+              qty: round2(Number(next[idx].qty_ordered || 0) + Number(line.qty_ordered || 1)),
+              priceTier,
+              customUnitPrice: next[idx].unit_price_usd,
+            });
+          }
+        } else {
+          next.push(line);
+        }
+      }
+      return next;
     });
   };
 
@@ -1052,7 +1105,10 @@ export default function DepotInvoicesTab({
                       </span>
                     </div>
                     {isExpanded && order.site_location && (
-                      <div className="text-[11px] text-slate-500">📍 {order.site_location}</div>
+                      <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                        <FiMapPin size={11} className="shrink-0" />
+                        <span>{order.site_location}</span>
+                      </div>
                     )}
                   </div>
 
@@ -1487,6 +1543,13 @@ export default function DepotInvoicesTab({
               </div>
               <button
                 type="button"
+                onClick={() => setBundlesOpen(true)}
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 inline-flex items-center gap-1"
+              >
+                <FiLayers size={13} /> {isKm ? "ឈុតសម្ភារៈ" : "Add Kit"}
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowBuilderCustom((v) => !v)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
               >
@@ -1595,16 +1658,38 @@ export default function DepotInvoicesTab({
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {saleOptions.slice(0, 4).map((opt) => {
-                        const optPrice =
-                          priceTier === "contractor" ? opt.contractor_usd : opt.retail_usd;
+                        const remembered = selectedCustomerId
+                          ? lookupContractorRememberedPrice(contractorPriceMemory, {
+                              customerId: selectedCustomerId,
+                              materialId: m.id,
+                              sectionId: opt.id,
+                            })
+                          : null;
+                        const optPrice = remembered
+                          ? remembered.priceUsd
+                          : priceTier === "contractor"
+                            ? opt.contractor_usd
+                            : opt.retail_usd;
                         return (
                           <button
                             key={opt.id}
                             type="button"
                             onClick={() => addMaterialLine(m, opt.id)}
-                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-slate-800 dark:hover:bg-white dark:hover:text-slate-900 text-slate-700 dark:text-slate-200 text-[10.5px] font-bold transition cursor-pointer"
+                            title={
+                              remembered
+                                ? isKm
+                                  ? `តម្លៃមេជាងធ្លាប់ទិញមុន (${remembered.dateKey})`
+                                  : `Remembered contractor rate (${remembered.dateKey})`
+                                : undefined
+                            }
+                            className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition cursor-pointer ${
+                              remembered
+                                ? "bg-amber-100 hover:bg-amber-200 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                                : "bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-slate-800 dark:hover:bg-white dark:hover:text-slate-900 text-slate-700 dark:text-slate-200"
+                            }`}
                           >
                             +{formatDepotUnitLabel(opt.label, isKm)} • {fmt(optPrice)}
+                            {remembered ? (isKm ? " (មុន)" : " (Last)") : ""}
                           </button>
                         );
                       })}
@@ -1670,9 +1755,10 @@ export default function DepotInvoicesTab({
                                 setCalcC("");
                               }
                             }}
-                            className="mt-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                            className="mt-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer inline-flex items-center gap-1"
                           >
-                            🧮 {isKm ? "គណនាខ្នាត (ទទឹង×បណ្តោយ / សន្លឹក×ម៉ែត្រ)" : "Measure Calc (W×L / Sheets×m)"}
+                            <FiSliders size={10} />
+                            {isKm ? "គណនាខ្នាត (ទទឹង×បណ្តោយ / សន្លឹក×ម៉ែត្រ)" : "Measure Calc (W×L / Sheets×m)"}
                           </button>
                           {isCalcOpen && (
                             <div className="mt-1.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1848,24 +1934,26 @@ export default function DepotInvoicesTab({
                     <button
                       type="button"
                       onClick={() => setDeliverImmediately(false)}
-                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 ${
                         !deliverImmediately
                           ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
                           : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                       }`}
                     >
-                      🚚 {isKm ? "អ្នកដឹកយកទៅជូន" : "Driver Delivery"}
+                      <FiTruck size={13} className="shrink-0" />
+                      {isKm ? "អ្នកដឹកយកទៅជូន" : "Driver Delivery"}
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeliverImmediately(true)}
-                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 ${
                         deliverImmediately
                           ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
                           : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                       }`}
                     >
-                      ✅ {isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Depot Pickup"}
+                      <FiCheckCircle size={13} className="shrink-0" />
+                      {isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Depot Pickup"}
                     </button>
                   </div>
                 </div>
@@ -2362,6 +2450,24 @@ export default function DepotInvoicesTab({
             depotSettings={depotSettings}
             actorEmail={actorEmail}
             onReload={onReload}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Material Bundles / Project Kits Modal */}
+      {bundlesOpen && (
+        <Suspense fallback={null}>
+          <DepotBundlesModal
+            open={bundlesOpen}
+            onClose={() => setBundlesOpen(false)}
+            materials={materials}
+            priceTier={priceTier}
+            contractorId={selectedCustomerId || null}
+            contractorPriceMemory={contractorPriceMemory}
+            isAdmin={isAdmin}
+            actorEmail={actorEmail}
+            onApplyLines={handleApplyBundleLines}
             triggerToast={triggerToast}
           />
         </Suspense>

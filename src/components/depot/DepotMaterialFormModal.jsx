@@ -7,6 +7,7 @@ import {
   FiTrash2,
   FiSliders,
   FiCamera,
+  FiZap,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -752,7 +753,7 @@ export default function DepotMaterialFormModal({
                 variant="secondary"
                 onClick={handleLoadCategoryPresetSections}
               >
-                {isKm ? "⚡ គំរូតាមប្រភេទ" : "⚡ Category Preset"}
+                <FiZap size={12} /> {isKm ? "គំរូតាមប្រភេទ" : "Category Preset"}
               </Button>
               {sections.length > 0 && retailNum > 0 && (
                 <Button
@@ -941,7 +942,7 @@ export default function DepotMaterialFormModal({
             setForm((prev) => ({ ...prev, sku: clean }));
             setScannerOpen(false);
             triggerToast?.(
-              isKm ? `📷 បានស្កេនកូដ៖ ${clean}` : `📷 Scanned SKU: ${clean}`,
+              isKm ? `បានស្កេនកូដ៖ ${clean}` : `Scanned SKU: ${clean}`,
               "success",
             );
           }}

@@ -25,6 +25,8 @@ import {
   FiPaperclip,
   FiBluetooth,
   FiX,
+  FiMapPin,
+  FiShield,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -353,11 +355,11 @@ export default function DepotCreditBookTab({
       triggerToast?.(
         isKm
           ? interestPaid > 0.009
-            ? `✅ បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} (ការប្រាក់ ${fmt(interestPaid)} + ប្រាក់ដើម ${fmt(principalPaid)})!`
-            : `✅ បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} ចូល ${res.settledCount} បំណុល (FIFO)!`
+            ? `បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} (ការប្រាក់ ${fmt(interestPaid)} + ប្រាក់ដើម ${fmt(principalPaid)})!`
+            : `បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} ចូល ${res.settledCount} បំណុល (FIFO)!`
           : interestPaid > 0.009
-            ? `✅ Settled ${fmt(res.appliedUsd)} (Interest ${fmt(interestPaid)} + Principal ${fmt(principalPaid)})!`
-            : `✅ Settled ${fmt(res.appliedUsd)} across ${res.settledCount} credit(s)!`,
+            ? `Settled ${fmt(res.appliedUsd)} (Interest ${fmt(interestPaid)} + Principal ${fmt(principalPaid)})!`
+            : `Settled ${fmt(res.appliedUsd)} across ${res.settledCount} credit(s)!`,
         "success",
       );
       onReload?.(true);
@@ -399,8 +401,8 @@ export default function DepotCreditBookTab({
       setTermFollowUpNote("");
       triggerToast?.(
         isKm
-          ? `✅ បានរក្សាទុកលក្ខខណ្ឌ និងការប្រាក់លើគ្រប់បំណុល (${targetOrders.length}) របស់អតិថិជននេះ!`
-          : `✅ Saved interest terms & promise date across ${targetOrders.length} credit(s)!`,
+          ? `បានរក្សាទុកលក្ខខណ្ឌ និងការប្រាក់លើគ្រប់បំណុល (${targetOrders.length}) របស់អតិថិជននេះ!`
+          : `Saved interest terms & promise date across ${targetOrders.length} credit(s)!`,
         "success",
       );
       onReload?.(true);
@@ -482,7 +484,7 @@ export default function DepotCreditBookTab({
         ],
       }));
       triggerToast?.(
-        isKm ? "📸 បានបង្ហោះរូបភស្តុតាងរួចរាល់!" : "📸 Proof photo uploaded!",
+        isKm ? "បានបង្ហោះរូបភស្តុតាងរួចរាល់!" : "Proof photo uploaded!",
         "success",
       );
     } finally {
@@ -532,7 +534,7 @@ export default function DepotCreditBookTab({
         return;
       }
       triggerToast?.(
-        isKm ? "📎 បានភ្ជាប់រូបភស្តុតាងចូលសៀវភៅបំណុលរួចរាល់!" : "📎 Attached proof photo to debt book!",
+        isKm ? "បានភ្ជាប់រូបភស្តុតាងចូលសៀវភៅបំណុលរួចរាល់!" : "Attached proof photo to debt book!",
         "success",
       );
       onReload?.(true);
@@ -558,7 +560,7 @@ export default function DepotCreditBookTab({
     await depotApi.deleteCreditProofPhotoFromStorage(photo.url).catch(() => {});
     if (lightboxPhoto?.url === photo.url) setLightboxPhoto(null);
     triggerToast?.(
-      isKm ? "🗑️ បានលុបរូបភស្តុតាងរួចរាល់!" : "🗑️ Proof photo removed!",
+      isKm ? "បានលុបរូបភស្តុតាងរួចរាល់!" : "Proof photo removed!",
       "success",
     );
     onReload?.(true);
@@ -578,7 +580,7 @@ export default function DepotCreditBookTab({
       }
       await printDepotCreditPaymentReceiptBluetooth(receipt, { depotSettings });
       triggerToast?.(
-        isKm ? "🖨️ បានបោះពុម្ពបង្កាន់ដៃតាម Bluetooth រួចរាល់!" : "🖨️ Printed receipt via Bluetooth!",
+        isKm ? "បានបោះពុម្ពបង្កាន់ដៃតាម Bluetooth រួចរាល់!" : "Printed receipt via Bluetooth!",
         "success",
       );
     } catch (err) {
@@ -611,8 +613,8 @@ export default function DepotCreditBookTab({
       triggerToast?.(
         res.ok
           ? isKm
-            ? "✅ បានផ្ញើរបាយការណ៍បញ្ជីជំពាក់ប្រចាំខែទៅ Telegram!"
-            : "✅ Sent Monthly Credit Summary to Telegram!"
+            ? "បានផ្ញើរបាយការណ៍បញ្ជីជំពាក់ប្រចាំខែទៅ Telegram!"
+            : "Sent Monthly Credit Summary to Telegram!"
           : `Telegram: ${res.error || "Check config"}`,
         res.ok ? "success" : "error",
       );
@@ -655,7 +657,7 @@ export default function DepotCreditBookTab({
       }
       setEditingProfileAccount(null);
       triggerToast?.(
-        isKm ? "✅ បានកែសម្រួលព័ត៌មានអតិថិជនរួចរាល់!" : "✅ Updated debtor contact info!",
+        isKm ? "បានកែសម្រួលព័ត៌មានអតិថិជនរួចរាល់!" : "Updated debtor contact info!",
         "success",
       );
       onReload?.(true);
@@ -685,8 +687,8 @@ export default function DepotCreditBookTab({
         orders: [ord],
         title: isKm ? `លុបវិក្កយបត្រជំពាក់ #${ord.id}?` : `Delete Credit Invoice #${ord.id}?`,
         message: isKm
-          ? `⚠️ បំណុលនេះភ្ជាប់ជាមួយវិក្កយបត្រលក់ពិត (#${ord.id} • ${fmt(ord.total_usd)})។ ការលុបនឹងលុបទាំងនៅក្នុង «សម្រង់តម្លៃ & វិក្កយបត្រលក់» ផងដែរ!`
-          : `⚠️ This debt is linked to Sales Invoice #${ord.id} (${fmt(ord.total_usd)}). Deleting it removes that invoice from Sales Invoices as well.`,
+          ? `បំណុលនេះភ្ជាប់ជាមួយវិក្កយបត្រលក់ពិត (#${ord.id} • ${fmt(ord.total_usd)})។ ការលុបនឹងលុបទាំងនៅក្នុង «សម្រង់តម្លៃ & វិក្កយបត្រលក់» ផងដែរ!`
+          : `This debt is linked to Sales Invoice #${ord.id} (${fmt(ord.total_usd)}). Deleting it removes that invoice from Sales Invoices as well.`,
       });
       return;
     }
@@ -714,10 +716,10 @@ export default function DepotCreditBookTab({
       message: isKm
         ? isLegacy
           ? `លុបបំណុល "${order.customer_name}" ចំនួន ${fmt(order.total_usd)} ចេញពីសៀវភៅជំពាក់ (មិនប៉ះពាល់វិក្កយបត្រលក់ និងស្តុកឃ្លាំងទេ)។`
-          : `⚠️ នេះជាវិក្កយបត្រលក់ពិត (${fmt(order.total_usd)}) — ការលុបនឹងលុបទាំងនៅក្នុង «វិក្កយបត្រលក់» ផងដែរ!`
+          : `នេះជាវិក្កយបត្រលក់ពិត (${fmt(order.total_usd)}) — ការលុបនឹងលុបទាំងនៅក្នុង «វិក្កយបត្រលក់» ផងដែរ!`
         : isLegacy
           ? `Delete manual credit entry (${fmt(order.total_usd)}) from Credit Book. Does not touch Sales Invoices or stock.`
-          : `⚠️ This is a real Sales Invoice (${fmt(order.total_usd)}) — deleting removes it from Sales Invoices too.`,
+          : `This is a real Sales Invoice (${fmt(order.total_usd)}) — deleting removes it from Sales Invoices too.`,
     });
   };
 
@@ -752,8 +754,8 @@ export default function DepotCreditBookTab({
         }
         triggerToast?.(
           isKm
-            ? "✅ បានលុបការបង់សង និងស្តារសមតុល្យបំណុលវិញរួចរាល់!"
-            : "✅ Payment reversed & balance restored!",
+            ? "បានលុបការបង់សង និងស្តារសមតុល្យបំណុលវិញរួចរាល់!"
+            : "Payment reversed & balance restored!",
           "success",
         );
       } else if (deleteConfirm.kind === "orders") {
@@ -772,7 +774,7 @@ export default function DepotCreditBookTab({
           setActiveAccKey(null);
         }
         triggerToast?.(
-          isKm ? "🗑️ បានលុបកំណត់ត្រាបំណុលរួចរាល់!" : "🗑️ Credit entry deleted!",
+          isKm ? "បានលុបកំណត់ត្រាបំណុលរួចរាល់!" : "Credit entry deleted!",
           "success",
         );
       }
@@ -835,11 +837,11 @@ export default function DepotCreditBookTab({
       triggerToast?.(
         wasEditing
           ? isKm
-            ? "✅ បានកែសម្រួលព័ត៌មានបំណុលរួចរាល់!"
-            : "✅ Credit entry updated!"
+            ? "បានកែសម្រួលព័ត៌មានបំណុលរួចរាល់!"
+            : "Credit entry updated!"
           : isKm
-            ? "✅ បានកត់បញ្ចូលបំណុលទៅក្នុងសៀវភៅជំពាក់រួចរាល់!"
-            : "✅ Credit entry added to Debt Book!",
+            ? "បានកត់បញ្ចូលបំណុលទៅក្នុងសៀវភៅជំពាក់រួចរាល់!"
+            : "Credit entry added to Debt Book!",
         "success",
       );
       onReload?.(true);
@@ -1241,24 +1243,28 @@ export default function DepotCreditBookTab({
                         <FiPhone size={11} /> {acc.phone}
                       </a>
                     )}
-                    {acc.siteLocation && <span>📍 {acc.siteLocation}</span>}
+                    {acc.siteLocation && (
+                      <span className="inline-flex items-center gap-1">
+                        <FiMapPin size={11} className="shrink-0" /> {acc.siteLocation}
+                      </span>
+                    )}
                   </div>
 
                   {(acc.guarantorName || acc.nextDueDate || acc.oldestUnpaidDate) && (
                     <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
                       {acc.oldestUnpaidDate && (
-                        <span>
-                          📅 {isKm ? "តាំងពី" : "Since"}: <strong>{acc.oldestUnpaidDate}</strong>
+                        <span className="inline-flex items-center gap-1">
+                          <FiCalendar size={11} className="shrink-0" /> {isKm ? "តាំងពី" : "Since"}: <strong>{acc.oldestUnpaidDate}</strong>
                         </span>
                       )}
                       {acc.nextDueDate && (
-                        <span className={acc.isPromiseOverdue ? "text-rose-600 dark:text-rose-400 font-bold" : ""}>
-                          ⏰ {isKm ? "សន្យាសង" : "Due"}: <strong>{acc.nextDueDate}</strong>
+                        <span className={`inline-flex items-center gap-1 ${acc.isPromiseOverdue ? "text-rose-600 dark:text-rose-400 font-bold" : ""}`}>
+                          <FiClock size={11} className="shrink-0" /> {isKm ? "សន្យាសង" : "Due"}: <strong>{acc.nextDueDate}</strong>
                         </span>
                       )}
                       {acc.guarantorName && (
-                        <span>
-                          🛡️ {isKm ? "អ្នកធានា" : "Guarantor"}: <strong>{acc.guarantorName}</strong>
+                        <span className="inline-flex items-center gap-1">
+                          <FiShield size={11} className="shrink-0" /> {isKm ? "អ្នកធានា" : "Guarantor"}: <strong>{acc.guarantorName}</strong>
                         </span>
                       )}
                     </div>
@@ -1964,22 +1970,23 @@ export default function DepotCreditBookTab({
             {/* 4 Tabs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
               {[
-                { id: "ledger", label: isKm ? "📒 ឥណពន្ធ / ឥណទាន" : "📒 Debit/Credit" },
-                { id: "pay", label: isKm ? "💵 បង់សង USD+រៀល" : "💵 Pay (USD+KHR)" },
-                { id: "terms", label: isKm ? "📅 ថ្ងៃសន្យា & រូបភស្តុតាង" : "📅 Terms & Proofs" },
-                { id: "docs", label: isKm ? "📄 លិខិត & ទារបំណុល" : "📄 Docs & Remind" },
-              ].map((t) => (
+                { id: "ledger", label: isKm ? "ឥណពន្ធ / ឥណទាន" : "Debit/Credit", Icon: FiBookOpen },
+                { id: "pay", label: isKm ? "បង់សង USD+រៀល" : "Pay (USD+KHR)", Icon: FiDollarSign },
+                { id: "terms", label: isKm ? "ថ្ងៃសន្យា & រូបភស្តុតាង" : "Terms & Proofs", Icon: FiCalendar },
+                { id: "docs", label: isKm ? "លិខិត & ទារបំណុល" : "Docs & Remind", Icon: FiFileText },
+              ].map(({ id, label, Icon }) => (
                 <button
-                  key={t.id}
+                  key={id}
                   type="button"
-                  onClick={() => setBookTab(t.id)}
-                  className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer ${
-                    bookTab === t.id
+                  onClick={() => setBookTab(id)}
+                  className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                    bookTab === id
                       ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                       : "text-slate-600 dark:text-slate-300"
                   }`}
                 >
-                  {t.label}
+                  <Icon size={13} className="shrink-0" />
+                  <span className="truncate">{label}</span>
                 </button>
               ))}
             </div>
@@ -2885,8 +2892,8 @@ export default function DepotCreditBookTab({
                     if (res.shared || res.downloaded) {
                       triggerToast?.(
                         isKm
-                          ? "✅ បានបង្កើតរូបបង្កាន់ដៃសងបំណុល PNG!"
-                          : "✅ Payment receipt PNG ready!",
+                          ? "បានបង្កើតរូបបង្កាន់ដៃសងបំណុល PNG!"
+                          : "Payment receipt PNG ready!",
                         "success",
                       );
                     }

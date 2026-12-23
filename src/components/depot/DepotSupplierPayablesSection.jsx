@@ -12,6 +12,7 @@ import {
   FiAlertTriangle,
   FiTrash2,
   FiBookOpen,
+  FiClock,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -139,8 +140,8 @@ export default function DepotSupplierPayablesSection({
       setBillForm(EMPTY_BILL);
       triggerToast?.(
         isKm
-          ? "✅ បានកត់ត្រាវិក្កយបត្រជំពាក់ក្រុមហ៊ុនរួចរាល់!"
-          : "✅ Recorded supplier payable bill!",
+          ? "បានកត់ត្រាវិក្កយបត្រជំពាក់ក្រុមហ៊ុនរួចរាល់!"
+          : "Recorded supplier payable bill!",
         "success",
       );
       onReload?.(true);
@@ -169,8 +170,8 @@ export default function DepotSupplierPayablesSection({
       setSupTab("bills");
       triggerToast?.(
         isKm
-          ? `✅ បានសងប្រាក់ ${fmt(res.appliedUsd)} ទៅក្រុមហ៊ុន ${activeSupplier.supplierName}!`
-          : `✅ Paid ${fmt(res.appliedUsd)} to ${activeSupplier.supplierName}!`,
+          ? `បានសងប្រាក់ ${fmt(res.appliedUsd)} ទៅក្រុមហ៊ុន ${activeSupplier.supplierName}!`
+          : `Paid ${fmt(res.appliedUsd)} to ${activeSupplier.supplierName}!`,
         "success",
       );
       onReload?.(true);
@@ -188,8 +189,8 @@ export default function DepotSupplierPayablesSection({
       triggerToast?.(
         res.ok
           ? isKm
-            ? "✅ បានផ្ញើបញ្ជីជំពាក់រោងចក្រទៅ Telegram!"
-            : "✅ Sent Supplier Payables summary to Telegram!"
+            ? "បានផ្ញើបញ្ជីជំពាក់រោងចក្រទៅ Telegram!"
+            : "Sent Supplier Payables summary to Telegram!"
           : `Telegram: ${res.error || "Check config"}`,
         res.ok ? "success" : "error",
       );
@@ -421,8 +422,8 @@ export default function DepotSupplierPayablesSection({
                         ` (${sup.unpaidReceipts.length} ${isKm ? "នៅជំពាក់" : "unpaid"})`}
                     </span>
                     {sup.nextDueDate && sup.balancePayableUsd > 0.009 && (
-                      <span className={sup.isOverdue ? "text-rose-600 font-bold" : ""}>
-                        ⏰ {isKm ? "ថ្ងៃសង" : "Due"}: {sup.nextDueDate}
+                      <span className={`inline-flex items-center gap-1 ${sup.isOverdue ? "text-rose-600 font-bold" : ""}`}>
+                        <FiClock size={11} /> {isKm ? "ថ្ងៃសង" : "Due"}: {sup.nextDueDate}
                       </span>
                     )}
                   </div>
@@ -873,7 +874,7 @@ export default function DepotSupplierPayablesSection({
           }
           setDeleteTarget(null);
           triggerToast?.(
-            isKm ? "🗑️ បានលុបវិក្កយបត្ររោងចក្ររួចរាល់!" : "🗑️ Deleted supplier bill!",
+            isKm ? "បានលុបវិក្កយបត្ររោងចក្ររួចរាល់!" : "Deleted supplier bill!",
             "success",
           );
           onReload?.(true);

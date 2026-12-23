@@ -7,6 +7,7 @@ import {
   FiCheckCircle,
   FiDollarSign,
   FiClock,
+  FiMapPin,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -96,11 +97,11 @@ export default function DepotDriverCodModal({
       triggerToast?.(
         asCredit
           ? isKm
-            ? `✅ បានបិទជើងដឹក #${trip.orderId} (រក្សាជាបំណុលជំពាក់)!`
-            : `✅ Closed trip #${trip.orderId} (kept on credit)!`
+            ? `បានបិទជើងដឹក #${trip.orderId} (រក្សាជាបំណុលជំពាក់)!`
+            : `Closed trip #${trip.orderId} (kept on credit)!`
           : isKm
-            ? `✅ បានទទួលប្រាក់ COD ${fmt(cashUsd)} ពី ${trip.driverName}!`
-            : `✅ Received ${fmt(cashUsd)} COD from ${trip.driverName}!`,
+            ? `បានទទួលប្រាក់ COD ${fmt(cashUsd)} ពី ${trip.driverName}!`
+            : `Received ${fmt(cashUsd)} COD from ${trip.driverName}!`,
         "success",
       );
       onReload?.(true);
@@ -121,8 +122,8 @@ export default function DepotDriverCodModal({
       triggerToast?.(
         res.ok
           ? isKm
-            ? "✅ បានផ្ញើរបាយការណ៍បូកសរុបប្រាក់អ្នកដឹក (COD) ទៅ Telegram!"
-            : "✅ Sent Driver COD Closing to Telegram!"
+            ? "បានផ្ញើរបាយការណ៍បូកសរុបប្រាក់អ្នកដឹក (COD) ទៅ Telegram!"
+            : "Sent Driver COD Closing to Telegram!"
           : `Telegram: ${res.error || "Check config"}`,
         res.ok ? "success" : "error",
       );
@@ -326,13 +327,23 @@ export default function DepotDriverCodModal({
                             {trip.customerName}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 truncate">
-                          {trip.siteLocation ? `📍 ${trip.siteLocation}` : "—"}
-                          {" • "}
-                          {isKm ? "COD ត្រូវប្រមូល" : "Expected COD"}:{" "}
-                          <strong>{fmt(trip.expectedCodUsd)}</strong>
+                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1.5">
+                          <span className="inline-flex items-center gap-0.5 truncate">
+                            {trip.siteLocation ? (
+                              <>
+                                <FiMapPin size={10} className="shrink-0" /> {trip.siteLocation}
+                              </>
+                            ) : (
+                              "—"
+                            )}
+                          </span>
+                          <span>•</span>
+                          <span>
+                            {isKm ? "COD ត្រូវប្រមូល" : "Expected COD"}:{" "}
+                            <strong>{fmt(trip.expectedCodUsd)}</strong>
+                          </span>
                           {trip.collectedCodUsd > 0.009 && (
-                            <span className="text-emerald-600 dark:text-emerald-400 font-bold ml-1.5">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                               • {isKm ? "បានប្រគល់" : "Handed"}: {fmt(trip.collectedCodUsd)}
                             </span>
                           )}

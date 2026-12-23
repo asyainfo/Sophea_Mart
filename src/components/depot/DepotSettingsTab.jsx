@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -15,18 +15,26 @@ import {
   FiRotateCcw,
   FiCheck,
   FiImage,
+  FiPhone,
+  FiAlertTriangle,
+  FiCheckCircle,
+  FiHardDrive,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import DepotDeliveryZonesEditor from "./DepotDeliveryZonesEditor";
+
+const SystemMaintenanceModal = lazy(() => import("../admin/SystemMaintenanceModal"));
 import {
   DEFAULT_DEPOT_SETTINGS,
   normalizeDepotSettings,
 } from "../../utils/depotSettings";
 import { DEFAULT_PREY_VENG_ZONE_FEES, round2 } from "../../utils/depot";
 import { buildDynamicKhqr, parseKhqrString } from "../../utils/khqr";
-import { validateImageFile } from "../../utils/security";
+import { downloadBlobFile, validateImageFile } from "../../utils/security";
+import { getBackupReminderStatus, markBackupCompleted } from "../../utils/backupPrefs";
 import { normalizeImageUrl } from "../../utils/product";
 import { depotApi } from "../../services/depotApi";
+import { formatDepotTelegramTestMessage } from "../../utils/depotPrinter";
 import { sendTelegramDetailed } from "../../services/telegram";
 import { DEPOT_VEHICLES } from "../../data/depotCategories";
 
@@ -61,6 +69,14 @@ export default function DepotSettingsTab({
   const [importingQr, setImportingQr] = useState(false);
   const [uploadingStaticQr, setUploadingStaticQr] = useState(false);
   const [testingTg, setTestingTg] = useState(false);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [backupStatus, setBackupStatus] = useState(() => getBackupReminderStatus());
+
+  useEffect(() => {
+    const syncBackup = () => setBackupStatus(getBackupReminderStatus());
+    window.addEventListener("sophea-backup-updated", syncBackup);
+    return () => window.removeEventListener("sophea-backup-updated", syncBackup);
+  }, []);
 
   // New driver quick form
   const [newDriver, setNewDriver] = useState({
@@ -296,12 +312,9 @@ export default function DepotSettingsTab({
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json;charset=utf-8;",
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sokleang-depot-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    downloadBlobFile(blob, `sokleang-depot-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    markBackupCompleted(payload.exported_at);
+    setBackupStatus(getBackupReminderStatus());
     triggerToast?.(
       isKm ? "បានទាញយកឯកសារបម្រុងទុកដេប៉ូ (JSON) រួចរាល់!" : "Exported Depot JSON backup!",
       "success",
@@ -313,12 +326,7 @@ export default function DepotSettingsTab({
     setTestingTg(true);
     try {
       const res = await sendTelegramDetailed(
-        [
-          `🏗️ <b>[ដេប៉ូ សុខលាង • SOKLEANG DEPOT] — សាកល្បងការភ្ជាប់ Telegram</b>`,
-          `🏪 ដេប៉ូ៖ ${draft.depot_name_km}`,
-          `📞 ទូរស័ព្ទ៖ ${draft.phone}`,
-          `✅ ការភ្ជាប់ដំណើរការល្អ ១០០%!`,
-        ].join("\n"),
+        formatDepotTelegramTestMessage(draft),
         "HTML",
       );
       triggerToast?.(
@@ -742,8 +750,12 @@ export default function DepotSettingsTab({
                       <span className="font-normal text-slate-500">• {drv.vehicle}</span>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-2">
-                    {drv.phone && <span>📞 {drv.phone}</span>}
+                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                    {drv.phone && (
+                      <span className="inline-flex items-center gap-1">
+                        <FiPhone size={11} /> {drv.phone}
+                      </span>
+                    )}
                     {drv.telegram && <span className="font-mono">@{drv.telegram}</span>}
                   </div>
                 </div>
@@ -802,11 +814,37 @@ export default function DepotSettingsTab({
 
       {/* 5. Backup & Telegram Diagnostics */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-        <div>
-          <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-            {isKm ? "៥. បម្រុងទុកទិន្នន័យដេប៉ូ & សាកល្បង Telegram" : "5. Depot Data Backup & Telegram"}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              {isKm ? "៥. បម្រុងទុកទិន្នន័យដេប៉ូ & សាកល្បង Telegram" : "5. Depot Data Backup & Telegram"}
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-extrabold ${
+                backupStatus.isDue
+                  ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                  : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+              }`}
+            >
+              {backupStatus.isDue ? (
+                <FiAlertTriangle size={11} />
+              ) : (
+                <FiCheckCircle size={11} />
+              )}
+              {backupStatus.neverBackedUp
+                ? isKm
+                  ? "គួរ Backup ប្រចាំខែ"
+                  : "Backup Recommended"
+                : backupStatus.isDue
+                  ? isKm
+                    ? `ហួស ${backupStatus.daysSinceBackup} ថ្ងៃ`
+                    : `${backupStatus.daysSinceBackup}d overdue`
+                  : isKm
+                    ? `Backup ${backupStatus.lastBackupAt.slice(0, 10)}`
+                    : `Backed up ${backupStatus.lastBackupAt.slice(0, 10)}`}
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             {isKm
               ? `សម្ភារៈ ${materials.length} • មេជាង ${customers.length} • វិក្កយបត្រ ${orders.length} • ទទួលស្តុកចូល ${stockReceipts.length}`
               : `${materials.length} materials • ${customers.length} contractors • ${orders.length} orders • ${stockReceipts.length} stock-in logs`}
@@ -824,12 +862,37 @@ export default function DepotSettingsTab({
                 ? "សាកល្បង Telegram ដេប៉ូ"
                 : "Test Depot Telegram"}
           </Button>
+          <Button small variant="secondary" onClick={() => setMaintenanceOpen(true)}>
+            <FiHardDrive size={13} />{" "}
+            {isKm ? "ពិនិត្យ Backup & ប័ណ្ណសារ" : "Verify & Archive"}
+          </Button>
           <Button small variant="secondary" onClick={handleExportBackup}>
             <FiDownload size={13} />{" "}
             {isKm ? "ទាញយក Backup (JSON)" : "Export Backup (JSON)"}
           </Button>
         </div>
       </section>
+
+      {maintenanceOpen && (
+        <Suspense fallback={null}>
+          <SystemMaintenanceModal
+            open={maintenanceOpen}
+            onClose={() => setMaintenanceOpen(false)}
+            actorEmail={actorEmail}
+            onSettingsRestored={({ depotSettings: nextS, deliveryZones: nextZ }) => {
+              if (nextS) {
+                setDraft(normalizeDepotSettings(nextS));
+                onSettingsUpdated?.(nextS);
+              }
+              if (nextZ) {
+                setZonesDraft(initZonesDraft(nextZ));
+                onZonesUpdated?.(nextZ);
+              }
+            }}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

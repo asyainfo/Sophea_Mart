@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, lazy, Suspense } from "react";
-import { FiPackage, FiMaximize, FiCheck, FiPrinter } from "react-icons/fi";
+import { FiPackage, FiMaximize, FiCheck, FiCheckCircle, FiPrinter } from "react-icons/fi";
 import { useTranslation } from "react-i18next";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -142,8 +142,8 @@ export default function StockReceiveModal({
 
       triggerToast?.(
         isKm
-          ? `✅ បន្ថែម +${addedUnits} ស្តុក "${selectedProduct.name}" (ស្តុកថ្មី៖ ${nextStock})`
-          : `✅ Added +${addedUnits} to "${selectedProduct.name}" (Stock: ${nextStock})`,
+          ? `បន្ថែម +${addedUnits} ស្តុក "${selectedProduct.name}" (ស្តុកថ្មី៖ ${nextStock})`
+          : `Added +${addedUnits} to "${selectedProduct.name}" (Stock: ${nextStock})`,
         "success",
       );
       setReceivedSession((prev) => [
@@ -443,10 +443,13 @@ export default function StockReceiveModal({
 
           {receivedSession.length > 0 && (
             <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200">
-                {isKm
-                  ? `✅ បានទទួល ${receivedSession.length} មុខ (${fmt(sessionInvoiceTotal)})`
-                  : `✅ Received ${receivedSession.length} item(s) this session (${fmt(sessionInvoiceTotal)})`}
+              <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                <FiCheckCircle size={14} className="shrink-0" />
+                <span>
+                  {isKm
+                    ? `បានទទួល ${receivedSession.length} មុខ (${fmt(sessionInvoiceTotal)})`
+                    : `Received ${receivedSession.length} item(s) this session (${fmt(sessionInvoiceTotal)})`}
+                </span>
               </div>
               <Button small variant="secondary" onClick={() => window.print()}>
                 <FiPrinter size={13} />{" "}

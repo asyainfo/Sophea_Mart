@@ -181,8 +181,8 @@ export default function DepotBarcodeLabelsModal({
       );
       triggerToast?.(
         isKm
-          ? `✅ បានរក្សាទុកកូដបាកូដស្វ័យប្រវត្តិ ${missingSkuSelected.length} មុខ — អាចស្កេនលើ POS បានភ្លាមៗ!`
-          : `✅ Saved auto-SKUs for ${missingSkuSelected.length} item(s) — ready for POS barcode scan!`,
+          ? `បានរក្សាទុកកូដបាកូដស្វ័យប្រវត្តិ ${missingSkuSelected.length} មុខ — អាចស្កេនលើ POS បានភ្លាមៗ!`
+          : `Saved auto-SKUs for ${missingSkuSelected.length} item(s) — ready for POS barcode scan!`,
         "success",
       );
       onSkusSaved?.();
@@ -257,8 +257,8 @@ export default function DepotBarcodeLabelsModal({
       });
       triggerToast?.(
         isKm
-          ? `🖨️ បានបោះពុម្ពស្លាកបាកូដ ${expandedLabels.length} សន្លឹកតាម Bluetooth!`
-          : `🖨️ Printed ${expandedLabels.length} barcode label(s) via Bluetooth!`,
+          ? `បានបោះពុម្ពស្លាកបាកូដ ${expandedLabels.length} សន្លឹកតាម Bluetooth!`
+          : `Printed ${expandedLabels.length} barcode label(s) via Bluetooth!`,
         "success",
       );
     } catch (err) {

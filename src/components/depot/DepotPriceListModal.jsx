@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { FiPrinter, FiImage, FiCopy, FiCheck, FiList } from "react-icons/fi";
+import { FiPrinter, FiImage, FiCopy, FiCheck, FiList, FiTag, FiUsers } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { DEPOT_CATEGORIES } from "../../data/depotCategories";
@@ -118,24 +118,24 @@ export default function DepotPriceListModal({
             <button
               type="button"
               onClick={() => setTier("retail")}
-              className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+              className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 tier === "retail"
                   ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
                   : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
               }`}
             >
-              🏷️ {isKm ? "តារាងតម្លៃលក់រាយ (Retail)" : "Retail Price List"}
+              <FiTag size={13} /> {isKm ? "តារាងតម្លៃលក់រាយ (Retail)" : "Retail Price List"}
             </button>
             <button
               type="button"
               onClick={() => setTier("contractor")}
-              className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+              className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 tier === "contractor"
                   ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
                   : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
               }`}
             >
-              👷 {isKm ? "តារាងតម្លៃមេជាង (Contractor)" : "Contractor Price List"}
+              <FiUsers size={13} /> {isKm ? "តារាងតម្លៃមេជាង (Contractor)" : "Contractor Price List"}
             </button>
           </div>
 

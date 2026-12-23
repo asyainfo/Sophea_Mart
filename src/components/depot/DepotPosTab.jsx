@@ -20,6 +20,10 @@ import {
   FiCamera,
   FiWifiOff,
   FiRefreshCw,
+  FiPackage,
+  FiDollarSign,
+  FiFileText,
+  FiClock,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -28,7 +32,10 @@ import DepotKhqrModal from "./DepotKhqrModal";
 import DriverPickListModal from "./DriverPickListModal";
 
 const BarcodeScanner = lazy(() => import("../scanner/BarcodeScanner"));
+const DepotShiftDrawerModal = lazy(() => import("./DepotShiftDrawerModal"));
+const DepotBundlesModal = lazy(() => import("./DepotBundlesModal"));
 import {
+  buildContractorPriceMemory,
   computeDepotLineItem,
   computeDepotOrderTotals,
   createCustomDepotLineItem,
@@ -36,6 +43,7 @@ import {
   formatDepotUnitLabel,
   getDepotStockHealth,
   getMaterialSaleOptions,
+  lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
   round2,
 } from "../../utils/depot";
@@ -61,7 +69,11 @@ import {
   getRuntimeExchangeRate,
 } from "../../utils/currency";
 import { normalizeImageUrl } from "../../utils/product";
-import { depotApi, loadDepotOfflinePosQueue } from "../../services/depotApi";
+import {
+  depotApi,
+  loadDepotOfflinePosQueue,
+  loadLocalDepotShift,
+} from "../../services/depotApi";
 
 const HELD_CARTS_KEY = "sokleang_depot_held_carts_v1";
 
@@ -94,6 +106,9 @@ function saveHeldCarts(list) {
 export default function DepotPosTab({
   materials = [],
   customers = [],
+  orders = [],
+  payments = [],
+  expenses = [],
   deliveryZones = {},
   depotSettings = null,
   actorEmail = "",
@@ -144,6 +159,17 @@ export default function DepotPosTab({
   const [completedSale, setCompletedSale] = useState(null);
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [sharingPng, setSharingPng] = useState(false);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [bundlesOpen, setBundlesOpen] = useState(false);
+  const [hasOpenShift, setHasOpenShift] = useState(() => Boolean(loadLocalDepotShift()));
+
+  const contractorPriceMemory = useMemo(() => buildContractorPriceMemory(orders), [orders]);
+
+  useEffect(() => {
+    const syncShift = () => setHasOpenShift(Boolean(loadLocalDepotShift()));
+    window.addEventListener("depot-shift-changed", syncShift);
+    return () => window.removeEventListener("depot-shift-changed", syncShift);
+  }, []);
 
   // Fast Smartphone Camera Barcode Scanner (lazy-loaded!)
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -184,8 +210,8 @@ export default function DepotPosTab({
       if (res.synced > 0) {
         triggerToast?.(
           isKm
-            ? `✅ បាន Sync វិក្កយបត្រ Offline ចំនួន ${res.synced} ចូលប្រព័ន្ធរួចរាល់!`
-            : `✅ Synced ${res.synced} offline sale(s) to Supabase!`,
+            ? `បាន Sync វិក្កយបត្រ Offline ចំនួន ${res.synced} ចូលប្រព័ន្ធរួចរាល់!`
+            : `Synced ${res.synced} offline sale(s) to Supabase!`,
           "success",
         );
         onReload?.(true);
@@ -291,6 +317,13 @@ export default function DepotPosTab({
       (sectionId && options.find((o) => String(o.id) === String(sectionId))) || options[0];
     const targetSecId = chosen?.id || "base";
     const targetMode = chosen?.isCustom ? chosen.id : targetSecId;
+    const remembered = selectedCustomerId
+      ? lookupContractorRememberedPrice(contractorPriceMemory, {
+          customerId: selectedCustomerId,
+          materialId: mat.id,
+          sectionId: targetSecId,
+        })
+      : null;
 
     setCart((prev) => {
       const idx = prev.findIndex(
@@ -312,17 +345,48 @@ export default function DepotPosTab({
             : l,
         );
       }
-      return [
-        ...prev,
-        computeDepotLineItem({
-          material: mat,
-          unitMode: targetMode,
-          sectionId: targetSecId,
-          qty: 1,
-          priceTier,
-        }),
-      ];
+      const nextLine = computeDepotLineItem({
+        material: mat,
+        unitMode: targetMode,
+        sectionId: targetSecId,
+        qty: 1,
+        priceTier,
+        customUnitPrice: remembered ? remembered.priceUsd : null,
+      });
+      if (remembered) nextLine.remembered_rate = remembered.priceUsd;
+      return [...prev, nextLine];
     });
+  };
+
+  const handleApplyBundleLines = (lines = []) => {
+    if (!lines.length) return;
+    setCart((prev) => {
+      const next = [...prev];
+      for (const line of lines) {
+        const idx = next.findIndex(
+          (l) =>
+            l.material_id === line.material_id &&
+            String(l.section_id || l.unit_mode) === String(line.section_id || line.unit_mode),
+        );
+        if (idx >= 0) {
+          const mat = materials.find((m) => m.id === line.material_id);
+          if (mat) {
+            next[idx] = computeDepotLineItem({
+              material: mat,
+              unitMode: line.unit_mode,
+              sectionId: line.section_id,
+              qty: round2(Number(next[idx].qty_ordered || 0) + Number(line.qty_ordered || 1)),
+              priceTier,
+              customUnitPrice: next[idx].unit_price_usd,
+            });
+          }
+        } else {
+          next.push(line);
+        }
+      }
+      return next;
+    });
+    setMobileView("cart");
   };
 
   const openCustomItemModal = (prefillName = "") => {
@@ -443,7 +507,29 @@ export default function DepotPosTab({
       setCustomerPhone(cust.phone || "");
       setSiteLocation(cust.site_location || "");
       const nextTier = cust.customer_type === "contractor" ? "contractor" : "retail";
-      handleTierSwitch(nextTier);
+      setPriceTier(nextTier);
+      setCart((prev) =>
+        prev.map((line) => {
+          if (!line.material_id || line.is_custom) return line;
+          const mat = materials.find((m) => m.id === line.material_id);
+          if (!mat) return line;
+          const remembered = lookupContractorRememberedPrice(contractorPriceMemory, {
+            customerId: cust.id,
+            materialId: mat.id,
+            sectionId: line.section_id || line.unit_mode || "base",
+          });
+          const updated = computeDepotLineItem({
+            material: mat,
+            unitMode: line.unit_mode,
+            sectionId: line.section_id,
+            qty: line.qty_ordered,
+            priceTier: nextTier,
+            customUnitPrice: remembered ? remembered.priceUsd : null,
+          });
+          if (remembered) updated.remembered_rate = remembered.priceUsd;
+          return updated;
+        }),
+      );
       if (needsDelivery && cust.site_location) {
         const z = lookupDeliveryZoneFee(deliveryZones, { addressText: cust.site_location });
         if (z.matchedKey !== "other") setDeliveryFeeUsd(String(z.feeUsd));
@@ -577,8 +663,8 @@ export default function DepotPosTab({
     resetCart();
     triggerToast?.(
       isKm
-        ? `⏸ បានផ្អាកកន្ត្រក "${entry.label}" (${fmt(entry.totalUsd)}) — អាចគិតលុយអតិថិជនផ្សេងបាន!`
-        : `⏸ Parked cart "${entry.label}" (${fmt(entry.totalUsd)})`,
+        ? `បានផ្អាកកន្ត្រក "${entry.label}" (${fmt(entry.totalUsd)}) — អាចគិតលុយអតិថិជនផ្សេងបាន!`
+        : `Parked cart "${entry.label}" (${fmt(entry.totalUsd)})`,
       "info",
     );
   };
@@ -624,7 +710,7 @@ export default function DepotPosTab({
     setTenderedKhr("");
     setMobileView("cart");
     triggerToast?.(
-      isKm ? `▶ បន្តគិតលុយ "${held.label}"` : `▶ Resumed "${held.label}"`,
+      isKm ? `បន្តគិតលុយ "${held.label}"` : `Resumed "${held.label}"`,
       "success",
     );
   };
@@ -653,8 +739,8 @@ export default function DepotPosTab({
       setBtStatus(getPrinterStatus());
       triggerToast?.(
         isKm
-          ? `🔵 បានភ្ជាប់ម៉ាស៊ីនព្រីន Bluetooth: ${res.deviceName}`
-          : `🔵 Connected Bluetooth Printer: ${res.deviceName}`,
+          ? `បានភ្ជាប់ម៉ាស៊ីនព្រីន Bluetooth: ${res.deviceName}`
+          : `Connected Bluetooth Printer: ${res.deviceName}`,
         "success",
       );
     } catch (err) {
@@ -688,7 +774,7 @@ export default function DepotPosTab({
         changeKhr: sale.changeKhr,
       });
       triggerToast?.(
-        isKm ? "🖨️ បានបោះពុម្ពតាម Bluetooth រួចរាល់!" : "🖨️ Printed via Bluetooth!",
+        isKm ? "បានបោះពុម្ពតាម Bluetooth រួចរាល់!" : "Printed via Bluetooth!",
         "success",
       );
     } catch (err) {
@@ -772,8 +858,8 @@ export default function DepotPosTab({
       resetCart();
       triggerToast?.(
         isKm
-          ? `📴 គ្មានអ៊ីនធឺណិត — បានរក្សាទុកវិក្កយបត្រ #${offlineOrder.id} ក្នុងម៉ាស៊ីន! នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ។`
-          : `📴 Offline — saved #${offlineOrder.id} locally! Auto-syncs when back online.`,
+          ? `គ្មានអ៊ីនធឺណិត — បានរក្សាទុកវិក្កយបត្រ #${offlineOrder.id} ក្នុងម៉ាស៊ីន! នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ។`
+          : `Offline — saved #${offlineOrder.id} locally! Auto-syncs when back online.`,
         "warning",
       );
     };
@@ -812,8 +898,8 @@ export default function DepotPosTab({
       resetCart();
       triggerToast?.(
         isKm
-          ? `✅ គិតលុយជោគជ័យ #${data.id} (${fmt(data.total_usd)})!`
-          : `✅ Sale completed #${data.id} (${fmt(data.total_usd)})!`,
+          ? `គិតលុយជោគជ័យ #${data.id} (${fmt(data.total_usd)})!`
+          : `Sale completed #${data.id} (${fmt(data.total_usd)})!`,
         "success",
       );
       onReload?.(true);
@@ -839,6 +925,28 @@ export default function DepotPosTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            small
+            variant="secondary"
+            onClick={() => setShiftModalOpen(true)}
+            className={
+              hasOpenShift
+                ? "!bg-emerald-50 !text-emerald-700 !border-emerald-200 dark:!bg-emerald-500/15 dark:!text-emerald-300 dark:!border-emerald-500/30"
+                : ""
+            }
+          >
+            <FiClock size={14} />{" "}
+            {hasOpenShift
+              ? isKm
+                ? "វេនថតលុយ (បើក)"
+                : "Shift Open"
+              : isKm
+                ? "បើកវេនថតលុយ"
+                : "Cash Drawer"}
+          </Button>
+          <Button small variant="secondary" onClick={() => setBundlesOpen(true)}>
+            <FiLayers size={14} /> {isKm ? "ឈុតសម្ភារៈ" : "Project Kits"}
+          </Button>
           <Button small variant="secondary" onClick={() => openCustomItemModal("")}>
             <FiEdit3 size={14} /> {isKm ? "+ ទំនិញផ្សេង" : "+ Custom Item"}
           </Button>
@@ -957,13 +1065,13 @@ export default function DepotPosTab({
         <button
           type="button"
           onClick={() => setMobileView("catalog")}
-          className={`py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+          className={`py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 ${
             mobileView === "catalog"
               ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
               : "text-slate-600 dark:text-slate-300"
           }`}
         >
-          📦 {isKm ? "ជ្រើសសម្ភារៈ" : "Materials"} ({filteredMaterials.length})
+          <FiPackage size={14} /> {isKm ? "ជ្រើសសម្ភារៈ" : "Materials"} ({filteredMaterials.length})
         </button>
         <button
           type="button"
@@ -974,7 +1082,7 @@ export default function DepotPosTab({
               : "text-slate-600 dark:text-slate-300"
           }`}
         >
-          🛒 {isKm ? "កន្ត្រក" : "Cart"} ({cart.length})
+          <FiShoppingCart size={14} /> {isKm ? "កន្ត្រក" : "Cart"} ({cart.length})
           {cart.length > 0 && (
             <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px]">
               {fmt(orderTotals.totalUsd)}
@@ -1402,24 +1510,24 @@ export default function DepotPosTab({
             <button
               type="button"
               onClick={() => setNeedsDelivery(false)}
-              className={`py-2 px-2.5 rounded-xl border font-bold cursor-pointer ${
+              className={`py-2 px-2.5 rounded-xl border font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 !needsDelivery
                   ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900"
                   : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
               }`}
             >
-              ✅ {isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Counter Pickup"}
+              <FiCheckCircle size={13} /> {isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Counter Pickup"}
             </button>
             <button
               type="button"
               onClick={() => setNeedsDelivery(true)}
-              className={`py-2 px-2.5 rounded-xl border font-bold cursor-pointer ${
+              className={`py-2 px-2.5 rounded-xl border font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 needsDelivery
                   ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900"
                   : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
               }`}
             >
-              🚚 {isKm ? "អ្នកដឹកយកទៅជូន" : "Driver Delivery"}
+              <FiTruck size={13} /> {isKm ? "អ្នកដឹកយកទៅជូន" : "Driver Delivery"}
             </button>
           </div>
 
@@ -1501,21 +1609,21 @@ export default function DepotPosTab({
           {/* Payment Method Switch */}
           <div className="grid grid-cols-3 gap-1.5 text-xs">
             {[
-              { id: "cash", km: "💵 សាច់ប្រាក់", en: "💵 Cash" },
-              { id: "bank", km: "📱 KHQR", en: "📱 KHQR" },
-              { id: "credit", km: "📋 កត់ជំពាក់", en: "📋 Credit" },
-            ].map((pm) => (
+              { id: "cash", km: "សាច់ប្រាក់", en: "Cash", Icon: FiDollarSign },
+              { id: "bank", km: "KHQR", en: "KHQR", Icon: FiSmartphone },
+              { id: "credit", km: "កត់ជំពាក់", en: "Credit", Icon: FiFileText },
+            ].map(({ id, km, en, Icon }) => (
               <button
-                key={pm.id}
+                key={id}
                 type="button"
-                onClick={() => setPaymentMethod(pm.id)}
-                className={`py-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                  paymentMethod === pm.id
+                onClick={() => setPaymentMethod(id)}
+                className={`py-2.5 rounded-xl border font-extrabold cursor-pointer transition inline-flex items-center justify-center gap-1.5 ${
+                  paymentMethod === id
                     ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900"
                     : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
-                {isKm ? pm.km : pm.en}
+                <Icon size={13} /> {isKm ? km : en}
               </button>
             ))}
           </div>
@@ -1843,11 +1951,13 @@ export default function DepotPosTab({
                 {fmtKHR(completedSale.order.total_usd, exchangeRate)}
               </div>
               {completedSale.offlineQueued && (
-                <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
-                  📴{" "}
-                  {isKm
-                    ? "បានរក្សាទុកក្នុងម៉ាស៊ីន (Offline) — នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ"
-                    : "Saved locally (Offline) — auto-syncs once internet reconnects"}
+                <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center justify-center gap-1.5">
+                  <FiWifiOff size={13} className="shrink-0" />
+                  <span>
+                    {isKm
+                      ? "បានរក្សាទុកក្នុងម៉ាស៊ីន (Offline) — នឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ"
+                      : "Saved locally (Offline) — auto-syncs once internet reconnects"}
+                  </span>
                 </div>
               )}
               {completedSale.changeUsd > 0.004 && (
@@ -1956,6 +2066,39 @@ export default function DepotPosTab({
         onOrderUpdated={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
+
+      {/* Lazy-Loaded Depot Material Bundles / Project Kits Modal */}
+      {bundlesOpen && (
+        <Suspense fallback={null}>
+          <DepotBundlesModal
+            open={bundlesOpen}
+            onClose={() => setBundlesOpen(false)}
+            materials={materials}
+            priceTier={priceTier}
+            contractorId={selectedCustomerId || null}
+            contractorPriceMemory={contractorPriceMemory}
+            actorEmail={actorEmail}
+            onApplyLines={handleApplyBundleLines}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Depot Shift & Cash Drawer Modal */}
+      {shiftModalOpen && (
+        <Suspense fallback={null}>
+          <DepotShiftDrawerModal
+            open={shiftModalOpen}
+            onClose={() => setShiftModalOpen(false)}
+            orders={orders}
+            payments={payments}
+            expenses={expenses}
+            depotSettings={depotSettings}
+            actorEmail={actorEmail}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
 
       {/* Lazy-Loaded Continuous Smartphone Barcode Scanner */}
       <Suspense fallback={null}>

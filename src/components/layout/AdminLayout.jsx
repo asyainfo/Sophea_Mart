@@ -279,13 +279,14 @@ export default function AdminLayout({
                   onSwitchWorkspace("mart");
                   setMobileMenuOpen(false);
                 }}
-                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer truncate ${
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer inline-flex items-center justify-center gap-1 truncate ${
                   !isDepot
                     ? "bg-blue-600 text-white shadow-sm"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
-                🛒 {t("workspace.mart", "Mart")}
+                <FiShoppingCart size={12} className="shrink-0" />
+                <span className="truncate">{t("workspace.mart", "Mart")}</span>
               </button>
               <button
                 type="button"
@@ -293,13 +294,14 @@ export default function AdminLayout({
                   onSwitchWorkspace("depot");
                   setMobileMenuOpen(false);
                 }}
-                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer truncate ${
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer inline-flex items-center justify-center gap-1 truncate ${
                   isDepot
                     ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
-                🏗️ {t("workspace.depot", "Depot")}
+                <FiLayers size={12} className="shrink-0" />
+                <span className="truncate">{t("workspace.depot", "Depot")}</span>
               </button>
             </div>
           )}

@@ -8,6 +8,7 @@ import {
   FiCopy,
   FiCheck,
   FiFileText,
+  FiMapPin,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -102,8 +103,8 @@ export default function DepotMonthlyPackModal({
       triggerToast?.(
         res.ok
           ? isKm
-            ? `✅ បានផ្ញើបញ្ជីបិទខែមេជាង (${selectedRows.length} នាក់) ទៅ Telegram!`
-            : `✅ Sent Monthly Pack (${selectedRows.length} contractors) to Telegram!`
+            ? `បានផ្ញើបញ្ជីបិទខែមេជាង (${selectedRows.length} នាក់) ទៅ Telegram!`
+            : `Sent Monthly Pack (${selectedRows.length} contractors) to Telegram!`
           : `Telegram: ${res.error || "Check config"}`,
         res.ok ? "success" : "error",
       );
@@ -353,10 +354,16 @@ export default function DepotMonthlyPackModal({
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {customer.phone || "—"}
-                        {customer.site_location ? ` • 📍 ${customer.site_location}` : ""} •{" "}
-                        {summary.unpaidCount} {isKm ? "វិក្កយបត្រ" : "invoices"}
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1.5">
+                        <span>{customer.phone || "—"}</span>
+                        {customer.site_location && (
+                          <span className="inline-flex items-center gap-0.5 truncate">
+                            • <FiMapPin size={10} className="shrink-0" /> {customer.site_location}
+                          </span>
+                        )}
+                        <span>
+                          • {summary.unpaidCount} {isKm ? "វិក្កយបត្រ" : "invoices"}
+                        </span>
                       </div>
                     </div>
                   </label>

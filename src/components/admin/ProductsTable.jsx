@@ -23,6 +23,7 @@ import {
   FiCalendar,
   FiPackage,
   FiClipboard,
+  FiPercent,
 } from "react-icons/fi";
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../utils/currency";
 import {
@@ -56,6 +57,7 @@ export default function ProductsTable({
   onOpenRestockList,
   onOpenReceiveStock,
   onOpenStocktake,
+  onOpenExpiryAssistant,
   onToggleStock,
   onQuickStockChange,
   onQuickPriceChange,
@@ -426,6 +428,26 @@ export default function ProductsTable({
             >
               <FiClipboard size={14} className="text-indigo-600 dark:text-indigo-400" />
               {t("products_table.stocktake", "Stocktake")}
+            </Button>
+          )}
+          {isAdmin && onOpenExpiryAssistant && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenExpiryAssistant}
+              title={
+                lang.startsWith("km")
+                  ? "បញ្ចុះតម្លៃទំនិញជិតផុតកំណត់ & លក់យឺត"
+                  : "Expiry & Slow-Mover Clearance"
+              }
+            >
+              <FiPercent size={14} className="text-amber-600 dark:text-amber-400" />
+              {lang.startsWith("km") ? "ជិតផុតកំណត់" : "Clearance"}
+              {healthCounts.expiring > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                  {healthCounts.expiring}
+                </span>
+              )}
             </Button>
           )}
           {onOpenRestockList && healthCounts.low + healthCounts.out > 0 && (

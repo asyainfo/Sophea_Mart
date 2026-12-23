@@ -30,6 +30,7 @@ import {
   FiClock,
   FiBluetooth,
   FiShare2,
+  FiFileText,
 } from "react-icons/fi";
 import { QRCodeSVG } from "qrcode.react";
 import { adminApi } from "../../services/adminApi";
@@ -378,8 +379,8 @@ export default function PosCashierTab({
       const next = await connectBluetoothPrinter();
       triggerToast?.(
         isKm
-          ? `✅ បានភ្ជាប់ម៉ាស៊ីនបោះពុម្ព៖ ${next.deviceName}`
-          : `✅ Connected thermal printer: ${next.deviceName}`,
+          ? `បានភ្ជាប់ម៉ាស៊ីនបោះពុម្ព៖ ${next.deviceName}`
+          : `Connected thermal printer: ${next.deviceName}`,
         "success",
       );
     } catch (err) {
@@ -397,7 +398,7 @@ export default function PosCashierTab({
     try {
       await printReceiptBluetooth(receiptObj, receiptWidth);
       triggerToast?.(
-        isKm ? "🖨️ បានបោះពុម្ពវិក្កយបត្រតាម Bluetooth!" : "🖨️ Printed receipt via Bluetooth!",
+        isKm ? "បានបោះពុម្ពវិក្កយបត្រតាម Bluetooth!" : "Printed receipt via Bluetooth!",
         "success",
       );
     } catch (err) {
@@ -684,8 +685,8 @@ export default function PosCashierTab({
       if (stockQty <= 0 || nextUnits > stockQty) {
         triggerToast?.(
           isKm
-            ? `⚠️ "${displayName}" — ស្តុកក្នុងប្រព័ន្ធនៅសល់ ${stockQty}`
-            : `⚠️ Low/Zero system stock for "${displayName}" (In stock: ${stockQty})`,
+            ? `"${displayName}" — ស្តុកក្នុងប្រព័ន្ធនៅសល់ ${stockQty}`
+            : `Low/Zero system stock for "${displayName}" (In stock: ${stockQty})`,
           "info",
         );
       }
@@ -1067,7 +1068,7 @@ export default function PosCashierTab({
               checking: false,
               paid: true,
               unconfigured: false,
-              statusText: isKm ? "✅ ទទួលប្រាក់ KHQR ជោគជ័យ!" : "✅ Payment Verified by Bakong!",
+              statusText: isKm ? "ទទួលប្រាក់ KHQR ជោគជ័យ!" : "Payment Verified by Bakong!",
             });
             if (autoComplete && !submittingRef.current) {
               completeSaleRef.current?.();
@@ -1260,15 +1261,15 @@ export default function PosCashierTab({
       if (queuedOffline) {
         triggerToast?.(
           isKm
-            ? `💾 រក្សាទុក Offline: ${orderId} (${fmt(totals.totalUsd)}) — នឹង Sync ពេលមានអ៊ីនធឺណិត`
-            : `💾 Saved offline: ${orderId} (${fmt(totals.totalUsd)}) — auto-syncs online`,
+            ? `រក្សាទុក Offline: ${orderId} (${fmt(totals.totalUsd)}) — នឹង Sync ពេលមានអ៊ីនធឺណិត`
+            : `Saved offline: ${orderId} (${fmt(totals.totalUsd)}) — auto-syncs online`,
           "info",
         );
       } else {
         triggerToast?.(
           safePayment === "credit"
-            ? `📝 ${orderId} → ${creditCustomerName.trim()} (${fmt(totals.totalUsd)})`
-            : `✅ ${orderId} (${fmt(totals.totalUsd)})`,
+            ? `${orderId} → ${creditCustomerName.trim()} (${fmt(totals.totalUsd)})`
+            : `${orderId} (${fmt(totals.totalUsd)})`,
           "success",
         );
       }
@@ -1535,7 +1536,10 @@ export default function PosCashierTab({
                 </div>
               )}
               <div className="bg-slate-900 text-slate-300 px-3 py-2 text-[11px] flex items-center justify-between flex-wrap gap-2">
-                <span>🟢 {t("pos.continuous_mode", "Continuous Scan Mode")}</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  {t("pos.continuous_mode", "Continuous Scan Mode")}
+                </span>
                 <span className="text-blue-400 font-semibold">
                   {t("pos.tap_rescan", "Tap camera to rescan same item")}
                 </span>
@@ -1680,8 +1684,9 @@ export default function PosCashierTab({
         >
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
             <div>
-              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                🧾 {t("pos.current_bill", "Current Counter Bill")}
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <FiShoppingBag size={16} className="text-blue-600 dark:text-blue-400" />
+                {t("pos.current_bill", "Current Counter Bill")}
               </h3>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {totals.totalItems} {t("pos.items_unit", "items")}
@@ -1713,8 +1718,9 @@ export default function PosCashierTab({
           {heldBills.length > 0 && (
             <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 space-y-1.5">
               <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center justify-between">
-                <span>
-                  ⏸ {t("pos.held_bills", "Held Bills")} ({heldBills.length})
+                <span className="inline-flex items-center gap-1.5">
+                  <FiPauseCircle size={12} />
+                  {t("pos.held_bills", "Held Bills")} ({heldBills.length})
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -2036,8 +2042,9 @@ export default function PosCashierTab({
           {/* Record as Customer Credit Panel */}
           {paymentMethod === "credit" && cart.length > 0 && (
             <div className="rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 p-3.5 space-y-2.5 text-xs">
-              <div className="font-bold text-amber-800 dark:text-amber-300">
-                📝 {t("pos.credit_box_title", "Send Bill to Customer Credits Ledger")}
+              <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                <FiFileText size={13} />
+                {t("pos.credit_box_title", "Send Bill to Customer Credits Ledger")}
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -2091,8 +2098,9 @@ export default function PosCashierTab({
           {paymentMethod === "cash" && cart.length > 0 && (
             <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  💵 {t("pos.cash_calculator_title", "Cash Received & Change")}
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <FiDollarSign size={13} />
+                  {t("pos.cash_calculator_title", "Cash Received & Change")}
                 </span>
                 {(tenderedUsd || tenderedKhr) && (
                   <button
@@ -2235,11 +2243,23 @@ export default function PosCashierTab({
             onClick={handleCompleteSale}
             className="py-3 text-base"
           >
-            {isCompleting
-              ? t("pos.recording_sale", "Recording Sale...")
-              : paymentMethod === "credit"
-                ? `📝 ${t("pos.complete_credit", "Record Credit & Deduct Stock")} (${fmt(totals.totalUsd)})`
-                : `✅ ${t("pos.complete_sale", "Complete Sale")} (${fmt(totals.totalUsd)})`}
+            {isCompleting ? (
+              t("pos.recording_sale", "Recording Sale...")
+            ) : paymentMethod === "credit" ? (
+              <>
+                <FiFileText size={16} />
+                <span>
+                  {t("pos.complete_credit", "Record Credit & Deduct Stock")} ({fmt(totals.totalUsd)})
+                </span>
+              </>
+            ) : (
+              <>
+                <FiCheckCircle size={16} />
+                <span>
+                  {t("pos.complete_sale", "Complete Sale")} ({fmt(totals.totalUsd)})
+                </span>
+              </>
+            )}
           </Button>
 
           <div className="hidden lg:flex items-center justify-center gap-3 text-[10.5px] text-slate-400 pt-0.5">
@@ -2258,8 +2278,11 @@ export default function PosCashierTab({
           className="lg:hidden fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 rounded-2xl flex items-center justify-between shadow-2xl z-40 cursor-pointer border border-slate-700"
         >
           <div>
-            <div className="font-extrabold text-sm">
-              🧾 {totals.totalItems} items • {fmt(totals.totalUsd)}
+            <div className="font-extrabold text-sm flex items-center gap-1.5">
+              <FiShoppingBag size={14} className="text-emerald-400" />
+              <span>
+                {totals.totalItems} items • {fmt(totals.totalUsd)}
+              </span>
             </div>
             <div className="text-[11px] text-slate-400">
               {totals.totalKhr.toLocaleString()} ៛

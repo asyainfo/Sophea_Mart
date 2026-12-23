@@ -9,7 +9,9 @@ import {
   allocateSupplierFifoPayment,
   applyDeliveryTripToOrderItems,
   computeDepotReturnPlan,
+  computeDepotWriteOffPlan,
   computeWeightedAverageCost,
+  DEFAULT_DEPOT_BUNDLES,
   DEFAULT_PREY_VENG_ZONE_FEES,
   generateDepotDocId,
   getSignedDepotPaymentAmount,
@@ -27,6 +29,37 @@ const LOCAL_ZONES_KEY = "sokleang_depot_delivery_zones_v1";
 const LOCAL_STOCK_RECEIPTS_KEY = "sokleang_depot_stock_receipts_v1";
 const LOCAL_EXPENSES_KEY = "sokleang_depot_expenses_v1";
 const LOCAL_POS_OFFLINE_QUEUE_KEY = "sokleang_depot_pos_offline_queue_v1";
+const LOCAL_DEPOT_SHIFT_KEY = "sokleang_depot_active_shift_v1";
+const LOCAL_DEPOT_SHIFT_HISTORY_KEY = "sokleang_depot_shift_history_v1";
+const LOCAL_DEPOT_BUNDLES_KEY = "sokleang_depot_bundles_v1";
+
+export function loadLocalDepotBundles() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_DEPOT_BUNDLES_KEY) || "null");
+    if (Array.isArray(raw) && raw.length > 0) return raw;
+  } catch {
+    // Ignore storage error
+  }
+  return DEFAULT_DEPOT_BUNDLES;
+}
+
+export function loadLocalDepotShift() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_DEPOT_SHIFT_KEY) || "null");
+    return raw && raw.opened_at ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalDepotShiftHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_DEPOT_SHIFT_HISTORY_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
 
 export function loadDepotOfflinePosQueue() {
   try {
@@ -2233,6 +2266,205 @@ export const depotApi = {
       return { error: null };
     } catch (error) {
       return { error };
+    }
+  },
+
+  // ==========================================================================
+  // DEPOT CASHIER SHIFT & CASH-DRAWER RECONCILIATION (ZERO NEW SQL TABLES)
+  // ==========================================================================
+  async fetchDepotShiftState() {
+    const localShift = loadLocalDepotShift();
+    const localHistory = loadLocalDepotShiftHistory();
+    try {
+      const [activeRes, histRes] = await Promise.all([
+        adminApi.getSetting("depot_active_shift").catch(() => ({ value: null })),
+        adminApi.getSetting("depot_shift_history").catch(() => ({ value: null })),
+      ]);
+      const activeShift =
+        activeRes?.value && activeRes.value.opened_at ? activeRes.value : localShift;
+      const history = Array.isArray(histRes?.value) ? histRes.value : localHistory;
+      try {
+        if (activeShift) localStorage.setItem(LOCAL_DEPOT_SHIFT_KEY, JSON.stringify(activeShift));
+        else localStorage.removeItem(LOCAL_DEPOT_SHIFT_KEY);
+        localStorage.setItem(LOCAL_DEPOT_SHIFT_HISTORY_KEY, JSON.stringify(history.slice(0, 20)));
+      } catch {
+        // Ignore storage errors
+      }
+      return { activeShift, history };
+    } catch {
+      return { activeShift: localShift, history: localHistory };
+    }
+  },
+
+  async openDepotShift({ openingFloatUsd = 0, cashierName = "", cashierEmail = "" } = {}) {
+    const shift = {
+      id: `DSH-${Date.now().toString().slice(-6)}`,
+      opened_at: new Date().toISOString(),
+      opening_float_usd: round2(Math.max(0, Number(openingFloatUsd || 0))),
+      cashier_name: String(cashierName || cashierEmail || "Staff").trim(),
+      cashier_email: String(cashierEmail || "").trim(),
+      status: "open",
+    };
+    try {
+      localStorage.setItem(LOCAL_DEPOT_SHIFT_KEY, JSON.stringify(shift));
+      window.dispatchEvent(new Event("depot-shift-changed"));
+    } catch {
+      // Ignore storage errors
+    }
+    await adminApi.setSetting("depot_active_shift", shift).catch(() => {});
+    recordAdminActivity(
+      "shift.open",
+      `[Sokleang Depot] Opened counter shift ${shift.id} (Float $${shift.opening_float_usd.toFixed(2)})`,
+      cashierEmail,
+    );
+    return { data: shift, error: null };
+  },
+
+  async closeDepotShift({ shift, summary, countedUsd = 0, countedKhr = 0, notes = "", actorEmail = "" } = {}) {
+    if (!shift) return { data: null, error: new Error("No open Depot shift") };
+    const closedRecord = {
+      ...shift,
+      status: "closed",
+      closed_at: new Date().toISOString(),
+      closed_by: actorEmail || shift.cashier_email || "",
+      expected_cash_usd: round2(Number(summary?.expectedCashInDrawerUsd || 0)),
+      counted_usd: round2(Number(countedUsd || 0)),
+      counted_khr: Math.round(Number(countedKhr || 0)),
+      counted_total_usd: round2(Number(summary?.countedTotalUsd || 0)),
+      variance_usd: round2(Number(summary?.varianceUsd || 0)),
+      cash_collected_usd: round2(Number(summary?.cashCollectedUsd || 0)),
+      bank_collected_usd: round2(Number(summary?.bankCollectedUsd || 0)),
+      expenses_usd: round2(Number(summary?.deductedExpensesUsd || 0)),
+      orders_count: Number(summary?.ordersCount || 0),
+      notes: String(notes || "").trim(),
+    };
+    const nextHistory = [closedRecord, ...loadLocalDepotShiftHistory()].slice(0, 20);
+    try {
+      localStorage.removeItem(LOCAL_DEPOT_SHIFT_KEY);
+      localStorage.setItem(LOCAL_DEPOT_SHIFT_HISTORY_KEY, JSON.stringify(nextHistory));
+      window.dispatchEvent(new Event("depot-shift-changed"));
+    } catch {
+      // Ignore storage errors
+    }
+    await Promise.all([
+      adminApi.setSetting("depot_active_shift", null).catch(() => {}),
+      adminApi.setSetting("depot_shift_history", nextHistory).catch(() => {}),
+    ]);
+    recordAdminActivity(
+      "shift.close",
+      `[Sokleang Depot] Closed shift ${shift.id} (Expected $${closedRecord.expected_cash_usd.toFixed(2)}, Counted $${closedRecord.counted_total_usd.toFixed(2)})`,
+      actorEmail,
+    );
+    return { data: closedRecord, history: nextHistory, error: null };
+  },
+
+  // ==========================================================================
+  // CONSTRUCTION MATERIAL BUNDLES / KITS (ZERO NEW SQL TABLES)
+  // ==========================================================================
+  async fetchDepotBundles() {
+    const local = loadLocalDepotBundles();
+    try {
+      const res = await adminApi.getSetting("depot_material_bundles").catch(() => ({ value: null }));
+      const bundles =
+        Array.isArray(res?.value) && res.value.length > 0 ? res.value : local;
+      try {
+        localStorage.setItem(LOCAL_DEPOT_BUNDLES_KEY, JSON.stringify(bundles));
+      } catch {
+        // Ignore storage errors
+      }
+      return bundles;
+    } catch {
+      return local;
+    }
+  },
+
+  async saveDepotBundles(bundles = [], actorEmail = "") {
+    const clean = Array.isArray(bundles) ? bundles.slice(0, 40) : [];
+    try {
+      localStorage.setItem(LOCAL_DEPOT_BUNDLES_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage errors
+    }
+    const { error } = await adminApi
+      .setSetting("depot_material_bundles", clean)
+      .catch((err) => ({ error: err }));
+    recordAdminActivity(
+      "settings.update",
+      `[Sokleang Depot] Updated material bundles (${clean.length} kit(s))`,
+      actorEmail,
+    );
+    return { bundles: clean, synced: !error, error: error || null };
+  },
+
+  // ==========================================================================
+  // DAMAGED / BROKEN STOCK WRITE-OFF (DEDUCTS STOCK + LOGS COST LOSS IN P&L)
+  // ==========================================================================
+  async recordMaterialDamageWriteOff({
+    material,
+    qtyDamaged = 0,
+    reason = "",
+    notes = "",
+    expenseDate = "",
+    actorEmail = "",
+  } = {}) {
+    const plan = computeDepotWriteOffPlan({
+      material,
+      qtyDamaged,
+      reason,
+      notes,
+      expenseDate,
+    });
+    if (!plan.valid) {
+      return { data: null, error: new Error("Invalid damaged quantity or material") };
+    }
+    try {
+      // 1. Deduct damaged quantity from yard stock
+      const { error: matErr } = await supabase
+        .from("depot_materials")
+        .update({ stock_qty: plan.nextStockQty })
+        .eq("id", material.id);
+      if (matErr) throw matErr;
+
+      // 2. Log cost loss into depot_expenses (if unit cost > 0, or record $0 audit note)
+      if (plan.costLossUsd > 0) {
+        await depotApi.recordExpense(plan.expensePayload, actorEmail);
+      }
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "product.stock",
+        `[Depot Write-Off] ${material.name}: -${plan.deductedBaseQty} ${material.base_unit} (Cost loss $${plan.costLossUsd.toFixed(2)})`,
+        actorEmail,
+      );
+      return { data: plan, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  // ==========================================================================
+  // ANNUAL FREE-TIER ARCHIVER (PRUNE ARCHIVED SETTLED ORDERS > 1 YEAR)
+  // ==========================================================================
+  async pruneArchivedDepotOrders(orderIds = [], actorEmail = "") {
+    const cleanIds = (orderIds || []).map((id) => String(id || "").trim()).filter(Boolean);
+    if (!cleanIds.length) return { deletedCount: 0, error: null };
+    try {
+      let deletedCount = 0;
+      for (let i = 0; i < cleanIds.length; i += 50) {
+        const batch = cleanIds.slice(i, i + 50);
+        const { error } = await supabase.from("depot_orders").delete().in("id", batch);
+        if (error) throw error;
+        deletedCount += batch.length;
+      }
+      depotApi.clearCache();
+      recordAdminActivity(
+        "order.delete",
+        `[Archive Maintenance] Pruned ${deletedCount} archived settled Depot invoice(s)`,
+        actorEmail,
+      );
+      return { deletedCount, error: null };
+    } catch (error) {
+      return { deletedCount: 0, error };
     }
   },
 };

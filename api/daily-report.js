@@ -153,7 +153,7 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
     const headers = { apikey: apiKey, Authorization: `Bearer ${bearer}` };
     const [ordRes, payRes, delRes, matRes, expRes] = await Promise.all([
       fetch(
-        `${supabaseUrl}/rest/v1/depot_orders?select=id,doc_type,status,items,total_usd,paid_usd,delivery_status,created_at&limit=1000`,
+        `${supabaseUrl}/rest/v1/depot_orders?select=id,doc_type,status,items,total_usd,paid_usd,delivery_status,created_at&order=created_at.desc&limit=1000`,
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
       ),
       fetch(
@@ -161,7 +161,7 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
       ),
       fetch(
-        `${supabaseUrl}/rest/v1/depot_deliveries?select=created_at&order=created_at.desc&limit=300`,
+        `${supabaseUrl}/rest/v1/depot_deliveries?select=status,cod_amount_usd,created_at&order=created_at.desc&limit=300`,
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
       ),
       fetch(
@@ -205,13 +205,13 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
         }
       }
 
-      if (o.delivery_status === "pending" || o.delivery_status === "partial") {
-        pendingDeliveriesCount += 1;
-      }
-
       const isLegacy =
         String(o.id || "").startsWith("CR-") ||
         (Array.isArray(o.items) && Boolean(o.items[0]?.is_legacy_credit));
+
+      if (!isLegacy && (o.delivery_status === "pending" || o.delivery_status === "partial")) {
+        pendingDeliveriesCount += 1;
+      }
 
       if (!isLegacy && o.created_at && toCambodiaDateKey(o.created_at) === dateKey) {
         todaySalesUsd += tot;
@@ -243,6 +243,10 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
       (d) => d.created_at && toCambodiaDateKey(d.created_at) === dateKey,
     ).length;
 
+    const pendingDriverCodUsd = (deliveries || [])
+      .filter((d) => d.status === "dispatched")
+      .reduce((sum, d) => sum + Math.max(0, Number(d.cod_amount_usd || 0)), 0);
+
     const lowOrOutCount = (materials || []).filter((m) => {
       if (m.is_active === false) return false;
       const qty = Number(m.stock_qty || 0);
@@ -259,6 +263,7 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
       todayBankUsd: Math.round(todayBankUsd * 100) / 100,
       todayExpensesUsd: Math.round(todayExpensesUsd * 100) / 100,
       todayTripsCount,
+      pendingDriverCodUsd: Math.round(pendingDriverCodUsd * 100) / 100,
       totalReceivablesUsd: Math.round(totalReceivablesUsd * 100) / 100,
       longTermReceivablesUsd: Math.round(longTermReceivablesUsd * 100) / 100,
       longTermCount,
@@ -405,6 +410,13 @@ async function handler(req, res) {
       }
       depotLines.push(
         `🚚 ជើងដឹកជញ្ជូនថ្ងៃនេះ៖ <b>${depotSummary.todayTripsCount} ជើង</b>`,
+      );
+      if (depotSummary.pendingDriverCodUsd > 0.009) {
+        depotLines.push(
+          `💵 ប្រាក់ COD នៅជាប់នឹងអ្នកដឹក៖ <b>$${depotSummary.pendingDriverCodUsd.toFixed(2)}</b>`,
+        );
+      }
+      depotLines.push(
         `----------------------------------------`,
         `💳 បំណុលអតិថិជន/មេជាងសរុប៖ <b>$${depotSummary.totalReceivablesUsd.toFixed(2)}</b>`,
       );

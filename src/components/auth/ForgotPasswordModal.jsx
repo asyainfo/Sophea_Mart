@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
-import { FiLoader, FiClock } from "react-icons/fi";
+import { FiLoader, FiClock, FiCheckCircle } from "react-icons/fi";
 import { useTranslation } from "react-i18next";
 
 const COOLDOWN_SECONDS = 60;
@@ -153,10 +153,13 @@ export default function ForgotPasswordModal({
 
         {sentToEmail && (
           <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 space-y-1">
-            <div>
-              {isKm
-                ? `✅ តំណភ្ជាប់ប្តូរពាក្យសម្ងាត់ត្រូវបានផ្ញើទៅ ${sentToEmail}`
-                : `✅ Reset link sent to ${sentToEmail}`}
+            <div className="flex items-center gap-1.5">
+              <FiCheckCircle size={14} className="shrink-0" />
+              <span>
+                {isKm
+                  ? `តំណភ្ជាប់ប្តូរពាក្យសម្ងាត់ត្រូវបានផ្ញើទៅ ${sentToEmail}`
+                  : `Reset link sent to ${sentToEmail}`}
+              </span>
             </div>
             <div className="font-normal opacity-90">
               {isKm

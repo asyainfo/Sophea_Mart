@@ -8,6 +8,11 @@ import {
   FiCopy,
   FiCheck,
   FiExternalLink,
+  FiUser,
+  FiPhone,
+  FiMapPin,
+  FiDollarSign,
+  FiCheckCircle,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
@@ -223,13 +228,13 @@ export default function DriverPickListModal({
                       setVehicleInfo(d.vehicle || vehicleInfo);
                       setDriverTelegram(d.telegram || "");
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
                       selected
                         ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
                         : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
                     }`}
                   >
-                    🚚 {d.name} {d.vehicle ? `(${d.vehicle})` : ""}
+                    <FiTruck size={12} /> {d.name} {d.vehicle ? `(${d.vehicle})` : ""}
                   </button>
                 );
               })}
@@ -317,14 +322,19 @@ export default function DriverPickListModal({
 
           <div className="p-3.5 space-y-3">
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs space-y-1">
-              <div className="font-bold text-slate-900 dark:text-white">
-                👤 {order.customer_name || "អតិថិជនទូទៅ"}
+              <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-x-2">
+                <span className="inline-flex items-center gap-1">
+                  <FiUser size={12} /> {order.customer_name || "អតិថិជនទូទៅ"}
+                </span>
                 {order.customer_phone && (
-                  <span className="ml-2 text-slate-500">• 📞 {order.customer_phone}</span>
+                  <span className="text-slate-500 inline-flex items-center gap-1">
+                    • <FiPhone size={11} /> {order.customer_phone}
+                  </span>
                 )}
               </div>
-              <div className="text-slate-600 dark:text-slate-300">
-                📍 {order.site_location || (isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Depot Pickup")}
+              <div className="text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <FiMapPin size={12} className="shrink-0" />
+                <span>{order.site_location || (isKm ? "យកនៅដេប៉ូផ្ទាល់" : "Depot Pickup")}</span>
               </div>
             </div>
 
@@ -357,19 +367,31 @@ export default function DriverPickListModal({
 
             {showCod && (
               <div
-                className={`px-3 py-2 rounded-xl text-xs font-extrabold ${
+                className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 ${
                   balUsd > 0.009
                     ? "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
                     : "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30"
                 }`}
               >
-                {balUsd > 0.009
-                  ? isKm
-                    ? `💵 ប្រាក់ត្រូវប្រមូល (COD)៖ ${fmt(balUsd)} (${fmtKHR(balUsd)})`
-                    : `💵 Cash to Collect (COD): ${fmt(balUsd)} (${fmtKHR(balUsd)})`
-                  : isKm
-                    ? "✅ អតិថិជនបានទូទាត់ពេញរួចរាល់ (មិនបាច់យកប្រាក់)"
-                    : "✅ Paid in Full — No Cash Collection Needed"}
+                {balUsd > 0.009 ? (
+                  <>
+                    <FiDollarSign size={14} className="shrink-0" />
+                    <span>
+                      {isKm
+                        ? `ប្រាក់ត្រូវប្រមូល (COD)៖ ${fmt(balUsd)} (${fmtKHR(balUsd)})`
+                        : `Cash to Collect (COD): ${fmt(balUsd)} (${fmtKHR(balUsd)})`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <FiCheckCircle size={14} className="shrink-0" />
+                    <span>
+                      {isKm
+                        ? "អតិថិជនបានទូទាត់ពេញរួចរាល់ (មិនបាច់យកប្រាក់)"
+                        : "Paid in Full — No Cash Collection Needed"}
+                    </span>
+                  </>
+                )}
               </div>
             )}
           </div>

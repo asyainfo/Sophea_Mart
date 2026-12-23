@@ -101,8 +101,8 @@ export default function StocktakeModal({
 
       triggerToast?.(
         isKm
-          ? `✅ បានកែតម្រូវស្តុកចំនួន ${data.updated_count} មុខរួចរាល់!`
-          : `✅ Stocktake applied to ${data.updated_count} product(s)!`,
+          ? `បានកែតម្រូវស្តុកចំនួន ${data.updated_count} មុខរួចរាល់!`
+          : `Stocktake applied to ${data.updated_count} product(s)!`,
         "success",
       );
       setRows([]);

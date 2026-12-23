@@ -28,6 +28,7 @@ export default function DepotStarterCatalogModal({
   const [catFilter, setCatFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [selectedSkus, setSelectedSkus] = useState(() => new Set());
+  const [startWithZeroStock, setStartWithZeroStock] = useState(true);
   const [importing, setImporting] = useState(false);
 
   const existingKeys = useMemo(() => {
@@ -88,14 +89,17 @@ export default function DepotStarterCatalogModal({
     let addedCount = 0;
     try {
       for (const item of chosen) {
-        const { error } = await depotApi.addMaterial(item, actorEmail);
+        const payload = startWithZeroStock
+          ? { ...item, stock_qty: 0, image_url: "" }
+          : { ...item, image_url: "" };
+        const { error } = await depotApi.addMaterial(payload, actorEmail);
         if (!error) addedCount += 1;
       }
       setSelectedSkus(new Set());
       triggerToast?.(
         isKm
-          ? `បានបញ្ចូលសម្ភារៈគំរូចំនួន ${addedCount} មុខរួចរាល់!`
-          : `Imported ${addedCount} starter material(s)!`,
+          ? `បានបញ្ចូលសម្ភារៈសំណង់ចំនួន ${addedCount} មុខរួចរាល់! អាចបន្ថែមរូបភាពតាមក្រោយបានគ្រប់ពេល`
+          : `Imported ${addedCount} depot material(s)! You can upload photos anytime.`,
         "success",
       );
       await onImported?.();
@@ -169,6 +173,26 @@ export default function DepotStarterCatalogModal({
             <FiCheck size={14} />{" "}
             {isKm ? "ជ្រើសទាំងអស់ក្នុងបញ្ជី" : "Toggle All Visible"}
           </Button>
+        </div>
+
+        {/* Initial Stock Preference + Photo Note */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+          <label className="inline-flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={startWithZeroStock}
+              onChange={(e) => setStartWithZeroStock(e.target.checked)}
+              className="rounded border-slate-300 text-slate-900"
+            />
+            {isKm
+              ? "ដាក់ស្តុកដំបូង = 0 (ដើម្បីបញ្ចូលស្តុកជាក់ស្តែងក្នុងឃ្លាំងពេលក្រោយ)"
+              : "Import with Stock = 0 (enter your real yard stock later)"}
+          </label>
+          <span className="text-[11px] font-semibold text-slate-500">
+            {isKm
+              ? "មិនចាំបាច់មានរូបភាពមុនទេ — អាចថត/បង្ហោះរូបតាមក្រោយបាន"
+              : "No photos needed now — upload pictures anytime"}
+          </span>
         </div>
 
         {/* Selectable Catalog Grid */}
