@@ -37,7 +37,7 @@ import { adminApi } from "../services/adminApi";
 import { analyticsApi } from "../services/analyticsApi";
 import { supabase } from "../../../shared/services/supabase";
 import { fmt, computeBillTotals } from "../../../shared/utils/currency";
-import { buildDynamicKhqr } from "../../../shared/utils/khqr";
+import { buildDynamicKhqr, getCustomerKhqrPresentation } from "../../../shared/utils/khqr";
 import {
   connectBluetoothPrinter,
   disconnectThermalPrinter,
@@ -1011,6 +1011,11 @@ export default function PosCashierTab({
       setSearchQuery("");
     }
   };
+
+    const khqrDisplay = useMemo(
+      () => getCustomerKhqrPresentation(khqrCfg, "SOPHEA MART"),
+      [khqrCfg],
+    );
 
     const khqrPayload = useMemo(() => {
       if (paymentMethod !== "bank" || !cart.length || !khqrCfg.bakong_account_id) {
@@ -2005,15 +2010,15 @@ export default function PosCashierTab({
                   </div>
                   <div className="min-w-0 flex-1 space-y-1.5 text-xs">
                     <div className="font-extrabold text-slate-900 dark:text-white truncate">
-                      {khqrCfg.merchant_name}
+                      {khqrDisplay.merchantName}
                     </div>
                     <div className="text-blue-600 dark:text-blue-400 font-black text-base">
                       {qrCurrency === "KHR"
                         ? `${totals.totalKhr.toLocaleString()} ៛`
                         : fmt(totals.totalUsd)}
                     </div>
-                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      {khqrCfg.bakong_account_id}
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      {khqrDisplay.subtitle}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       <button
@@ -2530,52 +2535,52 @@ export default function PosCashierTab({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white text-slate-900 p-6 shadow-2xl text-center space-y-4"
+            className="w-full max-w-sm rounded-3xl bg-white text-slate-900 shadow-2xl text-center overflow-hidden"
           >
-            <div className="flex items-center justify-between">
-              <span className="px-2.5 py-1 rounded-full bg-rose-600 text-white text-xs font-black tracking-wider">
-                KHQR
-              </span>
+            <div className="bg-[#e1232e] text-white px-5 py-3.5 flex items-center justify-between">
+              <span className="text-base font-black tracking-widest">KHQR</span>
               <button
                 type="button"
                 onClick={() => setShowFullQr(false)}
-                className="p-1.5 rounded-full bg-slate-100 text-slate-600 cursor-pointer"
+                className="p-1.5 rounded-full bg-white/20 hover:bg-white/30 text-white cursor-pointer"
               >
                 <FiX size={16} />
               </button>
             </div>
-            <div>
-              <div className="text-sm font-bold text-slate-500">
-                {khqrCfg.merchant_name}
+            <div className="p-6 space-y-4">
+              <div>
+                <div className="text-sm font-extrabold text-slate-900">
+                  {khqrDisplay.merchantName}
+                </div>
+                <div className="text-3xl font-black text-blue-600 mt-1 tabular-nums">
+                  {qrCurrency === "KHR"
+                    ? `${totals.totalKhr.toLocaleString()} ៛`
+                    : fmt(totals.totalUsd)}
+                </div>
+                <div className="text-xs text-slate-500 font-semibold mt-0.5 tabular-nums">
+                  {qrCurrency === "KHR"
+                    ? fmt(totals.totalUsd)
+                    : `${totals.totalKhr.toLocaleString()} ៛`}
+                </div>
               </div>
-              <div className="text-3xl font-black text-blue-600 mt-1">
-                {qrCurrency === "KHR"
-                  ? `${totals.totalKhr.toLocaleString()} ៛`
-                  : fmt(totals.totalUsd)}
+              <div className="inline-block p-4 rounded-2xl bg-white border-2 border-slate-200 shadow-inner">
+                <QRCodeSVG value={khqrPayload.qr} size={220} />
               </div>
-              <div className="text-xs text-slate-400 mt-0.5">
-                {qrCurrency === "KHR"
-                  ? fmt(totals.totalUsd)
-                  : `${totals.totalKhr.toLocaleString()} ៛`}
+              <div className="text-xs font-bold text-slate-600">
+                {khqrDisplay.subtitle}
               </div>
+              {khqrVerifyState.paid ? (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                  <FiCheckCircle size={15} />
+                  {isKm ? "ទទួលប្រាក់ជោគជ័យ!" : "Payment Confirmed!"}
+                </div>
+              ) : autoCheckKhqr && !khqrVerifyState.unconfigured ? (
+                <div className="text-[11px] font-semibold text-blue-600 flex items-center justify-center gap-1.5">
+                  <FiRefreshCw size={12} className="animate-spin" />
+                  {isKm ? "កំពុងរង់ចាំការស្កេនបង់ប្រាក់..." : "Listening for Bakong confirmation..."}
+                </div>
+              ) : null}
             </div>
-            <div className="inline-block p-4 rounded-2xl bg-white border-2 border-slate-200 shadow-inner">
-              <QRCodeSVG value={khqrPayload.qr} size={220} />
-            </div>
-            <div className="text-xs font-mono text-slate-500">
-              {khqrCfg.bakong_account_id}
-            </div>
-            {khqrVerifyState.paid ? (
-              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-extrabold flex items-center justify-center gap-1.5">
-                <FiCheckCircle size={15} />
-                {isKm ? "ទទួលប្រាក់ជោគជ័យ!" : "Payment Confirmed!"}
-              </div>
-            ) : autoCheckKhqr && !khqrVerifyState.unconfigured ? (
-              <div className="text-[11px] font-semibold text-blue-600 flex items-center justify-center gap-1.5">
-                <FiRefreshCw size={12} className="animate-spin" />
-                {isKm ? "កំពុងរង់ចាំការស្កេនបង់ប្រាក់..." : "Listening for Bakong confirmation..."}
-              </div>
-            ) : null}
           </div>
         </div>
       )}

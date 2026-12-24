@@ -31,7 +31,11 @@ import { getAdminActivityLog, clearAdminActivityLog } from "../../../shared/util
 import { sendTelegramDetailed } from "../../../shared/services/telegram";
 import { formatCambodiaDateTime } from "../utils/product";
 import { DEFAULT_KHQR_CONFIG, clampExchangeRate } from "../../../shared/utils/storePrefs";
-import { buildDynamicKhqr, parseKhqrString } from "../../../shared/utils/khqr";
+import {
+  buildDynamicKhqr,
+  getCustomerKhqrPresentation,
+  parseKhqrString,
+} from "../../../shared/utils/khqr";
 import {
   connectBluetoothPrinter,
   connectSerialPrinter,
@@ -892,6 +896,17 @@ export default function SettingsTab({
                 </>
               )}
             </div>
+
+            {khqrDraft.bakong_account_id && (
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
+                <FiCheckCircle size={12} className="shrink-0" />
+                <span>
+                  {isKm
+                    ? `អតិថិជននឹងឃើញ៖ "${getCustomerKhqrPresentation(khqrDraft).merchantName} • ${getCustomerKhqrPresentation(khqrDraft).subtitle}" (លាក់លេខកូដធនាគារខាងក្នុង)`
+                    : `Customer view: "${getCustomerKhqrPresentation(khqrDraft).merchantName} • ${getCustomerKhqrPresentation(khqrDraft).subtitle}" (routing ID hidden)`}
+                </span>
+              </div>
+            )}
 
             <label className="flex items-start gap-2 pt-0.5 cursor-pointer select-none">
               <input

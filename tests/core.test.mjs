@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 import { fmt, fmtKHR, USD_TO_KHR, computeBillTotals } from "../src/shared/utils/currency.js";
-import { buildDynamicKhqr, parseKhqrString } from "../src/shared/utils/khqr.js";
+import {
+  buildDynamicKhqr,
+  getCustomerKhqrPresentation,
+  parseKhqrString,
+} from "../src/shared/utils/khqr.js";
 import {
   extractStorageObjectPath,
   findOrphanedStorageFiles,
@@ -3025,5 +3029,84 @@ test("Button form forwarding, Mart Credit PNG+KHQR invoices & Clearance original
     clearModalSrc.includes("attachClearanceMeta") &&
       clearModalSrc.includes("handleRestoreOriginalPrices") &&
       clearModalSrc.includes("footer={modalFooter}"),
+  );
+});
+
+test("Customer-safe KHQR official card presentation & Executive Financial Report A4 PDF / PNG", () => {
+  // 1. Technical Bakong routing IDs (e.g. abaakhppxxx@abaa) are mapped to official bank labels & hidden from customers
+  const abaView = getCustomerKhqrPresentation({
+    bakong_account_id: "abaakhppxxx@abaa",
+    merchant_name: "ASYA KRI",
+  });
+  assert.equal(abaView.merchantName, "ASYA KRI");
+  assert.equal(abaView.bankLabel, "ABA Bank");
+  assert.equal(abaView.subtitle, "ABA Bank • Bakong KHQR");
+  assert.equal(abaView.subtitle.includes("@"), false);
+  assert.equal(abaView.subtitle.toLowerCase().includes("abaakhppxxx"), false);
+
+  const abaWithAcct = getCustomerKhqrPresentation({
+    bakong_account_id: "abaakhppxxx@abaa",
+    merchant_name: "ASYA KRI",
+    account_information: "001234567",
+  });
+  assert.equal(abaWithAcct.accountNumber, "001 234 567");
+  assert.equal(abaWithAcct.subtitle, "ABA Bank • 001 234 567");
+
+  const acledaView = getCustomerKhqrPresentation({
+    bakong_account_id: "shop@aclb",
+    merchant_name: "SOPHEA MART",
+  });
+  assert.equal(acledaView.bankLabel, "ACLEDA Bank");
+
+  // 2. Credit invoices & POS customer QR use official KHQR styling and never print raw bakong_account_id to customers
+  const creditPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/utils/martCreditPrinter.js"),
+    "utf8",
+  );
+  assert.ok(
+    creditPrinterSrc.includes("getCustomerKhqrPresentation") &&
+      creditPrinterSrc.includes("#e1232e") &&
+      creditPrinterSrc.includes("khqr-bar"),
+  );
+  assert.equal(
+    creditPrinterSrc.includes("qrMeta?.accountId"),
+    false,
+    "Credit invoice HTML must not render raw Bakong routing accountId to customers",
+  );
+
+  const posSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/PosCashierTab.jsx"),
+    "utf8",
+  );
+  assert.ok(posSrc.includes("getCustomerKhqrPresentation") && posSrc.includes("bg-[#e1232e]"));
+  assert.equal(
+    posSrc.includes("{khqrCfg.bakong_account_id}"),
+    false,
+    "POS customer QR display must not expose raw Bakong routing ID",
+  );
+
+  // 3. Financial Reports Tab uses dedicated Executive A4 PDF & 2x PNG engine (no raw window.print)
+  const finPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/utils/martFinancialPrinter.js"),
+    "utf8",
+  );
+  assert.ok(finPrinterSrc.includes("export function printMartFinancialReport"));
+  assert.ok(finPrinterSrc.includes("export async function shareOrDownloadMartFinancialReportImage"));
+  assert.ok(finPrinterSrc.includes("@page { size: A4 portrait; margin: 0; }"));
+  assert.ok(finPrinterSrc.includes("printHtmlIsolated") && finPrinterSrc.includes("document.body.appendChild(link)"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(finPrinterSrc), false, "martFinancialPrinter.js must stay emoji-free");
+
+  const finTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/FinancialReportsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    finTabSrc.includes("printMartFinancialReport") &&
+      finTabSrc.includes("shareOrDownloadMartFinancialReportImage"),
+  );
+  assert.equal(
+    finTabSrc.includes("window.print()"),
+    false,
+    "FinancialReportsTab must use dedicated A4 accounting print instead of raw window.print()",
   );
 });

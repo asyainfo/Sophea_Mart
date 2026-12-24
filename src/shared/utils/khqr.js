@@ -182,3 +182,59 @@ export function parseKhqrString(qrText) {
     error: null,
   };
 }
+
+const BANK_SUFFIX_LABELS = {
+  abaa: "ABA Bank",
+  aba: "ABA Bank",
+  aclb: "ACLEDA Bank",
+  acleda: "ACLEDA Bank",
+  wing: "Wing Bank",
+  cadi: "Canadia Bank",
+  pras: "KB PRASAC Bank",
+  ftbk: "FTB Bank",
+  sath: "Sathapana Bank",
+  vatt: "Vattanac Bank",
+  cpbl: "Cambodia Post Bank",
+  bkrt: "Bakong",
+  bakong: "Bakong",
+};
+
+/**
+ * Formats customer-facing KHQR bank branding without exposing technical Bakong SWIFT routing IDs
+ * like `abaakhppxxx@abaa` (which look unfamiliar/suspicious to retail customers).
+ */
+export function getCustomerKhqrPresentation(khqrCfg = {}, fallbackMerchant = "SOPHEA MART") {
+  const merchantName =
+    String(khqrCfg?.merchant_name || "").trim() || fallbackMerchant;
+  const acquiring = String(khqrCfg?.acquiring_bank || "").trim();
+  const bakongId = String(khqrCfg?.bakong_account_id || "").trim().toLowerCase();
+  const suffix = bakongId.includes("@") ? bakongId.split("@")[1] : "";
+
+  let bankLabel = acquiring;
+  if (!bankLabel || /abaa|aclb|cadi|ftbk|bkrt/i.test(bankLabel)) {
+    bankLabel =
+      BANK_SUFFIX_LABELS[suffix] ||
+      Object.entries(BANK_SUFFIX_LABELS).find(([k]) => bakongId.includes(k))?.[1] ||
+      acquiring ||
+      "Bakong KHQR";
+  }
+
+  // Only show a clean numeric bank account number if available (never raw @routing handles)
+  const rawAcct = String(khqrCfg?.account_information || "").trim();
+  const digitsOnly = rawAcct.replace(/[^0-9]/g, "");
+  const accountNumber =
+    digitsOnly.length >= 6 && digitsOnly.length <= 16 && !rawAcct.includes("@")
+      ? digitsOnly.replace(/(\d{3})(?=\d)/g, "$1 ").trim()
+      : "";
+
+  const subtitle = accountNumber
+    ? `${bankLabel} • ${accountNumber}`
+    : `${bankLabel} • Bakong KHQR`;
+
+  return {
+    merchantName,
+    bankLabel,
+    accountNumber,
+    subtitle,
+  };
+}

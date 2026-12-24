@@ -1,5 +1,5 @@
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../shared/utils/currency.js";
-import { buildDynamicKhqr } from "../../../shared/utils/khqr.js";
+import { buildDynamicKhqr, getCustomerKhqrPresentation } from "../../../shared/utils/khqr.js";
 import { escapePrintHtml, printHtmlIsolated } from "../../../shared/utils/thermalPrinter.js";
 import { loadLocalKhqrConfig } from "../../../shared/utils/storePrefs.js";
 import { toCambodiaDateKey } from "./product.js";
@@ -78,6 +78,7 @@ async function resolveKhqrConfig(khqrConfig) {
 export async function buildMartQrCanvas(khqrCfg, { amountUsd, billNumber, customerName } = {}) {
   const cfg = await resolveKhqrConfig(khqrCfg);
   if (!cfg || typeof document === "undefined") return null;
+  const display = getCustomerKhqrPresentation(cfg, SHOP_NAME_EN);
 
   // Option 1: Static uploaded bank QR image
   if (cfg.static_qr_image) {
@@ -99,7 +100,14 @@ export async function buildMartQrCanvas(khqrCfg, { amountUsd, billNumber, custom
       const dw = img.width * scale;
       const dh = img.height * scale;
       g.drawImage(img, (240 - dw) / 2, (240 - dh) / 2, dw, dh);
-      return { canvas: c, mode: "static", merchantName: cfg.merchant_name || SHOP_NAME_EN };
+      return {
+        canvas: c,
+        mode: "static",
+        merchantName: display.merchantName,
+        bankLabel: display.bankLabel,
+        accountNumber: display.accountNumber,
+        subtitle: display.subtitle,
+      };
     } catch {
       // Fall through to dynamic KHQR
     }
@@ -140,8 +148,10 @@ export async function buildMartQrCanvas(khqrCfg, { amountUsd, billNumber, custom
     return {
       canvas: c,
       mode: "dynamic",
-      merchantName: cfg.merchant_name || SHOP_NAME_EN,
-      accountId: cfg.bakong_account_id,
+      merchantName: display.merchantName,
+      bankLabel: display.bankLabel,
+      accountNumber: display.accountNumber,
+      subtitle: display.subtitle,
     };
   } catch {
     return null;
@@ -309,11 +319,15 @@ export async function printMartCustomerStatement(group, { khqrConfig } = {}) {
             qrDataUrl
               ? `
               <div class="qr-box">
-                <img src="${qrDataUrl}" alt="KHQR" class="qr-img" />
+                <div class="khqr-frame">
+                  <div class="khqr-bar">KHQR</div>
+                  <img src="${qrDataUrl}" alt="KHQR" class="qr-img" />
+                </div>
                 <div class="qr-caption">
-                  <div class="qr-title">ស្កេន KHQR ដើម្បីទូទាត់ប្រាក់</div>
-                  <div class="qr-sub">${escapePrintHtml(qrMeta?.merchantName || SHOP_NAME_EN)}</div>
-                  ${qrMeta?.accountId ? `<div class="qr-id">${escapePrintHtml(qrMeta.accountId)}</div>` : ""}
+                  <div class="qr-pill">ស្កេន KHQR ដើម្បីទូទាត់ប្រាក់</div>
+                  <div class="qr-name">${escapePrintHtml(qrMeta?.merchantName || SHOP_NAME_EN)}</div>
+                  <div class="qr-bank">${escapePrintHtml(qrMeta?.subtitle || "Bakong KHQR")}</div>
+                  <div class="qr-amt">${escapePrintHtml(fmt(unpaidTotal))} • ${escapePrintHtml(fmtKHR(unpaidTotal, rate))}</div>
                 </div>
               </div>
               `
@@ -378,11 +392,14 @@ export async function printMartCustomerStatement(group, { khqrConfig } = {}) {
     .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
     .bottom-grid { display: flex; justify-content: space-between; align-items: stretch; gap: 16px; margin-top: 14px; }
     .qr-col { flex: 1; }
-    .qr-box { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; }
-    .qr-img { width: 92px; height: 92px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 6px; padding: 3px; background: #fff; }
-    .qr-title { font-size: 11.5px; font-weight: 800; color: #0f172a; }
-    .qr-sub { font-size: 10.5px; font-weight: 600; color: #1d4ed8; margin-top: 2px; }
-    .qr-id { font-size: 10px; font-family: ui-monospace, monospace; color: #64748b; margin-top: 2px; }
+    .qr-box { display: flex; align-items: center; gap: 13px; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; }
+    .khqr-frame { width: 102px; border: 1.5px solid #e2e8f0; border-radius: 8px; overflow: hidden; background: #ffffff; flex-shrink: 0; }
+    .khqr-bar { background: #e1232e; color: #ffffff; text-align: center; font-size: 10px; font-weight: 800; letter-spacing: 0.1em; padding: 3px 0; }
+    .qr-img { width: 98px; height: 98px; object-fit: contain; padding: 4px; display: block; margin: 0 auto; background: #fff; }
+    .qr-pill { display: inline-block; padding: 2px 7px; border-radius: 999px; background: #fef2f2; color: #b91c1c; font-size: 9.5px; font-weight: 800; }
+    .qr-name { font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 5px; }
+    .qr-bank { font-size: 10.5px; font-weight: 600; color: #475569; margin-top: 2px; }
+    .qr-amt { font-size: 11px; font-weight: 800; color: #1d4ed8; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .note-box { padding: 10px 12px; border: 1px dashed #94a3b8; border-radius: 8px; font-size: 10.5px; color: #475569; height: 100%; display: flex; align-items: center; }
     .totals-box { width: 255px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; }
     .t-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; font-size: 11.5px; }
@@ -653,13 +670,28 @@ export async function shareOrDownloadMartStatementImage(group, { khqrConfig } = 
     ctx.roundRect(qrX, y, qrSize, summaryBoxH, 14);
     ctx.fill();
     ctx.stroke();
-    const imgSide = qrSize - 26;
-    const imgTop = y + Math.max(10, Math.floor((summaryBoxH - imgSide - 34) / 2));
-    ctx.drawImage(qrAsset.canvas, qrX + 13, imgTop, imgSide, imgSide);
+
+    // Official KHQR crimson top banner strip
+    ctx.fillStyle = "#e1232e";
+    ctx.beginPath();
+    ctx.roundRect(qrX, y, qrSize, 26, [14, 14, 0, 0]);
+    ctx.fill();
     ctx.textAlign = "center";
-    ctx.fillStyle = "#1d4ed8";
-    ctx.font = '800 12.5px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("ស្កេន KHQR ដើម្បីទូទាត់", qrX + qrSize / 2, y + summaryBoxH - 15);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = '900 12.5px system-ui, sans-serif';
+    ctx.fillText("KHQR", qrX + qrSize / 2, y + 17);
+
+    const imgSide = 128;
+    const imgLeft = qrX + Math.floor((qrSize - imgSide) / 2);
+    const imgTop = y + 32;
+    ctx.drawImage(qrAsset.canvas, imgLeft, imgTop, imgSide, imgSide);
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '800 12px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(qrAsset.merchantName || SHOP_NAME_EN, qrX + qrSize / 2, y + summaryBoxH - 26, qrSize - 16);
+    ctx.fillStyle = "#475569";
+    ctx.font = '600 10.5px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(qrAsset.subtitle || "Bakong KHQR", qrX + qrSize / 2, y + summaryBoxH - 10, qrSize - 16);
     ctx.textAlign = "left";
   }
 
@@ -871,19 +903,34 @@ export async function shareOrDownloadMartPaymentReceiptImage({
     ctx.roundRect(PAD, y, W - PAD * 2, 190, 14);
     ctx.fill();
     ctx.stroke();
-    ctx.drawImage(qrAsset.canvas, PAD + 18, y + 15, 160, 160);
+
+    // Mini KHQR card frame
+    ctx.fillStyle = "#e1232e";
+    ctx.beginPath();
+    ctx.roundRect(PAD + 16, y + 14, 152, 22, [8, 8, 0, 0]);
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 11.5px system-ui, sans-serif";
+    ctx.fillText("KHQR", PAD + 16 + 76, y + 29);
+    ctx.textAlign = "left";
+    ctx.drawImage(qrAsset.canvas, PAD + 22, y + 38, 140, 140);
+
     ctx.fillStyle = "#0f172a";
-    ctx.font = '800 16px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("ស្កេន KHQR សងសមតុល្យសល់", PAD + 196, y + 58);
+    ctx.font = '800 15.5px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("ស្កេន KHQR សងសមតុល្យសល់", PAD + 186, y + 54);
     ctx.fillStyle = "#dc2626";
     ctx.font = "900 22px system-ui, sans-serif";
-    ctx.fillText(fmt(rem), PAD + 196, y + 94);
+    ctx.fillText(fmt(rem), PAD + 186, y + 88);
     ctx.fillStyle = "#475569";
-    ctx.font = '600 13.5px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(fmtKHR(rem, rate), PAD + 196, y + 120);
-    ctx.fillStyle = "#1d4ed8";
-    ctx.font = '600 12.5px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(qrAsset.merchantName || SHOP_NAME_EN, PAD + 196, y + 148);
+    ctx.font = '600 13px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(fmtKHR(rem, rate), PAD + 186, y + 112);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 13px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(qrAsset.merchantName || SHOP_NAME_EN, PAD + 186, y + 142);
+    ctx.fillStyle = "#64748b";
+    ctx.font = '600 12px "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(qrAsset.subtitle || "Bakong KHQR", PAD + 186, y + 164);
   }
 
   ctx.textAlign = "center";

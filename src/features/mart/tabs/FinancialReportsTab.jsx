@@ -12,12 +12,17 @@ import {
   FiLayers,
   FiUsers,
   FiInfo,
+  FiShare2,
 } from "react-icons/fi";
 import { useTranslation } from "react-i18next";
 import { analyticsApi } from "../services/analyticsApi";
 import { fmt, fmtKHR } from "../../../shared/utils/currency";
 import { sanitizeCsvCell } from "../../../shared/utils/security";
 import { toCambodiaDateKey } from "../utils/product";
+import {
+  printMartFinancialReport,
+  shareOrDownloadMartFinancialReportImage,
+} from "../utils/martFinancialPrinter";
 import { getCategoryLabel } from "../data/categories";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
@@ -91,6 +96,7 @@ export default function FinancialReportsTab({
   const [savingExpense, setSavingExpense] = useState(false);
   const [confirmDeleteExpense, setConfirmDeleteExpense] = useState(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
+  const [sharingPng, setSharingPng] = useState(false);
 
   const [expForm, setExpForm] = useState({
     title: "",
@@ -185,6 +191,37 @@ export default function FinancialReportsTab({
       triggerToast?.(`Failed to delete expense: ${err.message}`, "error");
     } finally {
       setDeletingExpense(false);
+    }
+  };
+
+  const handlePrintFinancialPdf = () => {
+    printMartFinancialReport({
+      report,
+      expenses,
+      period,
+      lang,
+    });
+  };
+
+  const handleShareFinancialPng = async () => {
+    if (sharingPng || loading) return;
+    setSharingPng(true);
+    try {
+      const res = await shareOrDownloadMartFinancialReportImage({
+        report,
+        period,
+        lang,
+      });
+      if (res?.downloaded) {
+        triggerToast?.(
+          isKm ? "បានរក្សាទុករបាយការណ៍ហិរញ្ញវត្ថុ (PNG)!" : "Financial Report PNG saved!",
+          "success",
+        );
+      }
+    } catch (err) {
+      triggerToast?.(err?.message || "Could not export report PNG", "error");
+    } finally {
+      setSharingPng(false);
     }
   };
 
@@ -317,8 +354,17 @@ export default function FinancialReportsTab({
             ))}
           </select>
 
-          <Button small variant="secondary" onClick={() => window.print()}>
+          <Button small variant="secondary" disabled={loading} onClick={handlePrintFinancialPdf}>
             <FiPrinter size={13} /> {t("finance.print_pdf", "Print / Save PDF")}
+          </Button>
+          <Button
+            small
+            variant="secondary"
+            loading={sharingPng}
+            disabled={loading}
+            onClick={handleShareFinancialPng}
+          >
+            <FiShare2 size={13} /> PNG
           </Button>
           <Button small variant="secondary" onClick={handleExportMonthlyCsv}>
             <FiDownload size={13} /> {t("finance.monthly_csv", "Monthly Profit CSV")}
