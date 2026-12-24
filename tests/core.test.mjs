@@ -2464,3 +2464,54 @@ test("Custom invoice prefix, printed bank account line, 1-tap Khmer invoice text
   assert.equal(photoSrc.includes("image_url:"), false);
   assert.equal(/\p{Extended_Pictographic}/u.test(photoSrc), false, "DepotQuickPhotoModal must stay emoji-free");
 });
+
+test("Mobile POS floating checkout safe-area elevation, unclipped quantity badge & Depot Material Quick Inspector", () => {
+  // 1. Safe-area bottom offset utility prevents floating checkout banner hiding behind iOS bottom nav bar
+  const cssSrc = fs.readFileSync(path.join(ROOT, "src/style.css"), "utf8");
+  assert.ok(
+    cssSrc.includes(".bottom-above-nav") &&
+      cssSrc.includes("env(safe-area-inset-bottom") &&
+      cssSrc.includes(".pb-mobile-nav"),
+  );
+
+  const layoutSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    "utf8",
+  );
+  assert.ok(layoutSrc.includes("pb-mobile-nav"));
+
+  const posSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    "utf8",
+  );
+  assert.ok(posSrc.includes("bottom-above-nav inset-x-3 z-30"));
+  assert.equal(posSrc.includes("bottom-[68px]"), false, "Must not hardcode 68px which collides with iOS Home Indicator nav bar");
+  assert.ok(posSrc.includes('import("./DepotMaterialInspectorModal")'));
+  assert.ok(posSrc.includes("setInspectingMatId(mat.id)"));
+
+  // 2. DepotMaterialInspectorModal matches Mart ProductQuickInspector (zoom lightbox, quick photo snap, SKU copy, quick price/stock edit, visibility, pinned footer & zero emojis)
+  const inspSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotMaterialInspectorModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    inspSrc.includes("setZoomed(true)") &&
+      inspSrc.includes("FiMaximize2") &&
+      inspSrc.includes("handleQuickPhotoUpload") &&
+      inspSrc.includes("commitPrice") &&
+      inspSrc.includes("commitStock") &&
+      inspSrc.includes("handleToggleActive") &&
+      inspSrc.includes("footer={pinnedFooter}"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(inspSrc), false, "DepotMaterialInspectorModal must stay emoji-free");
+
+  // 3. DepotMaterialsTab wires click-to-inspect on both mobile cards and desktop rows
+  const matSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    matSrc.includes('import("./DepotMaterialInspectorModal")') &&
+      matSrc.includes("setInspectingMatId(mat.id)"),
+  );
+});

@@ -64,6 +64,15 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Float mobile sticky bars cleanly above the 60px bottom nav bar + iOS Home Indicator */
+.bottom-above-nav {
+  bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pb-mobile-nav {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
 /* Custom subtle scrollbars */
 .custom-scroll::-webkit-scrollbar {
   width: 6px;

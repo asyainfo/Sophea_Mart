@@ -747,7 +747,7 @@ export default function AdminLayout({
         </header>
 
         {/* Workspace Content */}
-        <main className="flex-1 p-3 sm:p-6 pb-24 lg:pb-6 max-w-360 w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 pb-mobile-nav lg:pb-6 max-w-360 w-full mx-auto">
           {children}
         </main>
 

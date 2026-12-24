@@ -36,6 +36,7 @@ import DriverPickListModal from "./DriverPickListModal";
 const BarcodeScanner = lazy(() => import("../scanner/BarcodeScanner"));
 const DepotShiftDrawerModal = lazy(() => import("./DepotShiftDrawerModal"));
 const DepotBundlesModal = lazy(() => import("./DepotBundlesModal"));
+const DepotMaterialInspectorModal = lazy(() => import("./DepotMaterialInspectorModal"));
 import {
   buildContractorPriceMemory,
   computeDepotLineItem,
@@ -114,6 +115,7 @@ export default function DepotPosTab({
   expenses = [],
   deliveryZones = {},
   depotSettings = null,
+  isAdmin = false,
   actorEmail = "",
   onReload,
   triggerToast,
@@ -163,6 +165,12 @@ export default function DepotPosTab({
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [sharingPng, setSharingPng] = useState(false);
   const [copiedSaleText, setCopiedSaleText] = useState(false);
+  const [inspectingMatId, setInspectingMatId] = useState(null);
+
+  const inspectingMat = useMemo(
+    () => materials.find((m) => m.id === inspectingMatId) || null,
+    [materials, inspectingMatId],
+  );
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [bundlesOpen, setBundlesOpen] = useState(false);
   const [hasOpenShift, setHasOpenShift] = useState(() => Boolean(loadLocalDepotShift()));
@@ -913,7 +921,11 @@ export default function DepotPosTab({
   };
 
   return (
-    <div className="space-y-3.5 pb-16 lg:pb-0">
+    <div
+      className={`space-y-3.5 ${
+        mobileView === "catalog" && cart.length > 0 ? "pb-28 lg:pb-0" : "pb-6 lg:pb-0"
+      }`}
+    >
       {/* Header + Quick Custom Item + Bluetooth Thermal Printer Pill */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
@@ -1222,22 +1234,29 @@ export default function DepotPosTab({
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
-                      <div className="relative w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                        {imgUrl ? (
-                          <img
-                            src={imgUrl}
-                            alt={displayName}
-                            className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900"
-                          />
-                        ) : (
-                          <FiLayers className="text-slate-400" size={17} />
-                        )}
+                      <button
+                        type="button"
+                        onClick={() => setInspectingMatId(mat.id)}
+                        title={isKm ? "ចុចមើលរូបភាព & ព័ត៌មានលម្អិត" : "Tap to inspect photo & details"}
+                        className="relative shrink-0 cursor-pointer group"
+                      >
+                        <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 group-hover:border-blue-400 overflow-hidden flex items-center justify-center transition">
+                          {imgUrl ? (
+                            <img
+                              src={imgUrl}
+                              alt={displayName}
+                              className="w-full h-full object-contain p-1 bg-white dark:bg-slate-900 group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <FiLayers className="text-slate-400" size={17} />
+                          )}
+                        </div>
                         {inCartCount > 0 && (
-                          <span className="absolute -top-1 -right-1 px-1.5 py-0.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[9.5px] font-black leading-none shadow">
+                          <span className="absolute -top-1.5 -right-1.5 z-10 min-w-5 h-5 px-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[10px] font-black leading-none flex items-center justify-center shadow ring-2 ring-white dark:ring-slate-900">
                             ×{inCartCount}
                           </span>
                         )}
-                      </div>
+                      </button>
 
                       <div className="min-w-0 flex-1">
                         <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug line-clamp-2">
@@ -1777,46 +1796,44 @@ export default function DepotPosTab({
             ) : (
               <Button
                 full
-                disabled={cart.length === 0 || checkingOut}
+                loading={checkingOut}
+                loadingText={isKm ? "កំពុងរក្សាទុក..." : "Processing..."}
+                disabled={cart.length === 0}
                 onClick={() => executeCheckout()}
                 className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
               >
                 <FiCheckCircle size={15} />{" "}
-                {checkingOut
-                  ? isKm
-                    ? "កំពុងរក្សាទុក..."
-                    : "Processing..."
-                  : isKm
-                    ? `បញ្ចប់ការលក់ (${fmt(orderTotals.totalUsd)})`
-                    : `Complete Sale (${fmt(orderTotals.totalUsd)})`}
+                {isKm
+                  ? `បញ្ចប់ការលក់ (${fmt(orderTotals.totalUsd)})`
+                  : `Complete Sale (${fmt(orderTotals.totalUsd)})`}
               </Button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Mobile Floating Sticky Checkout Bar (visible ONLY on smartphone when browsing Catalog with items in cart) */}
+      {/* Mobile Floating Sticky Checkout Bar — cleanly elevated above the 60px bottom nav bar + iOS Home Indicator */}
       {mobileView === "catalog" && cart.length > 0 && (
-        <div className="lg:hidden fixed bottom-[68px] inset-x-3 z-20">
+        <div className="lg:hidden fixed bottom-above-nav inset-x-3 z-30">
           <button
             type="button"
             onClick={() => setMobileView("cart")}
-            className="w-full px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xl flex items-center justify-between cursor-pointer active:scale-[0.99] transition"
+            className="w-full px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-2xl ring-1 ring-black/15 dark:ring-white/20 flex items-center justify-between gap-2 cursor-pointer active:scale-[0.99] transition"
           >
-            <div className="flex items-center gap-2.5">
-              <span className="px-2 py-0.5 rounded-lg bg-amber-500 text-white text-xs font-black">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="px-2.5 py-1 rounded-xl bg-amber-500 text-white text-xs font-black shrink-0">
                 {cart.length} {isKm ? "មុខ" : "items"}
               </span>
-              <div className="text-left">
+              <div className="text-left min-w-0">
                 <div className="text-sm font-black leading-tight tabular-nums">
                   {fmt(orderTotals.totalUsd)}
                 </div>
-                <div className="text-[10.5px] opacity-75 tabular-nums">
+                <div className="text-[11px] opacity-80 tabular-nums truncate">
                   {fmtKHR(orderTotals.totalUsd, exchangeRate)}
                 </div>
               </div>
             </div>
-            <span className="text-xs font-extrabold flex items-center gap-1">
+            <span className="text-xs font-extrabold flex items-center gap-1 shrink-0 whitespace-nowrap">
               {isKm ? "ទៅគិតលុយ →" : "Checkout →"}
             </span>
           </button>
@@ -2126,6 +2143,21 @@ export default function DepotPosTab({
             expenses={expenses}
             depotSettings={depotSettings}
             actorEmail={actorEmail}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Material Quick Inspector from POS Thumbnail */}
+      {inspectingMat && (
+        <Suspense fallback={null}>
+          <DepotMaterialInspectorModal
+            open={Boolean(inspectingMat)}
+            material={inspectingMat}
+            onClose={() => setInspectingMatId(null)}
+            isAdmin={isAdmin}
+            actorEmail={actorEmail}
+            onUpdated={() => onReload?.(true)}
             triggerToast={triggerToast}
           />
         </Suspense>
