@@ -10,15 +10,19 @@ import {
   FiCheck,
   FiTrendingDown,
   FiPackage,
+  FiRotateCcw,
 } from "react-icons/fi";
 import Modal from "../../../shared/components/ui/Modal";
 import Button from "../../../shared/components/ui/Button";
 import { supabase } from "../../../shared/services/supabase";
 import { adminApi } from "../services/adminApi";
 import {
+  attachClearanceMeta,
   computeClearancePrice,
   computeMartExpiryAndSlowMovers,
+  extractClearanceDiscount,
   getProfitMetrics,
+  stripClearanceMeta,
 } from "../utils/product";
 import { fmt, fmtKHR } from "../../../shared/utils/currency";
 
@@ -35,7 +39,7 @@ export default function MartExpiryMarkdownModal({
   const { i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
-  const [tab, setTab] = useState("expiring"); // "expiring" | "expired" | "slow"
+  const [tab, setTab] = useState("expiring"); // "expiring" | "expired" | "slow" | "discounted"
   const [discountPct, setDiscountPct] = useState(25);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [recentSoldIds, setRecentSoldIds] = useState(null);
@@ -101,19 +105,29 @@ export default function MartExpiryMarkdownModal({
     [products, recentSoldIds],
   );
 
+  const discountedRows = useMemo(
+    () =>
+      (products || [])
+        .map((p) => ({ ...p, clearance: extractClearanceDiscount(p) }))
+        .filter((p) => p.clearance.isDiscounted),
+    [products],
+  );
+
   // Auto-select default actionable tab when opening
   useEffect(() => {
     if (!open) return;
     if (analysis.expiringSoon.length > 0) setTab("expiring");
     else if (analysis.expired.length > 0) setTab("expired");
+    else if (discountedRows.length > 0) setTab("discounted");
     else setTab("slow");
   }, [open]);
 
   const activeRows = useMemo(() => {
     if (tab === "expired") return analysis.expired;
     if (tab === "slow") return analysis.slowMovers;
+    if (tab === "discounted") return discountedRows;
     return analysis.expiringSoon;
-  }, [tab, analysis]);
+  }, [tab, analysis, discountedRows]);
 
   // Reset selection when switching tab
   useEffect(() => {
@@ -150,11 +164,19 @@ export default function MartExpiryMarkdownModal({
     let failed = 0;
     try {
       for (const item of selectedRows) {
-        const nextPrice = computeClearancePrice(item.price, discountPct, 0.05);
-        if (nextPrice === Number(item.price || 0)) continue;
+        const curPrice = Number(item.price || 0);
+        const existingDisc = extractClearanceDiscount(item);
+        const origPrice = existingDisc.isDiscounted ? existingDisc.originalPrice : curPrice;
+        const nextPrice = computeClearancePrice(curPrice, discountPct, 0.05);
+        if (nextPrice === curPrice || origPrice <= 0) continue;
+        const effectivePct = Math.max(
+          1,
+          Math.min(95, Math.round(((origPrice - nextPrice) / origPrice) * 100)),
+        );
+        const nextDesc = attachClearanceMeta(item.description || "", origPrice, effectivePct);
         const { error } = await adminApi.updateProduct(
           item.id,
-          { price: nextPrice },
+          { price: nextPrice, description: nextDesc },
           actorEmail,
         );
         if (error) failed += 1;
@@ -164,8 +186,8 @@ export default function MartExpiryMarkdownModal({
         await onApplied?.();
         triggerToast?.(
           isKm
-            ? `បានបញ្ចុះតម្លៃលក់លឿន (-${discountPct}%) លើទំនិញ ${updated} មុខ!`
-            : `Applied -${discountPct}% clearance markdown to ${updated} product(s)!`,
+            ? `បានបញ្ចុះតម្លៃលក់លឿន (-${discountPct}%) លើទំនិញ ${updated} មុខ! តម្លៃដើម និងតម្លៃបញ្ចុះត្រូវបានបង្ហាញលើ POS។`
+            : `Applied -${discountPct}% clearance markdown to ${updated} product(s)! Original & discount prices now show on POS.`,
           "success",
         );
       }
@@ -174,6 +196,46 @@ export default function MartExpiryMarkdownModal({
           isKm
             ? `មានទំនិញ ${failed} មុខមិនអាចកែតម្លៃបាន`
             : `${failed} product(s) could not be updated`,
+          "error",
+        );
+      }
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleRestoreOriginalPrices = async () => {
+    const targets = selectedRows.filter((r) => extractClearanceDiscount(r).isDiscounted);
+    if (targets.length === 0 || applying) return;
+    setApplying(true);
+    let restored = 0;
+    let failed = 0;
+    try {
+      for (const item of targets) {
+        const disc = extractClearanceDiscount(item);
+        const cleanDesc = stripClearanceMeta(item.description || "");
+        const { error } = await adminApi.updateProduct(
+          item.id,
+          { price: disc.originalPrice, description: cleanDesc },
+          actorEmail,
+        );
+        if (error) failed += 1;
+        else restored += 1;
+      }
+      if (restored > 0) {
+        await onApplied?.();
+        triggerToast?.(
+          isKm
+            ? `បានស្តារតម្លៃដើមវិញលើទំនិញ ${restored} មុខ!`
+            : `Restored original price for ${restored} product(s)!`,
+          "success",
+        );
+      }
+      if (failed > 0) {
+        triggerToast?.(
+          isKm
+            ? `មានទំនិញ ${failed} មុខមិនអាចស្តារតម្លៃបាន`
+            : `${failed} product(s) could not be restored`,
           "error",
         );
       }
@@ -210,10 +272,65 @@ export default function MartExpiryMarkdownModal({
     }
   };
 
+  const modalFooter = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="text-xs font-semibold text-slate-500">
+        {isKm
+          ? `បានជ្រើស ${selectedRows.length} / ${activeRows.length} មុខ`
+          : `${selectedRows.length} of ${activeRows.length} selected`}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button small variant="secondary" disabled={applying} onClick={onClose}>
+          {isKm ? "បិទ" : "Close"}
+        </Button>
+        {tab === "expired" ? (
+          <Button
+            small
+            variant="danger"
+            loading={applying}
+            disabled={selectedRows.filter((r) => r.in_stock !== false).length === 0}
+            onClick={handleHideExpired}
+          >
+            <FiEyeOff size={14} />{" "}
+            {isKm
+              ? `លាក់ទំនិញផុតកំណត់ (${selectedRows.filter((r) => r.in_stock !== false).length})`
+              : `Hide Expired from POS (${selectedRows.filter((r) => r.in_stock !== false).length})`}
+          </Button>
+        ) : tab === "discounted" ? (
+          <Button
+            small
+            variant="secondary"
+            loading={applying}
+            disabled={selectedRows.length === 0}
+            onClick={handleRestoreOriginalPrices}
+          >
+            <FiRotateCcw size={14} />{" "}
+            {isKm
+              ? `ស្តារតម្លៃដើមវិញ (${selectedRows.length})`
+              : `Restore Original (${selectedRows.length})`}
+          </Button>
+        ) : (
+          <Button
+            small
+            variant="primary"
+            loading={applying}
+            disabled={selectedRows.length === 0}
+            onClick={handleApplyMarkdown}
+          >
+            <FiCheck size={14} />{" "}
+            {isKm
+              ? `បញ្ចុះតម្លៃ -${discountPct}% (${selectedRows.length})`
+              : `Apply -${discountPct}% Markdown (${selectedRows.length})`}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => !applying && onClose?.()}
       title={
         <span className="flex items-center gap-2">
           <FiPercent className="text-amber-600 dark:text-amber-400" />
@@ -223,6 +340,7 @@ export default function MartExpiryMarkdownModal({
         </span>
       }
       maxWidth="max-w-3xl"
+      footer={modalFooter}
     >
       <div className="space-y-4">
         {/* Top Summary Strip */}
@@ -277,6 +395,11 @@ export default function MartExpiryMarkdownModal({
                 label: isKm ? "ស្តុកលក់យឺត 30ថ្ងៃ" : "Slow-Moving (30d)",
                 count: analysis.slowMovers.length,
               },
+              {
+                id: "discounted",
+                label: isKm ? "កំពុងបញ្ចុះតម្លៃ" : "Discounted",
+                count: discountedRows.length,
+              },
             ].map((tItem) => (
               <button
                 key={tItem.id}
@@ -319,7 +442,7 @@ export default function MartExpiryMarkdownModal({
         </div>
 
         {/* Discount Preset Controls (for Expiring Soon & Slow Movers) */}
-        {tab !== "expired" && activeRows.length > 0 && (
+        {tab !== "expired" && tab !== "discounted" && activeRows.length > 0 && (
           <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <FiPercent size={14} className="text-amber-600" />
@@ -362,15 +485,20 @@ export default function MartExpiryMarkdownModal({
                     ? isKm
                       ? "គ្មានទំនិញស្តុកធំលក់យឺតក្នុង ៣០ ថ្ងៃនេះទេ!"
                       : "No high-stock slow movers in the last 30 days!"
-                    : isKm
-                      ? "គ្មានទំនិញជិតផុតកំណត់ក្នុង ៣០ ថ្ងៃខាងមុខទេ!"
-                      : "No products expiring within the next 30 days!"}
+                    : tab === "discounted"
+                      ? isKm
+                        ? "មិនទាន់មានទំនិញកំពុងបញ្ចុះតម្លៃទេ!"
+                        : "No products currently have a clearance discount!"
+                      : isKm
+                        ? "គ្មានទំនិញជិតផុតកំណត់ក្នុង ៣០ ថ្ងៃខាងមុខទេ!"
+                        : "No products expiring within the next 30 days!"}
               </div>
             </div>
           ) : (
             activeRows.map((p) => {
               const checked = selectedIds.has(p.id);
               const curPrice = Number(p.price || 0);
+              const existingDisc = extractClearanceDiscount(p);
               const nextPrice = computeClearancePrice(curPrice, discountPct, 0.05);
               const nextMetrics = getProfitMetrics(nextPrice, p.cost_price);
               const isHidden = p.in_stock === false;
@@ -392,6 +520,11 @@ export default function MartExpiryMarkdownModal({
                     <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
                         <span className="truncate">{p.name}</span>
+                        {existingDisc.isDiscounted && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold shrink-0">
+                            -{existingDisc.discountPct}%
+                          </span>
+                        )}
                         {isHidden && (
                           <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-bold">
                             {isKm ? "លាក់រួច" : "Hidden"}
@@ -435,6 +568,22 @@ export default function MartExpiryMarkdownModal({
                           {isKm ? "តម្លៃស្តុក" : "Val"} {fmt(p.stockValueUsd)}
                         </div>
                       </div>
+                    ) : tab === "discounted" ? (
+                      <div>
+                        <div className="flex items-center justify-end gap-1.5 text-xs tabular-nums">
+                          <span className="line-through text-slate-400">
+                            {fmt(existingDisc.originalPrice)}
+                          </span>
+                          <span className="font-black text-rose-600 dark:text-rose-400 text-sm">
+                            {fmt(curPrice)}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                          {isKm
+                            ? `ស្តារទៅ ${fmt(existingDisc.originalPrice)}`
+                            : `Restore → ${fmt(existingDisc.originalPrice)}`}
+                        </div>
+                      </div>
                     ) : (
                       <div>
                         <div className="flex items-center justify-end gap-1.5 text-xs tabular-nums">
@@ -468,53 +617,6 @@ export default function MartExpiryMarkdownModal({
               );
             })
           )}
-        </div>
-
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <div className="text-xs font-semibold text-slate-500">
-            {isKm
-              ? `បានជ្រើស ${selectedRows.length} / ${activeRows.length} មុខ`
-              : `${selectedRows.length} of ${activeRows.length} selected`}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button small variant="secondary" onClick={onClose}>
-              {isKm ? "បិទ" : "Close"}
-            </Button>
-            {tab === "expired" ? (
-              <Button
-                small
-                variant="danger"
-                disabled={applying || selectedRows.filter((r) => r.in_stock !== false).length === 0}
-                onClick={handleHideExpired}
-              >
-                <FiEyeOff size={14} />{" "}
-                {applying
-                  ? isKm
-                    ? "កំពុងលាក់..."
-                    : "Hiding..."
-                  : isKm
-                    ? `លាក់ទំនិញផុតកំណត់ (${selectedRows.filter((r) => r.in_stock !== false).length})`
-                    : `Hide Expired from POS (${selectedRows.filter((r) => r.in_stock !== false).length})`}
-              </Button>
-            ) : (
-              <Button
-                small
-                variant="primary"
-                disabled={applying || selectedRows.length === 0}
-                onClick={handleApplyMarkdown}
-              >
-                <FiCheck size={14} />{" "}
-                {applying
-                  ? isKm
-                    ? "កំពុងកែតម្លៃ..."
-                    : "Updating..."
-                  : isKm
-                    ? `បញ្ចុះតម្លៃ -${discountPct}% (${selectedRows.length})`
-                    : `Apply -${discountPct}% Markdown (${selectedRows.length})`}
-              </Button>
-            )}
-          </div>
         </div>
       </div>
     </Modal>

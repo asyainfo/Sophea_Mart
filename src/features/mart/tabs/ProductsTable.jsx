@@ -34,6 +34,7 @@ import {
   getStockHealth,
   getProfitMetrics,
   getExpiryHealth,
+  extractClearanceDiscount,
 } from "../utils/product";
 import {
   getCategoryLabel,
@@ -805,6 +806,7 @@ export default function ProductsTable({
               const sizes = normalizeTagList(p.sizes);
               const health = getStockHealth(p);
               const exp = getExpiryHealth(p.expiry_date);
+              const clearance = extractClearanceDiscount(p);
 
               return (
                 <div
@@ -844,6 +846,11 @@ export default function ProductsTable({
                     >
                       {health.status === "hidden" ? "Hidden" : `Qty: ${health.qty}`}
                     </span>
+                    {clearance.isDiscounted && (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold shadow-xs">
+                        -{clearance.discountPct}%
+                      </span>
+                    )}
                     {(exp.status === "expired" || exp.status === "soon") && (
                       <span
                         className={`absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[9px] font-bold ${
@@ -887,8 +894,21 @@ export default function ProductsTable({
 
                     <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
                       <div>
-                        <div className="text-sm font-extrabold text-blue-600 dark:text-blue-400">
-                          {fmt(p.price)}
+                        <div className="flex items-baseline gap-1.5 flex-wrap">
+                          <span
+                            className={`text-sm font-extrabold tabular-nums ${
+                              clearance.isDiscounted
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-blue-600 dark:text-blue-400"
+                            }`}
+                          >
+                            {fmt(p.price)}
+                          </span>
+                          {clearance.isDiscounted && (
+                            <span className="text-[11px] font-semibold text-slate-400 line-through tabular-nums">
+                              {fmt(clearance.originalPrice)}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400">{fmtKHR(p.price)}</div>
                       </div>
@@ -961,6 +981,7 @@ export default function ProductsTable({
                     const health = getStockHealth(p);
                     const profitInfo = getProfitMetrics(p.price, p.cost_price);
                     const exp = getExpiryHealth(p.expiry_date);
+                    const clearance = extractClearanceDiscount(p);
                     const isChecked = selectedIds.has(p.id);
 
                     return (
@@ -1102,10 +1123,26 @@ export default function ProductsTable({
                               title={isAdmin ? "Click to edit price quickly" : undefined}
                               className={isAdmin ? "cursor-pointer group" : ""}
                             >
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-extrabold text-blue-600 dark:text-blue-400 group-hover:underline">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`font-extrabold group-hover:underline tabular-nums ${
+                                    clearance.isDiscounted
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-blue-600 dark:text-blue-400"
+                                  }`}
+                                >
                                   {fmt(p.price)}
                                 </span>
+                                {clearance.isDiscounted && (
+                                  <>
+                                    <span className="text-[11px] font-semibold text-slate-400 line-through tabular-nums">
+                                      {fmt(clearance.originalPrice)}
+                                    </span>
+                                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                                      -{clearance.discountPct}%
+                                    </span>
+                                  </>
+                                )}
                                 {isAdmin && profitInfo.hasCost && (
                                   <span
                                     className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
@@ -1259,6 +1296,7 @@ export default function ProductsTable({
                 const imgUrl = !brokenImages[p.id] ? normalizeImageUrl(p) : "";
                 const sizes = normalizeTagList(p.sizes);
                 const health = getStockHealth(p);
+                const clearance = extractClearanceDiscount(p);
 
                 return (
                   <div
@@ -1297,10 +1335,30 @@ export default function ProductsTable({
                           {p.name}
                         </button>
                         <div className="text-right shrink-0">
-                          <div className="text-sm font-extrabold text-blue-600 dark:text-blue-400">
-                            {fmt(p.price)}
+                          <div className="flex items-baseline justify-end gap-1.5">
+                            {clearance.isDiscounted && (
+                              <span className="text-[11px] font-semibold text-slate-400 line-through tabular-nums">
+                                {fmt(clearance.originalPrice)}
+                              </span>
+                            )}
+                            <span
+                              className={`text-sm font-extrabold tabular-nums ${
+                                clearance.isDiscounted
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : "text-blue-600 dark:text-blue-400"
+                              }`}
+                            >
+                              {fmt(p.price)}
+                            </span>
                           </div>
-                          <div className="text-[10px] text-slate-400">{fmtKHR(p.price)}</div>
+                          <div className="flex items-center justify-end gap-1">
+                            {clearance.isDiscounted && (
+                              <span className="px-1 py-0.2 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[9.5px] font-extrabold">
+                                -{clearance.discountPct}%
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400">{fmtKHR(p.price)}</span>
+                          </div>
                         </div>
                       </div>
 

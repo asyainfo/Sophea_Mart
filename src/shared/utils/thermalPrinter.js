@@ -456,10 +456,15 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
     const qty = Number(item.qty ?? item.quantity ?? 1);
     const unit = item.unit ? String(item.unit).trim() : "";
     const price = Number(item.price || 0);
+    const origPrice = Number(item.originalPrice || 0);
+    const hasItemDiscount = Number.isFinite(origPrice) && origPrice > price + 0.005;
+    const discountPct = hasItemDiscount
+      ? Number(item.discountPct || Math.round((1 - price / origPrice) * 100))
+      : 0;
     const lineTotal = fmt(Math.round(price * qty * 100) / 100);
     const lines = wrapCanvasText(mctx, name, width - pad * 2);
     y += lines.length * lineHeight + lineHeight + 8;
-    return { lines, qty, unit, price, lineTotal };
+    return { lines, qty, unit, price, origPrice, hasItemDiscount, discountPct, lineTotal };
   });
 
   y += 28; // divider
@@ -527,7 +532,10 @@ function createReceiptCanvas(receipt, paperWidth = "80mm") {
     });
 
     ctx.font = `500 ${smallFontSize}px ${fontFamily}`;
-    ctx.fillText(`${row.qty}${row.unit ? ` ${row.unit}` : ""} x ${fmt(row.price)}`, pad + 8, cy);
+    const subLabel = row.hasItemDiscount
+      ? `${row.qty}${row.unit ? ` ${row.unit}` : ""} x ${fmt(row.price)} (was ${fmt(row.origPrice)} -${row.discountPct}%)`
+      : `${row.qty}${row.unit ? ` ${row.unit}` : ""} x ${fmt(row.price)}`;
+    ctx.fillText(subLabel, pad + 8, cy, width - pad * 2 - 110);
     ctx.textAlign = "right";
     ctx.font = `700 ${baseFontSize}px ${fontFamily}`;
     ctx.fillText(row.lineTotal, width - pad, cy - 2);
@@ -1063,7 +1071,12 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html, docTitle = "áž¯á
     shareBtn.addEventListener("click", async () => {
       const fullHtml = buildStandalonePrintHtmlDocument({ pageCss, bodyCss, html, docTitle });
       const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8;" });
-      const safeName = `sokleang-document-${Date.now().toString().slice(-6)}.html`;
+      const safeSlug = String(docTitle || "document")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32) || "document";
+      const safeName = `${safeSlug}-${Date.now().toString().slice(-6)}.html`;
       try {
         const file = new File([blob], safeName, { type: "text/html" });
         if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1173,7 +1186,7 @@ export function printHtmlIsolated({
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Sokleang Print</title>
+  <title>${escapePrintHtml(docTitle || "Sophea Mart")}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" />
   <style>
@@ -1218,12 +1231,21 @@ export function printReceiptSystem(receipt, paperWidth = "80mm") {
       const name = escapePrintHtml(item.name || item.product_name || "Item");
       const qty = Number(item.qty ?? item.quantity ?? 1);
       const price = Number(item.price || 0);
+      const origPrice = Number(item.originalPrice || 0);
+      const hasItemDiscount = Number.isFinite(origPrice) && origPrice > price + 0.005;
+      const discountPct = hasItemDiscount
+        ? Number(item.discountPct || Math.round((1 - price / origPrice) * 100))
+        : 0;
       const lineTotal = fmt(Math.round(price * qty * 100) / 100);
       return `
         <div class="item">
           <div class="item-name">${name}</div>
           <div class="row item-sub">
-            <span>${qty} &times; ${escapePrintHtml(fmt(price))}</span>
+            <span>${qty} &times; ${
+              hasItemDiscount
+                ? `<span style="text-decoration:line-through;opacity:0.65;">${escapePrintHtml(fmt(origPrice))}</span> <strong>${escapePrintHtml(fmt(price))}</strong> (-${discountPct}%)`
+                : escapePrintHtml(fmt(price))
+            }</span>
             <strong>${escapePrintHtml(lineTotal)}</strong>
           </div>
         </div>
@@ -1294,6 +1316,7 @@ export function printReceiptSystem(receipt, paperWidth = "80mm") {
   `;
 
   printHtmlIsolated({
+    docTitle: `Sophea Mart #${receipt?.id || "POS"}`,
     pageCss: `@page { size: ${pageWidth} auto; margin: 0; }`,
     bodyCss: `
       .receipt { width: ${contentWidth}; margin: 0 auto; padding: ${is58 ? "2mm 1mm 6mm" : "3mm 2mm 8mm"}; font-size: ${is58 ? "10.5px" : "12px"}; line-height: 1.38; color: #000; }
@@ -1410,6 +1433,7 @@ export function printBarcodeSheetSystem({
     `;
 
   printHtmlIsolated({
+    docTitle: `${storeName || "Sophea Mart"} Labels`,
     pageCss,
     bodyCss: `
       ${stickerBodyCss}

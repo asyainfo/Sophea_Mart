@@ -26,6 +26,10 @@ import {
   getExpiryHealth,
   extractLinkedOrderId,
   computeClearancePrice,
+  extractClearanceDiscount,
+  stripClearanceMeta,
+  attachClearanceMeta,
+  reconcileClearanceDescription,
   computeMartExpiryAndSlowMovers,
   computeMartBulkPriceUpdates,
 } from "../src/features/mart/utils/product.js";
@@ -2893,4 +2897,133 @@ test("Mart Mobile Order Cards, Quick Photo Assistant & Bulk Category Price Updat
     "utf8",
   );
   assert.ok(ptSrc.includes("onOpenQuickPhotos") && ptSrc.includes("onOpenBulkPrices"));
+});
+
+test("Button form forwarding, Mart Credit PNG+KHQR invoices & Clearance original vs discount price badges", () => {
+  // 1. Button.jsx forwards ...rest (fixes pinned-footer form submit buttons across all modals!)
+  const btnSrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/components/ui/Button.jsx"),
+    "utf8",
+  );
+  assert.ok(btnSrc.includes("...rest") && btnSrc.includes("{...rest}"));
+
+  // Verify EVERY form="xyz" attribute in src/**/*.jsx has a matching id="xyz" in the same file
+  const walkJsx = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkJsx(full));
+      else if (entry.name.endsWith(".jsx")) out.push(full);
+    }
+    return out;
+  };
+  let formBindingsChecked = 0;
+  for (const file of walkJsx(path.join(ROOT, "src"))) {
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/\bform="([^"]+)"/g)) {
+      formBindingsChecked += 1;
+      const formId = m[1];
+      assert.ok(
+        src.includes(`id="${formId}"`),
+        `${path.relative(ROOT, file)} references form="${formId}" without matching id="${formId}"`,
+      );
+    }
+  }
+  assert.ok(formBindingsChecked >= 3, "Expected at least 3 pinned-footer form bindings verified");
+
+  // 2. Clearance discount metadata helpers (zero SQL migration)
+  const taggedDesc = attachClearanceMeta("Shelf A2", 8.5, 25);
+  assert.equal(stripClearanceMeta(taggedDesc), "Shelf A2");
+  const disc1 = extractClearanceDiscount({ price: 6.4, description: taggedDesc });
+  assert.equal(disc1.isDiscounted, true);
+  assert.equal(disc1.originalPrice, 8.5);
+  assert.equal(disc1.discountPct, 25);
+  assert.equal(disc1.savedUsd, 2.1);
+
+  // Re-markdown preserves the true original price ($8.50 -> $5.10 = -40%)
+  const reTagged = attachClearanceMeta(taggedDesc, 6.4, 20);
+  const disc2 = extractClearanceDiscount({ price: 5.1, description: reTagged });
+  assert.equal(disc2.isDiscounted, true);
+  assert.equal(disc2.originalPrice, 8.5);
+  assert.equal(disc2.discountPct, 40);
+
+  // Restoring price back to original auto-disables discount & strips tag on edit
+  const restoredDisc = extractClearanceDiscount({ price: 8.5, description: reTagged });
+  assert.equal(restoredDisc.isDiscounted, false);
+  const reconciledKeep = reconcileClearanceDescription(
+    "Shelf A2 updated",
+    { price: 6.4, description: taggedDesc },
+    6.4,
+  );
+  assert.ok(reconciledKeep.includes("[CLEARANCE:8.50:25]"));
+  const reconciledReset = reconcileClearanceDescription(
+    "Shelf A2 updated",
+    { price: 6.4, description: taggedDesc },
+    8.5,
+  );
+  assert.equal(reconciledReset, "Shelf A2 updated");
+
+  // 3. Standard Khmer Mart Credit A4 & PNG+KHQR printer module
+  const printerSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/utils/martCreditPrinter.js"),
+    "utf8",
+  );
+  assert.ok(printerSrc.includes("export async function printMartCustomerStatement"));
+  assert.ok(printerSrc.includes("export async function shareOrDownloadMartStatementImage"));
+  assert.ok(printerSrc.includes("export function printMartPaymentReceipt"));
+  assert.ok(printerSrc.includes("export async function shareOrDownloadMartPaymentReceiptImage"));
+  assert.ok(printerSrc.includes("@page { size: A4 portrait; margin: 0; }"));
+  assert.ok(printerSrc.includes("buildDynamicKhqr") && printerSrc.includes("document.body.appendChild(link)"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(printerSrc), false, "martCreditPrinter.js must stay emoji-free");
+
+  // 4. Thermal printer uses dynamic docTitle (no hardcoded Sokleang Print on Mart docs)
+  const thermalSrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/utils/thermalPrinter.js"),
+    "utf8",
+  );
+  assert.equal(thermalSrc.includes("<title>Sokleang Print</title>"), false);
+  assert.ok(thermalSrc.includes("hasItemDiscount"));
+
+  // 5. Mart UI wiring for PNG invoices & Clearance discount badges
+  const credSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/CustomerCredits.jsx"),
+    "utf8",
+  );
+  assert.ok(credSrc.includes("shareOrDownloadMartStatementImage"));
+  assert.ok(credSrc.includes("shareOrDownloadMartPaymentReceiptImage"));
+  assert.ok(credSrc.includes("khqrConfig"));
+
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/MartWorkspace.jsx"),
+    "utf8",
+  );
+  assert.ok(wsSrc.includes("khqrConfig={khqrConfig}"));
+
+  const posSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/PosCashierTab.jsx"),
+    "utf8",
+  );
+  assert.ok(posSrc.includes("extractClearanceDiscount") && posSrc.includes("originalPrice"));
+
+  const ptSrc2 = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/ProductsTable.jsx"),
+    "utf8",
+  );
+  assert.ok(ptSrc2.includes("extractClearanceDiscount"));
+
+  const inspSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/ProductQuickInspector.jsx"),
+    "utf8",
+  );
+  assert.ok(inspSrc.includes("extractClearanceDiscount") && inspSrc.includes("stripClearanceMeta"));
+
+  const clearModalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/MartExpiryMarkdownModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    clearModalSrc.includes("attachClearanceMeta") &&
+      clearModalSrc.includes("handleRestoreOriginalPrices") &&
+      clearModalSrc.includes("footer={modalFooter}"),
+  );
 });

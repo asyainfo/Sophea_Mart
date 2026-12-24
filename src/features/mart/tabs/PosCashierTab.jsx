@@ -54,6 +54,7 @@ import {
   loadLocalKhqrConfig,
 } from "../../../shared/utils/storePrefs";
 import {
+  extractClearanceDiscount,
   normalizeImageUrl,
   normalizeTagList,
   toCambodiaDateKey,
@@ -208,6 +209,7 @@ const PosProductCard = memo(function PosProductCard({
   const stockQty = Number(product.stock ?? 0);
   const isOut = stockQty <= 0;
   const isLow = stockQty > 0 && stockQty < 5;
+  const clearance = extractClearanceDiscount(product);
 
   return (
     <button
@@ -218,7 +220,9 @@ const PosProductCard = memo(function PosProductCard({
           ? "border-2 border-blue-600 bg-blue-50/70 dark:bg-blue-500/15"
           : isOut
             ? "border-rose-200/80 dark:border-rose-500/30 bg-white/80 dark:bg-slate-900/80 opacity-85 hover:border-rose-400"
-            : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-400"
+            : clearance.isDiscounted
+              ? "border-rose-300/90 dark:border-rose-500/40 bg-white dark:bg-slate-900 hover:border-rose-500"
+              : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-400"
       }`}
     >
       {qtyInBill > 0 && (
@@ -237,26 +241,46 @@ const PosProductCard = memo(function PosProductCard({
           {isOut ? "Out (0)" : `Low (${stockQty})`}
         </span>
       )}
-      {imgSrc ? (
-        <img
-          src={imgSrc}
-          alt={product.name}
-          loading="lazy"
-          decoding="async"
-          className="w-full h-18 object-contain rounded-lg bg-slate-50 dark:bg-slate-950 p-1 mb-2"
-        />
-      ) : (
-        <div className="w-full h-18 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center mb-2 text-slate-400">
-          <FiShoppingBag size={20} />
-        </div>
-      )}
+      <div className="relative w-full mb-2">
+        {imgSrc ? (
+          <img
+            src={imgSrc}
+            alt={product.name}
+            loading="lazy"
+            decoding="async"
+            className="w-full h-18 object-contain rounded-lg bg-slate-50 dark:bg-slate-950 p-1"
+          />
+        ) : (
+          <div className="w-full h-18 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+            <FiShoppingBag size={20} />
+          </div>
+        )}
+        {clearance.isDiscounted && (
+          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9.5px] font-black shadow-xs">
+            -{clearance.discountPct}%
+          </span>
+        )}
+      </div>
       <div className="text-xs font-semibold text-slate-900 dark:text-white w-full truncate">
         {product.name}
       </div>
       <div className="flex items-center justify-between w-full mt-0.5 gap-1">
-        <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400">
-          {fmt(price)}
-        </span>
+        <div className="flex items-baseline gap-1 min-w-0 flex-wrap">
+          <span
+            className={`text-xs font-extrabold tabular-nums ${
+              clearance.isDiscounted
+                ? "text-rose-600 dark:text-rose-400"
+                : "text-blue-600 dark:text-blue-400"
+            }`}
+          >
+            {fmt(price)}
+          </span>
+          {clearance.isDiscounted && (
+            <span className="text-[10px] font-semibold text-slate-400 line-through tabular-nums">
+              {fmt(clearance.originalPrice)}
+            </span>
+          )}
+        </div>
         {sizes[0] ? (
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 font-semibold truncate max-w-[60px]">
             {sizes[0]}
@@ -265,7 +289,7 @@ const PosProductCard = memo(function PosProductCard({
           <span className="text-[10px] text-slate-400">Qty {stockQty}</span>
         )}
       </div>
-      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+      <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums">
         {khr.toLocaleString()} ៛
       </div>
     </button>
@@ -651,6 +675,7 @@ export default function PosCashierTab({
         ? `${String(product.name || "Product").slice(0, 100)} (Case ×${packQty})`
         : String(product.name || "Product").slice(0, 120);
 
+      const clearance = !isCase ? extractClearanceDiscount(product) : { isDiscounted: false };
       setCart((prev) => {
         const idx = prev.findIndex((i) => (i.lineKey || `${i.id}:unit`) === lineKey);
         if (idx > -1) {
@@ -665,6 +690,8 @@ export default function PosCashierTab({
             lineKey,
             name: displayName,
             price: unitPrice,
+            originalPrice: clearance.isDiscounted ? clearance.originalPrice : null,
+            discountPct: clearance.isDiscounted ? clearance.discountPct : 0,
             packQty,
             isCase,
             qty: 1,
@@ -1785,14 +1812,33 @@ export default function PosCashierTab({
                         <span className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                           {item.name}
                         </span>
+                        {item.originalPrice > item.price + 0.005 && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold">
+                            -{item.discountPct || Math.round((1 - item.price / item.originalPrice) * 100)}%
+                          </span>
+                        )}
                         {overStock && (
                           <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-200/80 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold">
                             {isKm ? `ស្តុក: ${sysStock}` : `Stock: ${sysStock}`}
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {fmt(item.price)} × {item.qty} ={" "}
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {item.originalPrice > item.price + 0.005 && (
+                          <span className="line-through text-slate-400 mr-1">
+                            {fmt(item.originalPrice)}
+                          </span>
+                        )}
+                        <span
+                          className={
+                            item.originalPrice > item.price + 0.005
+                              ? "font-bold text-rose-600 dark:text-rose-400"
+                              : ""
+                          }
+                        >
+                          {fmt(item.price)}
+                        </span>{" "}
+                        × {item.qty} ={" "}
                         <strong className="text-blue-600 dark:text-blue-400">
                           {fmt(item.price * item.qty)}
                         </strong>{" "}
@@ -2326,9 +2372,19 @@ export default function PosCashierTab({
             <div className="border-y border-dashed border-slate-300 dark:border-slate-700 py-2.5 my-3 space-y-1.5 text-xs">
               {completedReceipt.items.map((item) => (
                 <div key={item.lineKey || item.id} className="flex justify-between gap-2">
-                  <span className="truncate">
-                    {item.name} × {item.qty}
-                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate">
+                      {item.name} × {item.qty}
+                    </div>
+                    {item.originalPrice > item.price + 0.005 && (
+                      <div className="text-[10.5px] text-slate-400 tabular-nums">
+                        <span className="line-through mr-1">{fmt(item.originalPrice)}</span>
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">
+                          {fmt(item.price)} (-{item.discountPct || Math.round((1 - item.price / item.originalPrice) * 100)}%)
+                        </span>
+                      </div>
+                    )}
+                  </div>
                   <strong className="shrink-0">{fmt(item.price * item.qty)}</strong>
                 </div>
               ))}
@@ -2411,6 +2467,18 @@ export default function PosCashierTab({
                       title={isKm ? "បោះពុម្ពតាមប្រព័ន្ធ / USB" : "System / USB Print"}
                     >
                       <FiPrinter size={15} />
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      loading={sharingReceiptImg}
+                      onClick={() => handleShareReceiptImage(completedReceipt)}
+                      title={
+                        isKm
+                          ? "ចែករំលែក ឬរក្សាទុកវិក្កយបត្រជា PNG"
+                          : "Share / Save Receipt PNG"
+                      }
+                    >
+                      <FiShare2 size={15} /> PNG
                     </Button>
                   </>
                 ) : (

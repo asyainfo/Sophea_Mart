@@ -369,6 +369,98 @@ export function computeClearancePrice(currentPrice, discountPct, step = 0.05) {
   return Math.max(0.05, Math.round(rounded * 100) / 100);
 }
 
+const CLEARANCE_TAG_REGEX = /\s*\[CLEARANCE:(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?\]/gi;
+
+/**
+ * Strips internal `[CLEARANCE:<originalPrice>:<pct>]` tag from user-visible descriptions.
+ */
+export function stripClearanceMeta(description) {
+  if (!description || typeof description !== "string") return "";
+  return description
+    .replace(CLEARANCE_TAG_REGEX, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Parses clearance original-price metadata from a product without requiring any SQL schema migration.
+ * Automatically deactivates if the current price was raised back to or above the original price.
+ */
+export function extractClearanceDiscount(product) {
+  const currentPrice = Math.max(
+    0,
+    Math.round(Number(product?.price ?? product?.price_usd ?? 0) * 100) / 100,
+  );
+  const desc = typeof product?.description === "string" ? product.description : "";
+  const match = desc.match(/\[CLEARANCE:(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?\]/i);
+  if (!match) {
+    return {
+      isDiscounted: false,
+      originalPrice: currentPrice,
+      currentPrice,
+      discountPct: 0,
+      savedUsd: 0,
+    };
+  }
+  const originalPrice = Math.round((parseFloat(match[1]) || 0) * 100) / 100;
+  if (!Number.isFinite(originalPrice) || originalPrice <= currentPrice + 0.005) {
+    return {
+      isDiscounted: false,
+      originalPrice: currentPrice,
+      currentPrice,
+      discountPct: 0,
+      savedUsd: 0,
+    };
+  }
+  const savedUsd = Math.round((originalPrice - currentPrice) * 100) / 100;
+  const computedPct = Math.max(
+    1,
+    Math.min(99, Math.round(((originalPrice - currentPrice) / originalPrice) * 100)),
+  );
+  return {
+    isDiscounted: true,
+    originalPrice,
+    currentPrice,
+    discountPct: computedPct,
+    savedUsd,
+  };
+}
+
+/**
+ * Attaches `[CLEARANCE:<origPrice>:<pct>]` cleanly onto a product description, preserving
+ * the true original price even if a clearance markdown is applied multiple times.
+ */
+export function attachClearanceMeta(description = "", originalPrice = 0, discountPct = 0) {
+  const clean = stripClearanceMeta(description);
+  const existing = extractClearanceDiscount({ description, price: 0 });
+  const trueOrig = Math.max(
+    existing.isDiscounted ? existing.originalPrice : 0,
+    Math.round((Number(originalPrice) || 0) * 100) / 100,
+  );
+  if (!Number.isFinite(trueOrig) || trueOrig <= 0) return clean;
+  const pct = Math.max(1, Math.min(99, Math.round(Number(discountPct) || 0)));
+  const tag = `[CLEARANCE:${trueOrig.toFixed(2)}:${pct}]`;
+  return clean ? `${clean} ${tag}` : tag;
+}
+
+/**
+ * Keeps or removes clearance metadata when an admin edits a product's price or description.
+ */
+export function reconcileClearanceDescription(rawDescription = "", previousProduct = null, nextPrice = 0) {
+  const clean = stripClearanceMeta(rawDescription);
+  if (!previousProduct) return clean;
+  const prev = extractClearanceDiscount(previousProduct);
+  const safeNext = Math.max(0, Math.round((Number(nextPrice) || 0) * 100) / 100);
+  if (!prev.isDiscounted || safeNext <= 0 || safeNext >= prev.originalPrice - 0.005) {
+    return clean;
+  }
+  const nextPct = Math.max(
+    1,
+    Math.min(99, Math.round(((prev.originalPrice - safeNext) / prev.originalPrice) * 100)),
+  );
+  return attachClearanceMeta(clean, prev.originalPrice, nextPct);
+}
+
 /**
  * Categorize Sophea Mart products into actionable clearance buckets:
  *  - expired: expiry_date <= today (should be hidden from active POS/catalog immediately)

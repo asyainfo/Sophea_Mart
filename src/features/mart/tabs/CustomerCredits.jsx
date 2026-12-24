@@ -24,6 +24,8 @@ import {
   FiChevronUp,
   FiClock,
   FiSmartphone,
+  FiShare2,
+  FiLoader,
 } from "react-icons/fi";
 import { supabase } from "../../../shared/services/supabase";
 import { adminApi, extractStorageFileName } from "../services/adminApi";
@@ -44,7 +46,13 @@ import {
   sanitizeCsvCell,
   validateImageFile,
 } from "../../../shared/utils/security";
-import { escapePrintHtml, printHtmlIsolated } from "../../../shared/utils/thermalPrinter";
+import {
+  buildMartReminderText,
+  printMartCustomerStatement,
+  printMartPaymentReceipt,
+  shareOrDownloadMartPaymentReceiptImage,
+  shareOrDownloadMartStatementImage,
+} from "../utils/martCreditPrinter";
 import { sendTelegramDetailed } from "../../../shared/services/telegram";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
@@ -60,124 +68,11 @@ function addDaysToToday(days) {
   return toCambodiaDateKey(new Date(Date.now() + days * 86400000));
 }
 
-function buildMartReminderText(customerName, unpaidUsd, dueDate, overdueDays = 0) {
-  const lines = [
-    `សួស្តីបង ${customerName}!`,
-    `សូមជម្រាបជូនសមតុល្យជំពាក់នៅ សុភា ម៉ាត (SOPHEA MART • +855 61 470 636)៖`,
-    `សរុបនៅជំពាក់៖ ${fmt(unpaidUsd)} (${fmtKHR(unpaidUsd)})`,
-    dueDate ? `ថ្ងៃកំណត់សង៖ ${dueDate}` : null,
-    overdueDays > 0 ? `ហួសថ្ងៃកំណត់៖ ${overdueDays} ថ្ងៃ` : null,
-    `សូមអរគុណបងច្រើនដែលតែងតែគាំទ្រហាងយើងខ្ញុំ!`,
-  ];
-  return lines.filter(Boolean).join("\n");
-}
-
-function printMartCustomerStatement(group) {
-  if (!group) return;
-  const today = toCambodiaDateKey(new Date());
-  const rowsHtml = (group.records || [])
-    .map((r, idx) => {
-      const bought = r.created_at ? toCambodiaDateKey(r.created_at) : "-";
-      const statusKm =
-        r.status === "Paid"
-          ? "បានសងរួច"
-          : r.overdueInfo?.isOverdue
-            ? `ហួសកំណត់ ${r.overdueInfo.overdueDays} ថ្ងៃ`
-            : "មិនទាន់សង";
-      return `<tr>
-        <td style="text-align:center">${idx + 1}</td>
-        <td>${escapePrintHtml(bought)}</td>
-        <td>${escapePrintHtml(r.cleanDesc || "-")}</td>
-        <td>${escapePrintHtml(r.due_date || "-")}</td>
-        <td style="text-align:right;font-weight:700">${escapePrintHtml(fmt(r.total_usd))}</td>
-        <td style="text-align:center">${escapePrintHtml(statusKm)}</td>
-      </tr>`;
-    })
-    .join("");
-
-  const html = `
-    <div style="font-family:system-ui,-apple-system,'Noto Sans Khmer',sans-serif;max-width:190mm;margin:0 auto;padding:6mm;color:#0f172a;font-size:12px;line-height:1.45;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px;">
-        <div>
-          <div style="font-size:17px;font-weight:800;">សុភា ម៉ាត — SOPHEA MART</div>
-          <div style="font-size:11px;color:#475569;">ទូរស័ព្ទ៖ +855 61 470 636</div>
-        </div>
-        <div style="text-align:right;">
-          <div style="font-size:14px;font-weight:800;">តារាងសរុបបំណុលអតិថិជន</div>
-          <div style="font-size:11px;color:#475569;">កាលបរិច្ឆេទ៖ ${escapePrintHtml(today)}</div>
-        </div>
-      </div>
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;margin-bottom:10px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-        <div>
-          <div><b>អតិថិជន៖</b> ${escapePrintHtml(group.customerName)}</div>
-          ${group.phone ? `<div><b>ទូរស័ព្ទ៖</b> ${escapePrintHtml(group.phone)}</div>` : ""}
-        </div>
-        <div style="text-align:right;">
-          <div style="font-size:13px;font-weight:800;color:#b91c1c;">នៅជំពាក់សរុប៖ ${escapePrintHtml(fmt(group.unpaidTotalUsd))} (${escapePrintHtml(fmtKHR(group.unpaidTotalUsd))})</div>
-          <div style="font-size:11px;color:#047857;">បានសងរួច៖ ${escapePrintHtml(fmt(group.paidTotalUsd))}</div>
-        </div>
-      </div>
-      <table style="width:100%;border-collapse:collapse;font-size:11px;">
-        <thead>
-          <tr style="background:#f1f5f9;">
-            <th style="border:1px solid #94a3b8;padding:6px;width:30px;">#</th>
-            <th style="border:1px solid #94a3b8;padding:6px;text-align:left;">ថ្ងៃទិញ</th>
-            <th style="border:1px solid #94a3b8;padding:6px;text-align:left;">បរិយាយទំនិញ</th>
-            <th style="border:1px solid #94a3b8;padding:6px;text-align:left;">ថ្ងៃកំណត់</th>
-            <th style="border:1px solid #94a3b8;padding:6px;text-align:right;">ទឹកប្រាក់</th>
-            <th style="border:1px solid #94a3b8;padding:6px;text-align:center;">ស្ថានភាព</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      <div style="margin-top:14px;text-align:center;font-size:11px;color:#475569;">
-        សូមអរគុណដែលតែងតែគាំទ្រ សុភា ម៉ាត!
-      </div>
-    </div>
-  `;
-
-  printHtmlIsolated({
-    title: `Statement - ${group.customerName}`,
-    html,
-    pageCss: "@page { size: A4 portrait; margin: 10mm; }",
-  });
-}
-
-function printMartPaymentReceipt({ customerName, paidUsd, remainingUsd, method }) {
-  const today = toCambodiaDateKey(new Date());
-  const methodKm = method === "bank" ? "ABA KHQR / ធនាគារ" : "សាច់ប្រាក់";
-  const html = `
-    <div style="font-family:system-ui,-apple-system,'Noto Sans Khmer',sans-serif;width:72mm;margin:0 auto;padding:3mm;color:#0f172a;font-size:12px;line-height:1.45;">
-      <div style="text-align:center;border-bottom:1px dashed #334155;padding-bottom:6px;margin-bottom:6px;">
-        <div style="font-size:15px;font-weight:800;">សុភា ម៉ាត — SOPHEA MART</div>
-        <div style="font-size:11px;">+855 61 470 636</div>
-        <div style="font-size:13px;font-weight:800;margin-top:4px;">បង្កាន់ដៃទទួលប្រាក់សងបំណុល</div>
-      </div>
-      <div><b>កាលបរិច្ឆេទ៖</b> ${escapePrintHtml(today)}</div>
-      <div><b>អតិថិជន៖</b> ${escapePrintHtml(customerName)}</div>
-      <div><b>វិធីបង់ប្រាក់៖</b> ${escapePrintHtml(methodKm)}</div>
-      <div style="border-top:1px dashed #334155;border-bottom:1px dashed #334155;margin:8px 0;padding:6px 0;">
-        <div style="display:flex;justify-content:space-between;font-weight:800;font-size:14px;">
-          <span>ប្រាក់បានសង៖</span>
-          <span>${escapePrintHtml(fmt(paidUsd))}</span>
-        </div>
-        <div style="text-align:right;font-size:11px;color:#334155;">${escapePrintHtml(fmtKHR(paidUsd))}</div>
-        <div style="display:flex;justify-content:space-between;margin-top:4px;font-weight:700;">
-          <span>នៅជំពាក់សល់៖</span>
-          <span>${escapePrintHtml(fmt(remainingUsd))}</span>
-        </div>
-      </div>
-      <div style="text-align:center;font-size:11px;margin-top:8px;">សូមអរគុណ!</div>
-    </div>
-  `;
-  printHtmlIsolated({
-    title: `Receipt - ${customerName}`,
-    html,
-    pageCss: "@page { size: 80mm auto; margin: 2mm; }",
-  });
-}
-
-export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
+export default function CustomerCredits({
+  isAdmin = false,
+  khqrConfig = null,
+  onCreditSynced,
+}) {
   const { t, i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
   const todayKey = useMemo(() => toCambodiaDateKey(new Date()), []);
@@ -192,6 +87,8 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
   const [statusFilter, setStatusFilter] = useState("All"); // "All" | "Unpaid" | "Overdue" | "Paid"
   const [copiedKey, setCopiedKey] = useState(null);
   const [sendingTg, setSendingTg] = useState(false);
+  const [sharingPngKey, setSharingPngKey] = useState(null);
+  const [printingKey, setPrintingKey] = useState(null);
 
   const [showModal, setShowModal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -584,6 +481,7 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
           res.mode === "full" ? 0 : Math.max(0, Number((paymentTargetMax - amountToPay).toFixed(2)));
         setLastPaidReceipt({
           customerName: credit.customer_name,
+          phone: credit.phone || extractMartCreditPhone(credit.items_desc),
           paidUsd: amountToPay,
           remainingUsd,
           method: paymentMethod,
@@ -624,6 +522,7 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
         const remainingUsd = Math.max(0, Number((paymentTargetMax - amountToPay).toFixed(2)));
         setLastPaidReceipt({
           customerName: group.customerName,
+          phone: group.phone || "",
           paidUsd: amountToPay,
           remainingUsd,
           method: paymentMethod,
@@ -662,6 +561,72 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
       );
     } catch {
       triggerGlobalToast("Clipboard unavailable", "error");
+    }
+  };
+
+  const buildSingleRecordGroup = (rec) => ({
+    key: `rec-${rec.id}`,
+    customerName: rec.customer_name || "Walk-in",
+    phone: rec.phone || extractMartCreditPhone(rec.items_desc),
+    unpaidTotalUsd: rec.status === "Paid" ? 0 : Math.max(0, Number(rec.total_usd || 0)),
+    paidTotalUsd: rec.status === "Paid" ? Math.max(0, Number(rec.total_usd || 0)) : 0,
+    unpaidCount: rec.status === "Paid" ? 0 : 1,
+    paidCount: rec.status === "Paid" ? 1 : 0,
+    maxOverdueDays: rec.overdueInfo?.overdueDays || 0,
+    nearestDueDate: rec.due_date || "",
+    records: [rec],
+  });
+
+  const handlePrintStatement = async (group) => {
+    if (!group || printingKey) return;
+    setPrintingKey(group.key);
+    try {
+      await printMartCustomerStatement(group, { khqrConfig });
+    } catch (err) {
+      triggerGlobalToast(err?.message || "Print failed", "error");
+    } finally {
+      setPrintingKey(null);
+    }
+  };
+
+  const handleShareStatementPng = async (group) => {
+    if (!group || sharingPngKey) return;
+    setSharingPngKey(group.key);
+    try {
+      const res = await shareOrDownloadMartStatementImage(group, { khqrConfig });
+      if (res?.downloaded) {
+        triggerGlobalToast(
+          isKm
+            ? `បានទាញយកវិក្កយបត្រ PNG សម្រាប់ ${group.customerName}!`
+            : `Saved Statement PNG for ${group.customerName}!`,
+          "success",
+        );
+      }
+    } catch (err) {
+      triggerGlobalToast(err?.message || "Failed to generate PNG", "error");
+    } finally {
+      setSharingPngKey(null);
+    }
+  };
+
+  const handleSharePaymentReceiptPng = async (receipt) => {
+    if (!receipt || sharingPngKey) return;
+    setSharingPngKey("payment-receipt");
+    try {
+      const res = await shareOrDownloadMartPaymentReceiptImage({
+        ...receipt,
+        khqrConfig,
+      });
+      if (res?.downloaded) {
+        triggerGlobalToast(
+          isKm ? "បានរក្សាទុកបង្កាន់ដៃទទួលប្រាក់ (PNG)!" : "Payment receipt PNG saved!",
+          "success",
+        );
+      }
+    } catch (err) {
+      triggerGlobalToast(err?.message || "Failed to export receipt PNG", "error");
+    } finally {
+      setSharingPngKey(null);
     }
   };
 
@@ -831,7 +796,15 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
                 : `Recorded ${fmt(lastPaidReceipt.paidUsd)} from ${lastPaidReceipt.customerName} (Balance: ${fmt(lastPaidReceipt.remainingUsd)})`}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              small
+              variant="secondary"
+              loading={sharingPngKey === "payment-receipt"}
+              onClick={() => handleSharePaymentReceiptPng(lastPaidReceipt)}
+            >
+              <FiShare2 size={13} /> {isKm ? "ផ្ញើ PNG" : "Share PNG"}
+            </Button>
             <Button
               small
               variant="success"
@@ -1145,11 +1118,30 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
                         )}
                         <button
                           type="button"
-                          onClick={() => printMartCustomerStatement(g)}
-                          title={isKm ? "បោះពុម្ពតារាងបំណុល" : "Print statement"}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                          disabled={sharingPngKey === g.key}
+                          onClick={() => handleShareStatementPng(g)}
+                          title={isKm ? "ផ្ញើ ឬរក្សាទុកវិក្កយបត្រ PNG (+KHQR)" : "Share / Save Statement PNG (+KHQR)"}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 cursor-pointer disabled:opacity-60"
                         >
-                          <FiPrinter size={13} />
+                          {sharingPngKey === g.key ? (
+                            <FiLoader size={13} className="animate-spin" />
+                          ) : (
+                            <FiShare2 size={13} />
+                          )}
+                          <span>PNG</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={printingKey === g.key}
+                          onClick={() => handlePrintStatement(g)}
+                          title={isKm ? "បោះពុម្ពតារាងបំណុល A4" : "Print A4 statement"}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-60"
+                        >
+                          {printingKey === g.key ? (
+                            <FiLoader size={13} className="animate-spin" />
+                          ) : (
+                            <FiPrinter size={13} />
+                          )}
                           <span>{isKm ? "បោះពុម្ព" : "Print"}</span>
                         </button>
                         <button
@@ -1393,6 +1385,19 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
                     )}
                     <button
                       type="button"
+                      disabled={sharingPngKey === `rec-${c.id}`}
+                      onClick={() => handleShareStatementPng(buildSingleRecordGroup(c))}
+                      className="p-2 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 cursor-pointer disabled:opacity-60"
+                      title={isKm ? "ផ្ញើវិក្កយបត្រ PNG" : "Share invoice PNG"}
+                    >
+                      {sharingPngKey === `rec-${c.id}` ? (
+                        <FiLoader size={14} className="animate-spin" />
+                      ) : (
+                        <FiShare2 size={14} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditModal(c)}
                       className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
@@ -1531,6 +1536,19 @@ export default function CustomerCredits({ isAdmin = false, onCreditSynced }) {
                               </button>
                             </>
                           )}
+                          <button
+                            type="button"
+                            disabled={sharingPngKey === `rec-${c.id}`}
+                            onClick={() => handleShareStatementPng(buildSingleRecordGroup(c))}
+                            title={isKm ? "ផ្ញើវិក្កយបត្រ PNG (+KHQR)" : "Share invoice PNG (+KHQR)"}
+                            className="p-2 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 cursor-pointer disabled:opacity-60"
+                          >
+                            {sharingPngKey === `rec-${c.id}` ? (
+                              <FiLoader size={14} className="animate-spin" />
+                            ) : (
+                              <FiShare2 size={14} />
+                            )}
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(c)}

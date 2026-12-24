@@ -5,7 +5,7 @@ import { supabase } from "../../shared/services/supabase";
 import { adminApi } from "./services/adminApi";
 import { analyticsApi } from "./services/analyticsApi";
 import { useStore } from "../../shared/hooks/useStore";
-import { getStockHealth, normalizeImageUrl } from "./utils/product";
+import { getStockHealth, normalizeImageUrl, stripClearanceMeta } from "./utils/product";
 import { sanitizeCsvCell } from "../../shared/utils/security";
 import {
   loadLocalExchangeRate,
@@ -1071,6 +1071,7 @@ export default function MartWorkspace({
               ...rest,
               name: `${product.name} (Copy)`,
               barcode: "",
+              description: stripClearanceMeta(product.description || ""),
             });
             setShowAddModal(true);
           }}
@@ -1217,6 +1218,7 @@ export default function MartWorkspace({
         {effectiveTab === "credits" && (
           <CustomerCredits
             isAdmin={isAdmin}
+            khqrConfig={khqrConfig}
             onCreditSynced={() => {
               refreshPendingCountBadge();
               summaryLoadedRef.current = false;
@@ -1285,6 +1287,7 @@ export default function MartWorkspace({
             ...rest,
             name: `${p.name} (Copy)`,
             barcode: "",
+            description: stripClearanceMeta(p.description || ""),
           });
           setShowAddModal(true);
         }}

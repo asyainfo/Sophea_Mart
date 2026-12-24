@@ -25,6 +25,8 @@ import {
   getStockHealth,
   getProfitMetrics,
   getExpiryHealth,
+  extractClearanceDiscount,
+  stripClearanceMeta,
 } from "../utils/product";
 import { getCategoryMeta, getCategoryBadgeClass } from "../data/categories";
 
@@ -72,6 +74,8 @@ export default function ProductQuickInspector({
   const health = getStockHealth(product);
   const profitInfo = getProfitMetrics(product.price, product.cost_price);
   const expiryInfo = getExpiryHealth(product.expiry_date);
+  const clearance = extractClearanceDiscount(product);
+  const cleanDescription = stripClearanceMeta(product.description || "");
   const isBusy = processingId === product.id;
 
   const handleCopyBarcode = async () => {
@@ -243,13 +247,56 @@ export default function ProductQuickInspector({
                     </Button>
                   </div>
                 ) : (
-                  <div className="flex items-baseline gap-3 mt-1 flex-wrap">
-                    <span className="text-3xl font-extrabold text-blue-600 dark:text-blue-400">
-                      {fmt(product.price)}
-                    </span>
-                    <span className="text-base font-bold text-slate-600 dark:text-slate-300">
-                      {fmtKHR(product.price)}
-                    </span>
+                  <div className="mt-1 space-y-1">
+                    {clearance.isDiscounted && (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold">
+                            -{clearance.discountPct}%
+                          </span>
+                          <span className="text-sm font-bold text-slate-400 line-through tabular-nums">
+                            {fmt(clearance.originalPrice)}
+                          </span>
+                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            {lang.startsWith("km")
+                              ? `ចំណេញ ${fmt(clearance.savedUsd)}`
+                              : `Save ${fmt(clearance.savedUsd)}`}
+                          </span>
+                        </div>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              onQuickPriceChange?.(
+                                product.id,
+                                clearance.originalPrice,
+                                product.name,
+                              )
+                            }
+                            className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                          >
+                            {lang.startsWith("km")
+                              ? `ស្តារតម្លៃដើម (${fmt(clearance.originalPrice)})`
+                              : `Restore ${fmt(clearance.originalPrice)}`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex items-baseline gap-3 flex-wrap">
+                      <span
+                        className={`text-3xl font-extrabold tabular-nums ${
+                          clearance.isDiscounted
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-blue-600 dark:text-blue-400"
+                        }`}
+                      >
+                        {fmt(product.price)}
+                      </span>
+                      <span className="text-base font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                        {fmtKHR(product.price)}
+                      </span>
+                    </div>
                   </div>
                 )}
 
@@ -427,9 +474,9 @@ export default function ProductQuickInspector({
                 </div>
               </div>
 
-              {product.description && (
+              {cleanDescription && (
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed bg-slate-50 dark:bg-slate-800/30 p-3 rounded-xl border border-slate-100 dark:border-slate-800">
-                  {product.description}
+                  {cleanDescription}
                 </p>
               )}
             </div>

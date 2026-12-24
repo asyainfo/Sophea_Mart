@@ -26,6 +26,7 @@ export default function Button({
   className = "",
   style,
   title,
+  ...rest
 }) {
   const variantCls = VARIANTS[variant] || VARIANTS.primary;
   const sizeCls = small ? "px-3 py-1.5 text-xs rounded-lg" : "px-4 py-2.5 text-sm rounded-xl";
@@ -33,6 +34,7 @@ export default function Button({
 
   return (
     <button
+      {...rest}
       type={type}
       onClick={onClick}
       disabled={isBlocked}
