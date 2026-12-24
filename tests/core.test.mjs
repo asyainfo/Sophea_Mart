@@ -5,12 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-import { fmt, fmtKHR, USD_TO_KHR, computeBillTotals } from "../src/utils/currency.js";
-import { buildDynamicKhqr, parseKhqrString } from "../src/utils/khqr.js";
+import { fmt, fmtKHR, USD_TO_KHR, computeBillTotals } from "../src/shared/utils/currency.js";
+import { buildDynamicKhqr, parseKhqrString } from "../src/shared/utils/khqr.js";
 import {
   extractStorageObjectPath,
   findOrphanedStorageFiles,
-} from "../src/utils/storageAudit.js";
+} from "../src/shared/utils/storageAudit.js";
 import {
   normalizeImageUrl,
   normalizeTagList,
@@ -21,28 +21,28 @@ import {
   extractLinkedOrderId,
   computeClearancePrice,
   computeMartExpiryAndSlowMovers,
-} from "../src/utils/product.js";
+} from "../src/features/mart/utils/product.js";
 import {
   getBackupReminderStatus,
   buildCombinedBackupPayload,
   inspectBackupJsonText,
   findArchivableOldRecords,
-} from "../src/utils/backupPrefs.js";
+} from "../src/shared/utils/backupPrefs.js";
 import {
   validateImageFile,
   sanitizeText,
   sanitizeCsvCell,
   downloadBlobFile,
-} from "../src/utils/security.js";
+} from "../src/shared/utils/security.js";
 import {
   PRODUCT_CATEGORIES,
   getCategoryLabel,
   getCategorySearchString,
-} from "../src/data/categories.js";
+} from "../src/features/mart/data/categories.js";
 import {
   escapePrintHtml,
   rgbaToEscPosRaster,
-} from "../src/utils/thermalPrinter.js";
+} from "../src/shared/utils/thermalPrinter.js";
 import {
   getDepotTierUnitPrice,
   getMaterialSaleOptions,
@@ -85,24 +85,36 @@ import {
   lookupContractorRememberedPrice,
   resolveDepotBundleItems,
   computeDepotWriteOffPlan,
-} from "../src/utils/depot.js";
+} from "../src/features/depot/utils/depot.js";
 import {
   DEPOT_CATEGORIES,
   getDepotCategoryLabel,
   KH_WEIGHT_SECTION_TEMPLATE,
   DEPOT_QUICK_SECTION_TEMPLATES,
-} from "../src/data/depotCategories.js";
-import { DEPOT_STARTER_CATALOG } from "../src/data/depotStarterCatalog.js";
+} from "../src/features/depot/data/depotCategories.js";
+import { DEPOT_STARTER_CATALOG } from "../src/features/depot/data/depotStarterCatalog.js";
 import {
   DEFAULT_DEPOT_SETTINGS,
   normalizeDepotSettings,
   getEffectiveDepotKhqrConfig,
   sanitizeInvoicePrefix,
-} from "../src/utils/depotSettings.js";
+} from "../src/features/depot/utils/depotSettings.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
+
+function readDepotPrinterBundle() {
+  const dir = path.join(ROOT, "src/features/depot/utils/printer");
+  const files = [
+    "common.js",
+    "posReceipts.js",
+    "invoices.js",
+    "creditBook.js",
+    "reportsAndCatalog.js",
+  ];
+  return files.map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("\n\n");
+}
 
 function offsetIsoDate(daysFromToday) {
   const d = new Date();
@@ -261,8 +273,8 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     "public/manifest-dark.json",
     "public/sw.js",
     "public/theme-init.js",
-    "src/context/ThemeContext.jsx",
-    "src/components/ui/BrandLogo.jsx",
+    "src/shared/context/ThemeContext.jsx",
+    "src/shared/components/ui/BrandLogo.jsx",
   ];
   for (const rel of logoFilesToCheck) {
     const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -290,13 +302,13 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     manifestDark.icons.every((ic) => ic.src.startsWith("/icons/icon-dark-") && ic.type === "image/png"),
     "manifest-dark.json must reference dark PNG icons in /icons/",
   );
-  for (const themeFile of ["public/theme-init.js", "src/context/ThemeContext.jsx"]) {
+  for (const themeFile of ["public/theme-init.js", "src/shared/context/ThemeContext.jsx"]) {
     const txt = fs.readFileSync(path.join(ROOT, themeFile), "utf8");
     assert.ok(txt.includes("apple-touch-icon"), `${themeFile} must sync apple-touch-icon`);
     assert.ok(txt.includes("manifest-dark.json"), `${themeFile} must sync dark manifest`);
   }
   const themeCtx = fs.readFileSync(
-    path.join(ROOT, "src/context/ThemeContext.jsx"),
+    path.join(ROOT, "src/shared/context/ThemeContext.jsx"),
     "utf8",
   );
   assert.ok(
@@ -315,7 +327,7 @@ test("locale files, Vercel security headers, and PWA assets are valid and aligne
     "Missing isolated mobile print rule in src/style.css",
   );
   const thermalSrc = fs.readFileSync(
-    path.join(ROOT, "src/utils/thermalPrinter.js"),
+    path.join(ROOT, "src/shared/utils/thermalPrinter.js"),
     "utf8",
   );
   assert.ok(
@@ -610,7 +622,7 @@ test("thermalPrinter escapes HTML safely and encodes 1-bit ESC/POS GS v 0 raster
 
 test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", () => {
   const printerSrc = fs.readFileSync(
-    path.join(ROOT, "src/utils/thermalPrinter.js"),
+    path.join(ROOT, "src/shared/utils/thermalPrinter.js"),
     "utf8",
   );
   assert.ok(printerSrc.includes("សូមអរគុណ!"), "Receipt footer must spell សូមអរគុណ!");
@@ -631,9 +643,9 @@ test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", (
 
   // Promotions & free gifts feature removed from Settings & Dashboard
   for (const rel of [
-    "src/components/admin/SettingsTab.jsx",
+    "src/features/mart/tabs/SettingsTab.jsx",
     "src/pages/AdminDashboard.jsx",
-    "src/services/adminApi.js",
+    "src/features/mart/services/adminApi.js",
   ]) {
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.equal(src.includes("enable_promotions"), false, `Leftover promo in ${rel}`);
@@ -642,12 +654,12 @@ test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", (
 
   // Telegram messages use Khmer across manual + scheduled reports
   for (const [rel, expectedKhmer] of [
-    ["src/components/admin/DailyClosingModal.jsx", "របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ"],
+    ["src/features/mart/modals/DailyClosingModal.jsx", "របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ"],
     ["api/daily-report.js", "របាយការណ៍បិទបញ្ជីប្រចាំថ្ងៃ"],
-    ["src/components/admin/SupplierRestockModal.jsx", "បញ្ជីកុម្ម៉ង់ទិញស្តុក"],
-    ["src/components/admin/ShiftManagerModal.jsx", "របាយការណ៍បិទវេនគិតលុយ"],
-    ["src/components/admin/SettingsTab.jsx", "សាកល្បងការភ្ជាប់ Telegram"],
-    ["src/services/telegram.js", "បច្ចុប្បន្នភាពការបញ្ជាទិញ"],
+    ["src/features/mart/modals/SupplierRestockModal.jsx", "បញ្ជីកុម្ម៉ង់ទិញស្តុក"],
+    ["src/features/mart/modals/ShiftManagerModal.jsx", "របាយការណ៍បិទវេនគិតលុយ"],
+    ["src/features/mart/tabs/SettingsTab.jsx", "សាកល្បងការភ្ជាប់ Telegram"],
+    ["src/shared/services/telegram.js", "បច្ចុប្បន្នភាពការបញ្ជាទិញ"],
   ]) {
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.ok(src.includes(expectedKhmer), `Missing Khmer Telegram text in ${rel}`);
@@ -783,7 +795,7 @@ test("Cambodian Construction Depot multi-unit pricing, partial deliveries & cont
   assert.equal(truckLine.is_below_cost, false);
 
   // Verify Sokleang Depot branding, phone 012 239 140, Mart/Depot Telegram tags & Prey Veng gazetteer
-  const depotPrinterSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const depotPrinterSrc = readDepotPrinterBundle();
   assert.ok(depotPrinterSrc.includes("សុខលាង") && depotPrinterSrc.includes("012 239 140"));
   assert.ok(depotPrinterSrc.includes("[ដេប៉ូ សុខលាង • SOKLEANG DEPOT]"));
   assert.equal(depotPrinterSrc.includes("សុភា"), false);
@@ -890,14 +902,14 @@ test("Sokleang Depot settings, dedicated KHQR, Driver Pick-List & clean workflow
 
   // Sidebar removed Deliveries & Held tab and added Depot Settings tab
   const layoutSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    path.join(ROOT, "src/shared/components/layout/AdminLayout.jsx"),
     "utf8",
   );
   assert.equal(layoutSrc.includes('id: "deliveries"'), false);
   assert.ok(layoutSrc.includes('id: "depot_settings"'));
 
   // Driver Pick-List & Customer Invoice PNG share exist
-  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc = readDepotPrinterBundle();
   assert.ok(printerSrc.includes("shareOrDownloadDriverPickListImage"));
   assert.ok(printerSrc.includes("shareOrDownloadDepotOrderImage"));
   assert.ok(printerSrc.includes("formatDriverPickListTelegram"));
@@ -1016,11 +1028,11 @@ test("Depot POS fractional weight pricing (1 Kham / 0.5kg / 1kg) & 12-category s
 
   // Depot POS nav & thermal receipt helper wired
   const layoutSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    path.join(ROOT, "src/shared/components/layout/AdminLayout.jsx"),
     "utf8",
   );
   assert.ok(layoutSrc.includes('id: "depot_pos"'));
-  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc = readDepotPrinterBundle();
   assert.ok(printerSrc.includes("export function printDepotPosReceipt"));
   assert.ok(printerSrc.includes("export async function printDepotPosReceiptBluetooth"));
 
@@ -1036,7 +1048,7 @@ test("Depot POS fractional weight pricing (1 Kham / 0.5kg / 1kg) & 12-category s
   assert.equal(customLine.line_total_usd, 2.5);
 
   const posSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
     "utf8",
   );
   assert.ok(posSrc.includes("handleParkCart") && posSrc.includes("handleResumeHeldCart"));
@@ -1152,16 +1164,16 @@ test("Length presets (0.5m-20m), custom nearby delivery places, FIFO debt settle
 
   // 5. BarcodeScanner is lazy-loaded in BOTH DepotPosTab & DepotMaterialFormModal
   const posSrc2 = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
     "utf8",
   );
   const matFormSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotMaterialFormModal.jsx"),
+    path.join(ROOT, "src/features/depot/modals/DepotMaterialFormModal.jsx"),
     "utf8",
   );
-  assert.ok(posSrc2.includes('import("../scanner/BarcodeScanner")'));
+  assert.ok(posSrc2.includes('import("../../../shared/components/scanner/BarcodeScanner")'));
   assert.ok(posSrc2.includes("handleBarcodeScanned"));
-  assert.ok(matFormSrc.includes('import("../scanner/BarcodeScanner")'));
+  assert.ok(matFormSrc.includes('import("../../../shared/components/scanner/BarcodeScanner")'));
   assert.ok(matFormSrc.includes("DEPOT_QUICK_SECTION_TEMPLATES"));
 });
 
@@ -1265,7 +1277,7 @@ test("Material Return accounting (restock, debt credit & cash refund), Hardware 
   assert.equal(overPlan.isFullReturn, true);
 
   // 3. Depot printer uses valid printHtmlIsolated params (never stale bodyHtml) & exports Return Slip + Price List
-  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc = readDepotPrinterBundle();
   assert.equal(printerSrc.includes("bodyHtml:"), false);
   assert.ok(printerSrc.includes("export function printDepotReturnSlip"));
   assert.ok(printerSrc.includes("export function printDepotPriceList"));
@@ -1274,24 +1286,24 @@ test("Material Return accounting (restock, debt credit & cash refund), Hardware 
 
   // 4. Lazy-loaded modals wired cleanly in DepotMaterialsTab & DepotInvoicesTab
   const matTabSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"),
     "utf8",
   );
   const invTabSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"),
     "utf8",
   );
-  assert.ok(matTabSrc.includes('import("./DepotBarcodeLabelsModal")'));
-  assert.ok(matTabSrc.includes('import("./DepotPriceListModal")'));
-  assert.ok(invTabSrc.includes('import("./DepotReturnModal")'));
+  assert.ok(matTabSrc.includes('import("../modals/DepotBarcodeLabelsModal")'));
+  assert.ok(matTabSrc.includes('import("../modals/DepotPriceListModal")'));
+  assert.ok(invTabSrc.includes('import("../modals/DepotReturnModal")'));
 
   // 5. Smooth Mart <-> Depot workspace switching: memCache init, Cmd+K scoped to mart, positive refund insert
   const wsSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"),
+    path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"),
     "utf8",
   );
   const dashSrc = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8");
-  const apiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const apiSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(wsSrc.includes("getDepotMemCache"));
   assert.ok(dashSrc.includes('if (workspace === "depot") setDepotPaletteSignal'));
   assert.equal(apiSrc.includes("amount_usd: -plan.cashRefundUsd"), false);
@@ -1433,28 +1445,28 @@ test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, 
   assert.equal(pnlAll.collectedUsd, 600); // Both cash/bank payments still count as collected cash!
 
   // 6. Clean separation of Credit Book vs Contractors, Command Palette, Stocktake, Offline POS & Daily Brief
-  const layoutSrc = fs.readFileSync(path.join(ROOT, "src/components/layout/AdminLayout.jsx"), "utf8");
+  const layoutSrc = fs.readFileSync(path.join(ROOT, "src/shared/components/layout/AdminLayout.jsx"), "utf8");
   assert.ok(layoutSrc.includes('id: "depot_credits"'));
   assert.ok(layoutSrc.includes('id: "contractors"'));
   assert.ok(layoutSrc.includes("depotUnpaidCreditsCount"));
   assert.ok(layoutSrc.includes("depotOfflinePosCount"));
 
-  const wsSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"), "utf8");
-  assert.ok(wsSrc2.includes('import("./DepotCreditBookTab")'));
-  assert.ok(wsSrc2.includes('import("./DepotCommandPalette")'));
+  const wsSrc2 = fs.readFileSync(path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"), "utf8");
+  assert.ok(wsSrc2.includes('import("./tabs/DepotCreditBookTab")'));
+  assert.ok(wsSrc2.includes('import("./modals/DepotCommandPalette")'));
 
-  const matTabSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
-  assert.ok(matTabSrc2.includes('import("./DepotStocktakeModal")'));
+  const matTabSrc2 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"), "utf8");
+  assert.ok(matTabSrc2.includes('import("../modals/DepotStocktakeModal")'));
 
-  const posTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
+  const posTabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"), "utf8");
   assert.ok(posTabSrc.includes("loadDepotOfflinePosQueue"));
   assert.ok(posTabSrc.includes("queueOfflinePosOrder"));
   assert.ok(posTabSrc.includes("flushOfflinePosQueue"));
 
-  const repTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotReportsTab.jsx"), "utf8");
+  const repTabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotReportsTab.jsx"), "utf8");
   assert.ok(repTabSrc.includes("isLegacyCreditOrder"));
 
-  const printerSrc2 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc2 = readDepotPrinterBundle();
   assert.equal((printerSrc2.match(/export function formatKhmerCreditReminderText/g) || []).length, 1);
   assert.equal((printerSrc2.match(/export function printDepotRunningCreditLedger/g) || []).length, 1);
   assert.equal((printerSrc2.match(/export function printDepotDebtAgreement/g) || []).length, 1);
@@ -1466,21 +1478,21 @@ test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, 
   assert.ok(dailyReportSrc.includes("សរុបប្រាក់ចូលទាំង ២ ហាងថ្ងៃនេះ"));
 
   // 7. Invoices isolate manual Credit Book entries, mobile-safe pickers, and Credit Book supports full Edit/Delete/Undo
-  const invSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  const invSrc2 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"), "utf8");
   assert.ok(invSrc2.includes("if (isLegacyCreditOrder(o)) return false;"));
   assert.ok(invSrc2.includes("grid grid-cols-1 sm:grid-cols-3"));
 
-  const paletteSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCommandPalette.jsx"), "utf8");
+  const paletteSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/modals/DepotCommandPalette.jsx"), "utf8");
   assert.ok(paletteSrc.includes("!isLegacyCreditOrder(o)"));
 
-  const creditTabSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"), "utf8");
+  const creditTabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"), "utf8");
   assert.ok(creditTabSrc.includes("openEditCreditEntry"));
   assert.ok(creditTabSrc.includes("openEditDebtorAction"));
   assert.ok(creditTabSrc.includes("requestDeleteAccountCard"));
   assert.ok(creditTabSrc.includes("requestDeletePayment"));
   assert.ok(creditTabSrc.includes("ConfirmModal"));
 
-  const depotApiSrc2 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const depotApiSrc2 = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(depotApiSrc2.includes("async updateLegacyCreditEntry"));
   assert.ok(depotApiSrc2.includes("async updateDebtorProfileInfo"));
   assert.ok(depotApiSrc2.includes("async deleteCreditEntry"));
@@ -1542,7 +1554,7 @@ test("Cambodian Multi-Year Credit Book (1-5yr+), Depot Quick Search, Stocktake, 
   assert.ok(creditTabSrc.includes("handleAttachProofToActiveAccount"));
   assert.ok(creditTabSrc.includes("shareOrDownloadCreditPaymentReceiptImage"));
 
-  const analyticsApiSrc = fs.readFileSync(path.join(ROOT, "src/services/analyticsApi.js"), "utf8");
+  const analyticsApiSrc = fs.readFileSync(path.join(ROOT, "src/features/mart/services/analyticsApi.js"), "utf8");
   assert.ok(analyticsApiSrc.includes("credit_meta?.proofPhotos"));
 });
 
@@ -1673,21 +1685,21 @@ test("Single-language formatting, flexible per-customer interest, print/PNG/Tele
   assert.equal(savedAsya.totalPayableWithInterestUsd, 40);
 
   // 4. Print, PNG download & Telegram Share fixes verified in source
-  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/utils/thermalPrinter.js"), "utf8");
+  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/shared/utils/thermalPrinter.js"), "utf8");
   const pageIdx = thermalSrc.indexOf("${pageCss}");
   const mediaPrintIdx = thermalSrc.indexOf("@media print {");
   assert.ok(pageIdx > -1 && mediaPrintIdx > pageIdx, "@page must sit outside @media print for iOS/Safari");
   assert.ok(thermalSrc.includes('iframe.style.width = "210mm"'), "Desktop print iframe must have real width");
   assert.equal(thermalSrc.includes('iframe.style.width = "0"'), false);
 
-  const depotPrinterSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const depotPrinterSrc = readDepotPrinterBundle();
   assert.ok(
     (depotPrinterSrc.match(/document\.body\.appendChild\(a\)/g) || []).length >= 5,
     "All PNG download anchors must attach to document.body for Safari/Firefox",
   );
 
   const pickListSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DriverPickListModal.jsx"),
+    path.join(ROOT, "src/features/depot/modals/DriverPickListModal.jsx"),
     "utf8",
   );
   const openIdx = pickListSrc.indexOf("window.open(targetUrl");
@@ -1699,22 +1711,22 @@ test("Single-language formatting, flexible per-customer interest, print/PNG/Tele
   );
 
   // 5. Responsive Materials, Clean POS, Paginated Invoices & Per-Customer Credit Book wiring
-  const matSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
+  const matSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"), "utf8");
   assert.ok(matSrc.includes("priceView") && matSrc.includes("xl:hidden") && matSrc.includes("hidden xl:block"));
   assert.ok(matSrc.includes("formatDepotDisplayName") && matSrc.includes("formatDepotUnitLabel"));
 
-  const posSrc2 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
+  const posSrc2 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"), "utf8");
   assert.ok(posSrc2.includes("formatDepotDisplayName") && posSrc2.includes("formatDepotUnitLabel"));
 
-  const invSrc3 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
+  const invSrc3 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"), "utf8");
   assert.ok(invSrc3.includes("paginatedOrders") && invSrc3.includes("viewMode") && invSrc3.includes("sortBy"));
   assert.equal(invSrc3.includes("bg-blue-600"), false, "Invoice builder should stay clean monochrome");
 
-  const apiSrc3 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const apiSrc3 = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(apiSrc3.includes("async updateAccountCreditTerms"));
   assert.ok(apiSrc3.includes("async recordCreditSettlementWithInterest"));
 
-  const credSrc3 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"), "utf8");
+  const credSrc3 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"), "utf8");
   assert.ok(credSrc3.includes("updateAccountCreditTerms"));
   assert.ok(credSrc3.includes("recordCreditSettlementWithInterest"));
   assert.ok(credSrc3.includes("includeInterestOnPay"));
@@ -1880,7 +1892,7 @@ test("Bulk category pricing, Supplier Payables Book, Contractor Monthly Pack & D
   assert.equal(cod.drivers.length, 2);
 
   // 4. Wiring & single-definition verification across new components, API & printer
-  const printerSrc4 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc4 = readDepotPrinterBundle();
   assert.equal((printerSrc4.match(/export function printSupplierPayableStatement\(/g) || []).length, 1);
   assert.equal((printerSrc4.match(/export function formatSupplierPayablesTelegram\(/g) || []).length, 1);
   assert.equal((printerSrc4.match(/export function printContractorMonthlyStatementPack\(/g) || []).length, 1);
@@ -1888,22 +1900,22 @@ test("Bulk category pricing, Supplier Payables Book, Contractor Monthly Pack & D
   assert.equal((printerSrc4.match(/export function printDriverCodClosingSheet\(/g) || []).length, 1);
   assert.equal((printerSrc4.match(/export function formatDriverCodClosingTelegram\(/g) || []).length, 1);
 
-  const apiSrc4 = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const apiSrc4 = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(apiSrc4.includes("async bulkUpdateMaterialPrices"));
   assert.ok(apiSrc4.includes("async recordManualSupplierBill"));
   assert.ok(apiSrc4.includes("async settleSupplierAccountFifo"));
   assert.ok(apiSrc4.includes("async logDriverDispatch"));
   assert.ok(apiSrc4.includes("async reconcileDriverCodTrip"));
 
-  const matSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
-  assert.ok(matSrc4.includes('import("./DepotBulkPriceModal")'));
-  const repSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotReportsTab.jsx"), "utf8");
-  assert.ok(repSrc4.includes('import("./DepotSupplierPayablesSection")'));
-  assert.ok(repSrc4.includes('import("./DepotDriverCodModal")'));
-  const contSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotContractorsTab.jsx"), "utf8");
-  assert.ok(contSrc4.includes('import("./DepotMonthlyPackModal")'));
-  const invSrc4 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
-  assert.ok(invSrc4.includes('import("./DepotDriverCodModal")'));
+  const matSrc4 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"), "utf8");
+  assert.ok(matSrc4.includes('import("../modals/DepotBulkPriceModal")'));
+  const repSrc4 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotReportsTab.jsx"), "utf8");
+  assert.ok(repSrc4.includes('import("../components/DepotSupplierPayablesSection")'));
+  assert.ok(repSrc4.includes('import("../modals/DepotDriverCodModal")'));
+  const contSrc4 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotContractorsTab.jsx"), "utf8");
+  assert.ok(contSrc4.includes('import("../modals/DepotMonthlyPackModal")'));
+  const invSrc4 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"), "utf8");
+  assert.ok(invSrc4.includes('import("../modals/DepotDriverCodModal")'));
 });
 
 test("Security CSP, lazy Depot tabs, safe downloads, daily-report ordering & emoji-free professional UI", () => {
@@ -1921,7 +1933,7 @@ test("Security CSP, lazy Depot tabs, safe downloads, daily-report ordering & emo
   assert.ok(dailySrc.includes("pendingDriverCodUsd"));
 
   // 3. DepotWorkspace lazy-loads all 7 tabs for fast mobile startup
-  const wsSrc = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotWorkspace.jsx"), "utf8");
+  const wsSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"), "utf8");
   for (const tab of [
     "DepotMaterialsTab",
     "DepotInvoicesTab",
@@ -1931,48 +1943,51 @@ test("Security CSP, lazy Depot tabs, safe downloads, daily-report ordering & emo
     "DepotPosTab",
     "DepotCreditBookTab",
   ]) {
-    assert.ok(wsSrc.includes(`lazy(() => import("./${tab}"))`), `${tab} should be lazy-loaded`);
+    assert.ok(
+      wsSrc.includes(`lazyWithRetry(() => import("./tabs/${tab}"))`),
+      `${tab} should be lazy-loaded with retry recovery`,
+    );
   }
 
   // 4. Safe cross-browser download helper wired into Depot exports
   assert.equal(typeof downloadBlobFile, "function");
-  const matTab = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"), "utf8");
-  const setTab = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"), "utf8");
+  const matTab = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"), "utf8");
+  const setTab = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotSettingsTab.jsx"), "utf8");
   assert.ok(matTab.includes("downloadBlobFile("));
   assert.ok(setTab.includes("downloadBlobFile("));
 
   // 5. Emoji-free professional UI across Mart & Depot components
   const emojiRe = /\p{Extended_Pictographic}/u;
   for (const rel of [
-    "src/components/layout/AdminLayout.jsx",
-    "src/components/admin/PosCashierTab.jsx",
-    "src/components/admin/BarcodeLabelPrinter.jsx",
-    "src/components/admin/StockReceiveModal.jsx",
-    "src/components/admin/StocktakeModal.jsx",
-    "src/components/admin/StorageAuditModal.jsx",
-    "src/components/auth/ForgotPasswordModal.jsx",
-    "src/components/depot/DepotPosTab.jsx",
-    "src/components/depot/DepotInvoicesTab.jsx",
-    "src/components/depot/DriverPickListModal.jsx",
-    "src/components/depot/DepotPriceListModal.jsx",
-    "src/components/depot/DepotMaterialFormModal.jsx",
-    "src/components/depot/DepotBarcodeLabelsModal.jsx",
-    "src/components/depot/DepotBulkPriceModal.jsx",
-    "src/components/depot/DepotReturnModal.jsx",
-    "src/components/depot/DepotStocktakeModal.jsx",
-    "src/components/depot/DepotReportsTab.jsx",
-    "src/components/depot/DepotSupplierPayablesSection.jsx",
-    "src/components/depot/DepotDriverCodModal.jsx",
-    "src/components/depot/DepotShiftDrawerModal.jsx",
-    "src/components/depot/DepotSettingsTab.jsx",
-    "src/components/depot/DepotBundlesModal.jsx",
-    "src/components/depot/DepotDamageWriteOffModal.jsx",
-    "src/components/depot/DepotStarterCatalogModal.jsx",
-    "src/components/depot/DepotMaterialsTab.jsx",
-    "src/components/admin/MartExpiryMarkdownModal.jsx",
-    "src/components/admin/OwnerCombinedDashboardModal.jsx",
-    "src/components/admin/SystemMaintenanceModal.jsx",
-    "src/data/depotCategories.js",
+    "src/shared/components/layout/AdminLayout.jsx",
+    "src/features/mart/tabs/PosCashierTab.jsx",
+    "src/features/mart/modals/BarcodeLabelPrinter.jsx",
+    "src/features/mart/modals/StockReceiveModal.jsx",
+    "src/features/mart/modals/StocktakeModal.jsx",
+    "src/shared/components/system/StorageAuditModal.jsx",
+    "src/shared/components/auth/ForgotPasswordModal.jsx",
+    "src/features/depot/tabs/DepotPosTab.jsx",
+    "src/features/depot/tabs/DepotInvoicesTab.jsx",
+    "src/features/depot/modals/DriverPickListModal.jsx",
+    "src/features/depot/modals/DepotPriceListModal.jsx",
+    "src/features/depot/modals/DepotMaterialFormModal.jsx",
+    "src/features/depot/modals/DepotBarcodeLabelsModal.jsx",
+    "src/features/depot/modals/DepotBulkPriceModal.jsx",
+    "src/features/depot/modals/DepotReturnModal.jsx",
+    "src/features/depot/modals/DepotStocktakeModal.jsx",
+    "src/features/depot/tabs/DepotReportsTab.jsx",
+    "src/features/depot/components/DepotSupplierPayablesSection.jsx",
+    "src/features/depot/modals/DepotDriverCodModal.jsx",
+    "src/features/depot/modals/DepotShiftDrawerModal.jsx",
+    "src/features/depot/tabs/DepotSettingsTab.jsx",
+    "src/features/depot/modals/DepotBundlesModal.jsx",
+    "src/features/depot/modals/DepotDamageWriteOffModal.jsx",
+    "src/features/depot/modals/DepotStarterCatalogModal.jsx",
+    "src/features/depot/tabs/DepotMaterialsTab.jsx",
+    "src/features/mart/modals/MartExpiryMarkdownModal.jsx",
+    "src/shared/components/system/OwnerCombinedDashboardModal.jsx",
+    "src/shared/components/system/SystemMaintenanceModal.jsx",
+    "src/features/depot/data/depotCategories.js",
   ]) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.equal(emojiRe.test(content), false, `UI file ${rel} must not contain raw OS emojis`);
@@ -2117,15 +2132,16 @@ test("Depot Shift Drawer, Mart Expiry Clearance Assistant, Owner Combined Dashbo
     false,
     "Unused orphan DepotDeliveriesTab.jsx must remain deleted",
   );
-  const printerSrc5 = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc5 = readDepotPrinterBundle();
   assert.equal((printerSrc5.match(/export function printDepotShiftHandoverSlip\(/g) || []).length, 1);
   assert.equal((printerSrc5.match(/export function formatDepotShiftClosingTelegram\(/g) || []).length, 1);
   assert.equal((printerSrc5.match(/export function printOwnerCombinedBrief\(/g) || []).length, 1);
   assert.equal((printerSrc5.match(/export function formatOwnerCombinedBriefTelegram\(/g) || []).length, 1);
 
+  const martWsSrc5 = fs.readFileSync(path.join(ROOT, "src/features/mart/MartWorkspace.jsx"), "utf8");
   const dashSrc5 = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8");
-  assert.ok(dashSrc5.includes('import("../components/admin/MartExpiryMarkdownModal")'));
-  assert.ok(dashSrc5.includes('import("../components/admin/OwnerCombinedDashboardModal")'));
+  assert.ok(martWsSrc5.includes('import("./modals/MartExpiryMarkdownModal")'));
+  assert.ok(dashSrc5.includes('import("../shared/components/system/OwnerCombinedDashboardModal")'));
 });
 
 test("Expanded 84-item Cambodian Depot catalog, Material Bundles, Damage Write-Off, Contractor Rate Memory & Maintenance Archiver", () => {
@@ -2264,14 +2280,14 @@ test("Expanded 84-item Cambodian Depot catalog, Material Bundles, Damage Write-O
   assert.equal(arch.skippedUnpaidCount, 3); // DP-OLD-UNPAID + CR-* + M-OLD-PEND protected!
 
   // 6. Lazy wiring check across Settings, POS, Invoices & Materials
-  const posSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotPosTab.jsx"), "utf8");
-  const invSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"), "utf8");
-  const setSrc6 = fs.readFileSync(path.join(ROOT, "src/components/admin/SettingsTab.jsx"), "utf8");
-  const dSetSrc6 = fs.readFileSync(path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"), "utf8");
-  assert.ok(posSrc6.includes('import("./DepotBundlesModal")') && posSrc6.includes("buildContractorPriceMemory"));
-  assert.ok(invSrc6.includes('import("./DepotBundlesModal")') && invSrc6.includes("buildContractorPriceMemory"));
-  assert.ok(setSrc6.includes('import("./SystemMaintenanceModal")'));
-  assert.ok(dSetSrc6.includes('import("../admin/SystemMaintenanceModal")'));
+  const posSrc6 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"), "utf8");
+  const invSrc6 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"), "utf8");
+  const setSrc6 = fs.readFileSync(path.join(ROOT, "src/features/mart/tabs/SettingsTab.jsx"), "utf8");
+  const dSetSrc6 = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotSettingsTab.jsx"), "utf8");
+  assert.ok(posSrc6.includes('import("../modals/DepotBundlesModal")') && posSrc6.includes("buildContractorPriceMemory"));
+  assert.ok(invSrc6.includes('import("../modals/DepotBundlesModal")') && invSrc6.includes("buildContractorPriceMemory"));
+  assert.ok(setSrc6.includes('import("../../../shared/components/system/SystemMaintenanceModal")'));
+  assert.ok(dSetSrc6.includes('import("../../../shared/components/system/SystemMaintenanceModal")'));
 });
 
 test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, iOS date containment, mobile print preview, pure-Khmer invoices + accrued interest & Button spinner", () => {
@@ -2285,14 +2301,14 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
 
   // 2. Starter Catalog uses schema-valid `image` column (never `image_url`), pinned `footer`, and depotApi normalizes `image_url -> image`
   const starterSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotStarterCatalogModal.jsx"),
+    path.join(ROOT, "src/features/depot/modals/DepotStarterCatalogModal.jsx"),
     "utf8",
   );
   assert.equal(starterSrc.includes("image_url:"), false, "Starter Catalog must never send non-existent image_url column");
   assert.ok(starterSrc.includes("image: \"\"") && starterSrc.includes("is_active: true"));
   assert.ok(starterSrc.includes("footer="), "Starter Catalog confirm bar must be pinned via Modal footer prop");
 
-  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(depotApiSrc.includes("image_url: legacyImgUrl"));
 
   // Every single key of all 84 DEPOT_STARTER_CATALOG items must match a real column in depot_materials SQL!
@@ -2328,9 +2344,9 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
   }
 
   // 3. Modal pinned footer & Button real loading spinner
-  const modalSrc = fs.readFileSync(path.join(ROOT, "src/components/ui/Modal.jsx"), "utf8");
+  const modalSrc = fs.readFileSync(path.join(ROOT, "src/shared/components/ui/Modal.jsx"), "utf8");
   assert.ok(modalSrc.includes("footer,") && modalSrc.includes("{footer && (") && modalSrc.includes("maxWidth"));
-  const buttonSrc = fs.readFileSync(path.join(ROOT, "src/components/ui/Button.jsx"), "utf8");
+  const buttonSrc = fs.readFileSync(path.join(ROOT, "src/shared/components/ui/Button.jsx"), "utf8");
   assert.ok(
     buttonSrc.includes("loading = false") &&
       buttonSrc.includes("FiLoader") &&
@@ -2347,7 +2363,7 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
       cssSrc.includes("min-width: 0"),
   );
   const creditBookSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"),
     "utf8",
   );
   assert.ok(creditBookSrc.includes("min-w-0 overflow-hidden"));
@@ -2355,7 +2371,7 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
   assert.ok(creditBookSrc.includes("accruedInterestUsd: acc.accruedInterestUsd"));
 
   // 5. Mobile / iOS PWA interactive Print & Share Preview Sheet
-  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/utils/thermalPrinter.js"), "utf8");
+  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/shared/utils/thermalPrinter.js"), "utf8");
   assert.ok(
     thermalSrc.includes("sophea-preview-bar") &&
       thermalSrc.includes("sophea-mobile-print-root") &&
@@ -2364,7 +2380,7 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
   );
 
   // 6. Pure-Khmer Invoices & Credit Statements + Accrued Interest + String customer_id matching (fixes NaN === NaN!)
-  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc = readDepotPrinterBundle();
   assert.equal(
     printerSrc.includes("Number(o.customer_id) === Number(customer.id)"),
     false,
@@ -2379,15 +2395,15 @@ test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, 
 
   // 7. Zero raw OS emojis in any updated UI component
   const uiFilesToCheck = [
-    "src/components/ui/Button.jsx",
-    "src/components/ui/Modal.jsx",
-    "src/components/depot/DepotStarterCatalogModal.jsx",
-    "src/components/depot/DepotCreditBookTab.jsx",
-    "src/components/depot/DepotInvoicesTab.jsx",
-    "src/components/depot/DepotReportsTab.jsx",
-    "src/components/depot/DepotSettingsTab.jsx",
-    "src/components/depot/DriverPickListModal.jsx",
-    "src/components/depot/DepotPosTab.jsx",
+    "src/shared/components/ui/Button.jsx",
+    "src/shared/components/ui/Modal.jsx",
+    "src/features/depot/modals/DepotStarterCatalogModal.jsx",
+    "src/features/depot/tabs/DepotCreditBookTab.jsx",
+    "src/features/depot/tabs/DepotInvoicesTab.jsx",
+    "src/features/depot/tabs/DepotReportsTab.jsx",
+    "src/features/depot/tabs/DepotSettingsTab.jsx",
+    "src/features/depot/modals/DriverPickListModal.jsx",
+    "src/features/depot/tabs/DepotPosTab.jsx",
   ];
   const emojiRe = /\p{Extended_Pictographic}/u;
   for (const rel of uiFilesToCheck) {
@@ -2416,27 +2432,27 @@ test("Custom invoice prefix, printed bank account line, 1-tap Khmer invoice text
   assert.equal(norm.bank_account_text, "ABA: 000 123 456 (SOK LEANG)");
 
   // 2. Printer exposes formatDepotOrderPlainText & renders bankAccountText on A4/A5/PNG/Statements
-  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  const printerSrc = readDepotPrinterBundle();
   assert.ok(printerSrc.includes("export function formatDepotOrderPlainText("));
   assert.ok(printerSrc.includes("bankAccountText"));
   assert.ok(printerSrc.includes("គណនីធនាគារ៖"));
 
   // 3. DepotSettingsTab exposes invoice_prefix & bank_account_text, and depotApi reads invoice_prefix
   const settingsSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotSettingsTab.jsx"),
     "utf8",
   );
   assert.ok(settingsSrc.includes("invoice_prefix") && settingsSrc.includes("bank_account_text"));
-  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
   assert.ok(depotApiSrc.includes("invoice_prefix"));
 
   // 4. 1-Tap Khmer Invoice Text Copy wired in DepotInvoicesTab & DepotPosTab
   const invSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"),
     "utf8",
   );
   const posSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
     "utf8",
   );
   assert.ok(invSrc.includes("formatDepotOrderPlainText") && invSrc.includes("handleCopyOrderText"));
@@ -2444,15 +2460,15 @@ test("Custom invoice prefix, printed bank account line, 1-tap Khmer invoice text
 
   // 5. Lazy-loaded Batch Photo Upload Assistant wired in DepotMaterialsTab with pinned footer, camera capture & zero emojis
   const matSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"),
     "utf8",
   );
   assert.ok(
-    matSrc.includes('import("./DepotQuickPhotoModal")') && matSrc.includes("quickPhotoOpen"),
+    matSrc.includes('import("../modals/DepotQuickPhotoModal")') && matSrc.includes("quickPhotoOpen"),
   );
 
   const photoSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotQuickPhotoModal.jsx"),
+    path.join(ROOT, "src/features/depot/modals/DepotQuickPhotoModal.jsx"),
     "utf8",
   );
   assert.ok(
@@ -2475,23 +2491,23 @@ test("Mobile POS floating checkout safe-area elevation, unclipped quantity badge
   );
 
   const layoutSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/layout/AdminLayout.jsx"),
+    path.join(ROOT, "src/shared/components/layout/AdminLayout.jsx"),
     "utf8",
   );
   assert.ok(layoutSrc.includes("pb-mobile-nav"));
 
   const posSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
     "utf8",
   );
   assert.ok(posSrc.includes("bottom-above-nav inset-x-3 z-30"));
   assert.equal(posSrc.includes("bottom-[68px]"), false, "Must not hardcode 68px which collides with iOS Home Indicator nav bar");
-  assert.ok(posSrc.includes('import("./DepotMaterialInspectorModal")'));
+  assert.ok(posSrc.includes('import("../modals/DepotMaterialInspectorModal")'));
   assert.ok(posSrc.includes("setInspectingMatId(mat.id)"));
 
   // 2. DepotMaterialInspectorModal matches Mart ProductQuickInspector (zoom lightbox, quick photo snap, SKU copy, quick price/stock edit, visibility, pinned footer & zero emojis)
   const inspSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotMaterialInspectorModal.jsx"),
+    path.join(ROOT, "src/features/depot/modals/DepotMaterialInspectorModal.jsx"),
     "utf8",
   );
   assert.ok(
@@ -2508,11 +2524,138 @@ test("Mobile POS floating checkout safe-area elevation, unclipped quantity badge
 
   // 3. DepotMaterialsTab wires click-to-inspect on both mobile cards and desktop rows
   const matSrc = fs.readFileSync(
-    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"),
     "utf8",
   );
   assert.ok(
-    matSrc.includes('import("./DepotMaterialInspectorModal")') &&
+    matSrc.includes('import("../modals/DepotMaterialInspectorModal")') &&
       matSrc.includes("setInspectingMatId(mat.id)"),
   );
+});
+
+test("Clean dual-system folder architecture (shared / mart / depot), resilience guards, clean deps & zero broken imports", () => {
+  // 1. Key modular roots & config files exist
+  for (const rel of [
+    "src/package.json",
+    "jsconfig.json",
+    "README.md",
+    "scripts/lint.mjs",
+    "src/shared/services/supabase.js",
+    "src/shared/utils/lazyWithRetry.js",
+    "src/shared/components/ui/ErrorBoundary.jsx",
+    "src/features/mart/MartWorkspace.jsx",
+    "src/features/mart/tabs/PosCashierTab.jsx",
+    "src/features/depot/DepotWorkspace.jsx",
+    "src/features/depot/tabs/DepotPosTab.jsx",
+    "src/features/depot/utils/printer/common.js",
+    "src/features/depot/utils/printer/posReceipts.js",
+    "src/features/depot/utils/printer/invoices.js",
+    "src/features/depot/utils/printer/creditBook.js",
+    "src/features/depot/utils/printer/reportsAndCatalog.js",
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `Missing required file ${rel}`);
+  }
+
+  // 2. Legacy flat directories & obsolete root artifacts stay cleaned up
+  for (const oldRel of [
+    "src/components",
+    "src/context",
+    "src/hooks",
+    "src/lib",
+    "src/services",
+    "src/utils",
+    "src/data",
+    "src/shared/services/supabase.ts",
+    "generate-pdf.js",
+    "SOPHEA_MART_Barcodes.pdf",
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, oldRel)), false, `Legacy artifact should not exist: ${oldRel}`);
+  }
+
+  // 3. Unused legacy Express/PDF backend packages removed from package.json
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  for (const unused of ["express", "bcryptjs", "cors", "dotenv", "jsonwebtoken", "pdfkit", "buffer"]) {
+    assert.equal(Boolean(pkg.dependencies?.[unused]), false, `Unused dependency ${unused} should stay removed`);
+  }
+  assert.equal(Boolean(pkg.devDependencies?.nodemon), false, "Unused devDependency nodemon should stay removed");
+  assert.ok(pkg.devDependencies?.["bakong-khqr"], "bakong-khqr test verifier must remain installed");
+  assert.equal(pkg.scripts?.lint, "node scripts/lint.mjs");
+
+  // 3b. Service Worker v8 + offline Cambodia geo caching + /sw.js no-cache header
+  const swSrc = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+  assert.ok(swSrc.includes('CACHE_NAME = "sophea-mart-shell-v8"'));
+  assert.ok(swSrc.includes("/data/kh-geo/"));
+  const vercelRaw = JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8"));
+  const swHeaderRule = vercelRaw.headers?.find((h) => h.source === "/sw.js");
+  assert.ok(swHeaderRule?.headers?.some((x) => x.key === "Cache-Control" && x.value.includes("no-cache")));
+
+  // 3c. AdminDashboard stays a slim dual-workspace coordinator (<260 lines) & depotPrinter is a clean barrel
+  const dashLines = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8").split("\n").length;
+  assert.ok(dashLines < 260, `AdminDashboard.jsx should stay slim (<260 lines), got ${dashLines}`);
+  const dashCode = fs.readFileSync(path.join(ROOT, "src/pages/AdminDashboard.jsx"), "utf8");
+  assert.ok(dashCode.includes('import("../features/mart/MartWorkspace")'));
+  assert.ok(dashCode.includes('import("../features/depot/DepotWorkspace")'));
+  const barrelLines = fs.readFileSync(path.join(ROOT, "src/features/depot/utils/depotPrinter.js"), "utf8").split("\n").length;
+  assert.ok(barrelLines < 25, `depotPrinter.js should stay a clean barrel (<25 lines), got ${barrelLines}`);
+
+  // 4. ErrorBoundary & lazyWithRetry wired across App, AdminDashboard & DepotWorkspace + emoji-free ErrorBoundary
+  const errBoundarySrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/components/ui/ErrorBoundary.jsx"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(errBoundarySrc), false, "ErrorBoundary must stay emoji-free");
+  for (const rel of [
+    "src/App.jsx",
+    "src/pages/AdminDashboard.jsx",
+    "src/features/depot/DepotWorkspace.jsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("ErrorBoundary"), `${rel} must wrap views in ErrorBoundary`);
+    assert.ok(src.includes("lazyWithRetry"), `${rel} must use lazyWithRetry for chunk recovery`);
+  }
+
+  // 5. Path aliases configured in both vite.config.js & jsconfig.json
+  const viteCfg = fs.readFileSync(path.join(ROOT, "vite.config.js"), "utf8");
+  const jsCfg = JSON.parse(fs.readFileSync(path.join(ROOT, "jsconfig.json"), "utf8"));
+  for (const alias of ["@shared", "@mart", "@depot"]) {
+    assert.ok(viteCfg.includes(`"${alias}"`), `vite.config.js missing alias ${alias}`);
+    assert.ok(jsCfg.compilerOptions?.paths?.[`${alias}/*`], `jsconfig.json missing path ${alias}/*`);
+  }
+
+  // 6. Zero broken relative imports across every single .js/.jsx file in src/
+  const allSrcFiles = [];
+  const walkSrc = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walkSrc(full);
+      else if (/\.(js|jsx)$/.test(e.name)) allSrcFiles.push(full);
+    }
+  };
+  walkSrc(path.join(ROOT, "src"));
+  assert.ok(allSrcFiles.length >= 98, `Expected >=98 JS/JSX modules in src, found ${allSrcFiles.length}`);
+
+  const importPatterns = [
+    /\b(?:import|export)\b[\s\S]*?\bfrom\s*["'](\.\.?\/[^"']+)["']/g,
+    /^\s*import\s*["'](\.\.?\/[^"']+)["']/gm,
+    /\bimport\s*\(\s*["'](\.\.?\/[^"']+)["']\s*\)/g,
+  ];
+  for (const file of allSrcFiles) {
+    const code = fs.readFileSync(file, "utf8");
+    const dir = path.dirname(file);
+    for (const re of importPatterns) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(code)) !== null) {
+        const spec = m[1];
+        const base = path.resolve(dir, spec);
+        const candidates = [base, `${base}.js`, `${base}.jsx`, `${base}.json`, `${base}.css`];
+        const exists = candidates.some((c) => fs.existsSync(c));
+        assert.equal(
+          exists,
+          true,
+          `Broken relative import "${spec}" in ${path.relative(ROOT, file)}`,
+        );
+      }
+    }
+  }
 });

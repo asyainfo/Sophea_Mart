@@ -1,8 +1,20 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 export default defineConfig(({ command }) => ({
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "src"),
+      "@shared": path.resolve(__dirname, "src/shared"),
+      "@mart": path.resolve(__dirname, "src/features/mart"),
+      "@depot": path.resolve(__dirname, "src/features/depot"),
+    },
+  },
   plugins: [
     react(),
     ...(command === "serve" && process.env.VITE_HTTPS === "1" ? [basicSsl()] : []),

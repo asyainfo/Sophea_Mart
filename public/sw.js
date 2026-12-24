@@ -1,5 +1,6 @@
-// Sophea Mart V1.0.0 — Offline Shell Service Worker (Production Only)
-const CACHE_NAME = "sophea-mart-shell-v7";
+// Sophea Mart & Sokleang Depot V1.0.0 — Offline Shell Service Worker (Production Only)
+const CACHE_NAME = "sophea-mart-shell-v8";
+const GEO_CACHE_NAME = "sophea-kh-geo-v1";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -23,12 +24,13 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  const keepCaches = new Set([CACHE_NAME, GEO_CACHE_NAME]);
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)),
+          keys.filter((k) => !keepCaches.has(k)).map((k) => caches.delete(k)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -56,6 +58,26 @@ self.addEventListener("fetch", (event) => {
           return res;
         });
       }),
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for Cambodia 25-province gazetteer JSON (works offline in Prey Veng)
+  if (url.pathname.startsWith("/data/kh-geo/")) {
+    event.respondWith(
+      caches.open(GEO_CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          const networkFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                cache.put(req, res.clone());
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || networkFetch;
+        }),
+      ),
     );
     return;
   }

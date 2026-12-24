@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+      "@shared/*": ["src/shared/*"],
+      "@mart/*": ["src/features/mart/*"],
+      "@depot/*": ["src/features/depot/*"]
+    }
+  },
+  "include": ["src", "api", "tests"],
+  "exclude": ["node_modules", "dist"]
+}

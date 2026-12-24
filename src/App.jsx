@@ -1,4 +1,4 @@
-import { useEffect, Suspense, lazy } from "react";
+import { useEffect, Suspense } from "react";
 import {
   BrowserRouter,
   Routes,
@@ -9,19 +9,23 @@ import {
 } from "react-router-dom";
 import { FiLoader, FiShieldOff, FiLogOut } from "react-icons/fi";
 
-import { ThemeProvider } from "./context/ThemeContext";
-import { AuthProvider } from "./context/AuthContext";
-import { StoreProvider } from "./context/StoreContext";
-import { useAuth } from "./hooks/useAuth";
+import { ThemeProvider } from "./shared/context/ThemeContext";
+import { AuthProvider } from "./shared/context/AuthContext";
+import { StoreProvider } from "./shared/context/StoreContext";
+import { useAuth } from "./shared/hooks/useAuth";
 
-import GlobalAudioAlerts from "./components/GlobalAudioAlerts";
-import { ToastProvider, useToast } from "./components/ui/Toast";
-import Button from "./components/ui/Button";
+import GlobalAudioAlerts from "./shared/components/system/GlobalAudioAlerts";
+import { ToastProvider, useToast } from "./shared/components/ui/Toast";
+import Button from "./shared/components/ui/Button";
+import ErrorBoundary from "./shared/components/ui/ErrorBoundary";
+import { lazyWithRetry } from "./shared/utils/lazyWithRetry";
 import AdminLogin from "./pages/AdminLogin";
 
-const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
-const ResetPassword = lazy(() => import("./pages/ResetPassword"));
-const MfaChallengeScreen = lazy(() => import("./components/auth/MfaChallengeScreen"));
+const AdminDashboard = lazyWithRetry(() => import("./pages/AdminDashboard"));
+const ResetPassword = lazyWithRetry(() => import("./pages/ResetPassword"));
+const MfaChallengeScreen = lazyWithRetry(
+  () => import("./shared/components/auth/MfaChallengeScreen"),
+);
 
 const FullScreenLoader = () => (
   <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 text-blue-600 dark:text-blue-400 gap-3">
@@ -137,18 +141,20 @@ function ToastBridge() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <ToastProvider>
-        <ToastBridge />
-        <AuthProvider>
-          <StoreProvider>
-            <BrowserRouter>
-              <GlobalAudioAlerts />
-              <ProtectedPortal />
-            </BrowserRouter>
-          </StoreProvider>
-        </AuthProvider>
-      </ToastProvider>
-    </ThemeProvider>
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <ToastBridge />
+          <AuthProvider>
+            <StoreProvider>
+              <BrowserRouter>
+                <GlobalAudioAlerts />
+                <ProtectedPortal />
+              </BrowserRouter>
+            </StoreProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }

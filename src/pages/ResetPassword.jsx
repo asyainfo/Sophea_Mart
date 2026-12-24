@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../hooks/useAuth";
-import { supabase } from "../services/supabase";
-import Button from "../components/ui/Button";
+import { useAuth } from "../shared/hooks/useAuth";
+import { supabase } from "../shared/services/supabase";
+import Button from "../shared/components/ui/Button";
 import {
   FiEye,
   FiEyeOff,

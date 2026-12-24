@@ -16,12 +16,12 @@ import {
   FiArrowRight,
 } from "react-icons/fi";
 import { useTranslation } from "react-i18next";
-import { useAuth } from "../hooks/useAuth";
-import { useTheme } from "../hooks/useTheme";
-import Button from "../components/ui/Button";
-import BrandLogo from "../components/ui/BrandLogo";
-import ForgotPasswordModal from "../components/auth/ForgotPasswordModal";
-import { useToast } from "../components/ui/Toast";
+import { useAuth } from "../shared/hooks/useAuth";
+import { useTheme } from "../shared/hooks/useTheme";
+import Button from "../shared/components/ui/Button";
+import BrandLogo from "../shared/components/ui/BrandLogo";
+import ForgotPasswordModal from "../shared/components/auth/ForgotPasswordModal";
+import { useToast } from "../shared/components/ui/Toast";
 
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_SECONDS = 30;
