@@ -542,7 +542,7 @@ export default function DepotMaterialsTab({
                       className="flex items-start gap-2.5 min-w-0 text-left group cursor-pointer"
                       title={isKm ? "ចុចមើលរូបភាព និងព័ត៌មានលម្អិត" : "Tap to inspect photo & details"}
                     >
-                      <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 group-hover:border-blue-400 overflow-hidden flex items-center justify-center shrink-0 transition">
+                      <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 group-hover:border-slate-400 dark:group-hover:border-slate-500 overflow-hidden flex items-center justify-center shrink-0 transition">
                         {imgUrl ? (
                           <img
                             src={imgUrl}
@@ -554,7 +554,7 @@ export default function DepotMaterialsTab({
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 leading-snug line-clamp-2 transition-colors">
+                        <div className="text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-slate-600 dark:group-hover:text-amber-400 leading-snug line-clamp-2 transition-colors">
                           {displayName}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
@@ -843,7 +843,7 @@ export default function DepotMaterialsTab({
                           className="flex items-center gap-3 w-full text-left group cursor-pointer"
                           title={isKm ? "ចុចមើលរូបភាព និងព័ត៌មានលម្អិត" : "Click to inspect photo & details"}
                         >
-                          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 group-hover:border-blue-400 overflow-hidden flex items-center justify-center shrink-0 transition">
+                          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 group-hover:border-slate-400 dark:group-hover:border-slate-500 overflow-hidden flex items-center justify-center shrink-0 transition">
                             {imgUrl ? (
                               <img
                                 src={imgUrl}
@@ -855,7 +855,7 @@ export default function DepotMaterialsTab({
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 leading-snug truncate transition-colors">
+                            <div className="font-bold text-slate-900 dark:text-white group-hover:text-slate-600 dark:group-hover:text-amber-400 leading-snug truncate transition-colors">
                               {displayName}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 mt-0.5 truncate">

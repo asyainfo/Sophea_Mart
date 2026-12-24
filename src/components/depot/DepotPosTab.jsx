@@ -1240,7 +1240,7 @@ export default function DepotPosTab({
                         title={isKm ? "ចុចមើលរូបភាព & ព័ត៌មានលម្អិត" : "Tap to inspect photo & details"}
                         className="relative shrink-0 cursor-pointer group"
                       >
-                        <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 group-hover:border-blue-400 overflow-hidden flex items-center justify-center transition">
+                        <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 group-hover:border-slate-400 dark:group-hover:border-slate-500 overflow-hidden flex items-center justify-center transition">
                           {imgUrl ? (
                             <img
                               src={imgUrl}

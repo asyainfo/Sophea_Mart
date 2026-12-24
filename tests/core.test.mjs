@@ -2504,6 +2504,7 @@ test("Mobile POS floating checkout safe-area elevation, unclipped quantity badge
       inspSrc.includes("footer={pinnedFooter}"),
   );
   assert.equal(/\p{Extended_Pictographic}/u.test(inspSrc), false, "DepotMaterialInspectorModal must stay emoji-free");
+  assert.equal(inspSrc.includes("blue-"), false, "DepotMaterialInspectorModal must use Sokleang Depot monochrome slate + amber theme (zero blue-)");
 
   // 3. DepotMaterialsTab wires click-to-inspect on both mobile cards and desktop rows
   const matSrc = fs.readFileSync(

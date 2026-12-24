@@ -212,7 +212,7 @@ export default function DepotMaterialInspectorModal({
             onClose?.();
             onEdit(liveMat);
           }}
-          className="!bg-blue-600 hover:!bg-blue-700 !text-white"
+          className="!bg-slate-900 hover:!bg-slate-800 !text-white dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
         >
           <FiEdit2 size={14} /> {isKm ? "កែប្រែសម្ភារៈ" : "Edit Material"}
         </Button>
@@ -358,14 +358,14 @@ export default function DepotMaterialInspectorModal({
                 <button
                   type="button"
                   onClick={handleCopySku}
-                  className="flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-mono hover:border-blue-400 transition cursor-pointer"
+                  className="flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono hover:border-slate-400 dark:hover:border-slate-600 transition cursor-pointer"
                 >
                   <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold truncate">
-                    <FiTag size={12} className="text-blue-500 shrink-0" />
+                    <FiTag size={12} className="text-slate-500 dark:text-slate-400 shrink-0" />
                     {liveMat.sku}
                   </span>
-                  <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400 font-sans font-bold shrink-0 ml-1">
-                    {copiedSku ? <FiCheck size={12} /> : <FiCopy size={12} />}
+                  <span className="flex items-center gap-1 text-slate-700 dark:text-slate-200 font-sans font-bold shrink-0 ml-1">
+                    {copiedSku ? <FiCheck size={12} className="text-emerald-500" /> : <FiCopy size={12} />}
                     {copiedSku ? (isKm ? "បានចម្លង" : "Copied") : isKm ? "ចម្លង" : "Copy"}
                   </span>
                 </button>
@@ -388,10 +388,10 @@ export default function DepotMaterialInspectorModal({
 
           {/* Right Column: Price + Measurement Sections + Category + Spec + Stock Controls */}
           <div className="md:col-span-7 space-y-3">
-            {/* Price & Margin Card (Matches Mart Inspector's Signature Card) */}
-            <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/20">
+            {/* Price & Margin Card (Matches Sokleang Depot Executive Slate + Amber Theme) */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-blue-700 dark:text-blue-300">
+                <span className="text-xs font-extrabold text-slate-500 dark:text-slate-400">
                   {isKm
                     ? `តម្លៃលក់ (USD / រៀល • /${baseUnitLabel})`
                     : `Price (USD / KHR • /${baseUnitLabel})`}
@@ -407,7 +407,7 @@ export default function DepotMaterialInspectorModal({
                       setCostDraft(String(liveMat.cost_usd ?? 0));
                       setEditingPrice(true);
                     }}
-                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-xs font-bold text-slate-700 dark:text-slate-200 hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <FiEdit2 size={12} /> {isKm ? "កែតម្លៃរហ័ស" : "Quick Edit Price"}
                   </button>
@@ -428,7 +428,7 @@ export default function DepotMaterialInspectorModal({
                         autoFocus
                         value={retailDraft}
                         onChange={(e) => setRetailDraft(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl border border-blue-400 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-400 dark:border-slate-600 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-white"
                       />
                     </label>
                     <label className="space-y-1">
@@ -441,7 +441,7 @@ export default function DepotMaterialInspectorModal({
                         min="0"
                         value={contractorDraft}
                         onChange={(e) => setContractorDraft(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-white"
                       />
                     </label>
                     <label className="space-y-1">
@@ -454,7 +454,7 @@ export default function DepotMaterialInspectorModal({
                         min="0"
                         value={costDraft}
                         onChange={(e) => setCostDraft(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-white"
                       />
                     </label>
                   </div>
@@ -464,6 +464,7 @@ export default function DepotMaterialInspectorModal({
                       loading={busyAction === "price"}
                       loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
                       onClick={commitPrice}
+                      className="!bg-slate-900 hover:!bg-slate-800 !text-white dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
                     >
                       <FiCheck size={13} /> {isKm ? "រក្សាទុក" : "Save"}
                     </Button>
@@ -475,16 +476,16 @@ export default function DepotMaterialInspectorModal({
               ) : (
                 <div className="flex items-baseline justify-between gap-3 mt-1.5 flex-wrap">
                   <div className="flex items-baseline gap-2.5 flex-wrap">
-                    <span className="text-3xl font-black text-blue-600 dark:text-blue-400 tabular-nums">
+                    <span className="text-3xl font-black text-slate-900 dark:text-amber-400 tabular-nums">
                       {fmt(liveMat.retail_price_usd)}
                     </span>
-                    <span className="text-sm font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                    <span className="text-sm font-bold text-slate-500 dark:text-slate-400 tabular-nums">
                       {fmtKHR(liveMat.retail_price_usd)}
                     </span>
                   </div>
                   {Number(liveMat.contractor_price_usd || 0) > 0 &&
                     Number(liveMat.contractor_price_usd) !== Number(liveMat.retail_price_usd) && (
-                      <span className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-blue-200 dark:border-blue-500/30 text-xs font-extrabold text-slate-700 dark:text-slate-200 tabular-nums">
+                      <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-extrabold text-slate-700 dark:text-slate-200 tabular-nums">
                         {isKm ? "តម្លៃមេជាង" : "Contractor"}: {fmt(liveMat.contractor_price_usd)}
                       </span>
                     )}
@@ -492,9 +493,10 @@ export default function DepotMaterialInspectorModal({
               )}
 
               {isAdmin && profitInfo.hasCost && (
-                <div className="mt-2.5 pt-2 border-t border-blue-200/70 dark:border-blue-500/20 flex flex-wrap items-center gap-3 text-xs">
-                  <span className="text-slate-600 dark:text-slate-300">
-                    {isKm ? "ថ្លៃដើម" : "Cost"}: <strong>{fmt(profitInfo.cost)}</strong>
+                <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-3 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {isKm ? "ថ្លៃដើម" : "Cost"}:{" "}
+                    <strong className="text-slate-800 dark:text-slate-200">{fmt(profitInfo.cost)}</strong>
                   </span>
                   <span
                     className={`font-extrabold ${
@@ -634,14 +636,14 @@ export default function DepotMaterialInspectorModal({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") commitStock(stockDraft);
                   }}
-                  className="w-22 h-9 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-extrabold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  className="w-22 h-9 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-extrabold text-slate-900 dark:text-white outline-none focus:border-slate-900 dark:focus:border-white"
                 />
 
                 <button
                   type="button"
                   disabled={!isAdmin || isBusy}
                   onClick={() => commitStock(Number(liveMat.stock_qty || 0) + 1)}
-                  className="w-9 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                  className="w-9 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center disabled:opacity-40 cursor-pointer"
                 >
                   <FiPlus size={14} />
                 </button>
@@ -654,7 +656,7 @@ export default function DepotMaterialInspectorModal({
                         type="button"
                         disabled={isBusy}
                         onClick={() => commitStock(Number(liveMat.stock_qty || 0) + inc)}
-                        className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 text-xs font-bold cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
                       >
                         +{inc}
                       </button>
