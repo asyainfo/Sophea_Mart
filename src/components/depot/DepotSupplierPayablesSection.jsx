@@ -266,7 +266,13 @@ export default function DepotSupplierPayablesSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button small variant="secondary" loading={sendingTg} onClick={handleSendTelegram}>
+          <Button
+            small
+            variant="secondary"
+            loading={sendingTg}
+            loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
+            onClick={handleSendTelegram}
+          >
             <FiSend size={13} /> Telegram
           </Button>
           <Button

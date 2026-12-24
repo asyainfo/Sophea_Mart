@@ -13,10 +13,12 @@ export default function Modal({
   open,
   onClose,
   children,
+  footer,
   title,
   subtitle,
   wide,
   size,
+  maxWidth,
 }) {
   useEffect(() => {
     if (!open) return;
@@ -36,22 +38,24 @@ export default function Modal({
 
   if (!open) return null;
 
-  const widthClass = size
-    ? SIZE_CLASSES[size] || SIZE_CLASSES.md
-    : wide
-      ? SIZE_CLASSES.lg
-      : SIZE_CLASSES.md;
+  const widthClass = maxWidth
+    ? maxWidth
+    : size
+      ? SIZE_CLASSES[size] || SIZE_CLASSES.md
+      : wide
+        ? SIZE_CLASSES.lg
+        : SIZE_CLASSES.md;
 
   return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 p-2.5 sm:p-5 backdrop-blur-sm animate-fadeIn"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        className={`w-full ${widthClass} max-h-[90dvh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100`}
+        className={`w-full ${widthClass} max-h-[92dvh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100`}
       >
         <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div className="min-w-0">
@@ -74,9 +78,15 @@ export default function Modal({
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto custom-scroll flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden custom-scroll flex-1 min-h-0">
           {children}
         </div>
+
+        {footer && (
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 pb-safe">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,

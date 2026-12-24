@@ -404,7 +404,8 @@ export default function DepotReportsTab({
           </Button>
           <Button
             small
-            disabled={sendingTg}
+            loading={sendingTg}
+            loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
             onClick={handleSendDailyClosing}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >

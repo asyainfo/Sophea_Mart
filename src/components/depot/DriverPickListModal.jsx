@@ -401,16 +401,12 @@ export default function DriverPickListModal({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
           <Button
             small
-            disabled={sharingPng}
+            loading={sharingPng}
+            loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
             onClick={handleShareImage}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
-            <FiImage size={14} />{" "}
-            {sharingPng
-              ? "..."
-              : isKm
-                ? "ផ្ញើជារូបភាព"
-                : "Share PNG"}
+            <FiImage size={14} /> {isKm ? "ផ្ញើជារូបភាព" : "Share PNG"}
           </Button>
 
           <Button small variant="secondary" onClick={handleDirectTelegramShare}>
@@ -422,9 +418,14 @@ export default function DriverPickListModal({
                 : "Direct Telegram"}
           </Button>
 
-          <Button small variant="secondary" disabled={sendingTg} onClick={handleSendTelegramBot}>
-            <FiSend size={14} />{" "}
-            {sendingTg ? "..." : isKm ? "ផ្ញើ Telegram Bot" : "Telegram Bot"}
+          <Button
+            small
+            variant="secondary"
+            loading={sendingTg}
+            loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
+            onClick={handleSendTelegramBot}
+          >
+            <FiSend size={14} /> {isKm ? "ផ្ញើ Telegram Bot" : "Telegram Bot"}
           </Button>
 
           <Button small variant="secondary" onClick={handlePrint}>

@@ -218,7 +218,8 @@ export default function OwnerCombinedDashboardModal({
             </Button>
             <Button
               small
-              disabled={sendingTg}
+              loading={sendingTg}
+              loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
               onClick={handleSendTelegram}
               className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:!text-slate-900"
             >

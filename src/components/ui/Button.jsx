@@ -1,3 +1,5 @@
+import { FiLoader } from "react-icons/fi";
+
 const VARIANTS = {
   primary:
     "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-600/20 border border-transparent",
@@ -18,6 +20,8 @@ export default function Button({
   variant = "primary",
   small = false,
   disabled = false,
+  loading = false,
+  loadingText = "",
   type = "button",
   className = "",
   style,
@@ -25,23 +29,34 @@ export default function Button({
 }) {
   const variantCls = VARIANTS[variant] || VARIANTS.primary;
   const sizeCls = small ? "px-3 py-1.5 text-xs rounded-lg" : "px-4 py-2.5 text-sm rounded-xl";
+  const isBlocked = Boolean(disabled || loading);
 
   return (
     <button
       type={type}
       onClick={onClick}
-      disabled={disabled}
+      disabled={isBlocked}
+      aria-busy={loading ? "true" : undefined}
       title={title}
       style={style}
       className={`inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 ${sizeCls} ${variantCls} ${
         full ? "w-full" : ""
       } ${
-        disabled
-          ? "opacity-50 cursor-not-allowed pointer-events-none"
-          : "cursor-pointer active:scale-[0.98]"
+        loading
+          ? "opacity-80 cursor-wait pointer-events-none"
+          : isBlocked
+            ? "opacity-50 cursor-not-allowed pointer-events-none"
+            : "cursor-pointer active:scale-[0.98]"
       } ${className}`}
     >
-      {children}
+      {loading ? (
+        <>
+          <FiLoader size={small ? 13 : 15} className="animate-spin shrink-0" />
+          <span>{loadingText || children}</span>
+        </>
+      ) : (
+        children
+      )}
     </button>
   );
 }

@@ -6,13 +6,13 @@ import Button from "../ui/Button";
 import { DEPOT_CATEGORIES, getDepotCategoryLabel } from "../../data/depotCategories";
 import { DEPOT_STARTER_CATALOG } from "../../data/depotStarterCatalog";
 import { depotApi } from "../../services/depotApi";
+import { formatDepotDisplayName, formatDepotUnitLabel } from "../../utils/depot";
 import { fmt } from "../../utils/currency";
 
 /**
- * Lazy-loaded 12-Category Cambodian Construction & Hardware Starter Catalog Picker.
- * Lets the owner browse and selectively import ready-made items (nails, locks, wire,
- * cement, rebar, sand, bricks, roofing, PVC, electrical, paint, tiles, plywood, tools)
- * with pre-configured fractional weights (1 kham / 0.5kg / 1kg) and zero duplicates!
+ * Lazy-loaded 12-Category Cambodian Construction & Hardware Starter Catalog Picker (84 items).
+ * Uses a pinned sticky Modal footer so Confirm/Import stays visible on every iPhone/Android screen,
+ * inserts using the real `image` column (never `image_url`), and reports real progress & any error.
  */
 export default function DepotStarterCatalogModal({
   open,
@@ -30,6 +30,7 @@ export default function DepotStarterCatalogModal({
   const [selectedSkus, setSelectedSkus] = useState(() => new Set());
   const [startWithZeroStock, setStartWithZeroStock] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState({ done: 0, total: 0 });
 
   const existingKeys = useMemo(() => {
     const skus = new Set();
@@ -57,7 +58,7 @@ export default function DepotStarterCatalogModal({
   }, [catFilter, search]);
 
   const toggleItem = (item) => {
-    if (isAlreadyAdded(item)) return;
+    if (isAlreadyAdded(item) || importing) return;
     setSelectedSkus((prev) => {
       const next = new Set(prev);
       if (next.has(item.sku)) next.delete(item.sku);
@@ -67,6 +68,7 @@ export default function DepotStarterCatalogModal({
   };
 
   const handleSelectAllVisible = () => {
+    if (importing) return;
     const available = visibleItems.filter((it) => !isAlreadyAdded(it));
     const allSelected = available.length > 0 && available.every((it) => selectedSkus.has(it.sku));
     setSelectedSkus((prev) => {
@@ -86,28 +88,92 @@ export default function DepotStarterCatalogModal({
     if (!chosen.length || importing) return;
 
     setImporting(true);
+    setImportProgress({ done: 0, total: chosen.length });
     let addedCount = 0;
+    let firstErrorMsg = "";
     try {
-      for (const item of chosen) {
-        const payload = startWithZeroStock
-          ? { ...item, stock_qty: 0, image_url: "" }
-          : { ...item, image_url: "" };
+      for (let i = 0; i < chosen.length; i += 1) {
+        const item = chosen[i];
+        const payload = {
+          ...item,
+          stock_qty: startWithZeroStock ? 0 : Number(item.stock_qty || 0),
+          image: "",
+          is_active: true,
+        };
         const { error } = await depotApi.addMaterial(payload, actorEmail);
-        if (!error) addedCount += 1;
+        if (error) {
+          if (!firstErrorMsg) firstErrorMsg = error.message || String(error);
+        } else {
+          addedCount += 1;
+        }
+        setImportProgress({ done: i + 1, total: chosen.length });
       }
-      setSelectedSkus(new Set());
-      triggerToast?.(
-        isKm
-          ? `បានបញ្ចូលសម្ភារៈសំណង់ចំនួន ${addedCount} មុខរួចរាល់! អាចបន្ថែមរូបភាពតាមក្រោយបានគ្រប់ពេល`
-          : `Imported ${addedCount} depot material(s)! You can upload photos anytime.`,
-        "success",
-      );
-      await onImported?.();
-      onClose?.();
+
+      if (addedCount > 0) {
+        depotApi.clearCache();
+        setSelectedSkus(new Set());
+        await onImported?.();
+        triggerToast?.(
+          isKm
+            ? `បានបញ្ចូលសម្ភារៈសំណង់ចំនួន ${addedCount} មុខរួចរាល់! អាចបន្ថែមរូបភាពតាមក្រោយបានគ្រប់ពេល`
+            : `Imported ${addedCount} depot material(s)! You can upload photos anytime.`,
+          "success",
+        );
+        if (!firstErrorMsg) {
+          onClose?.();
+        }
+      } else {
+        triggerToast?.(
+          isKm
+            ? `មិនអាចបញ្ចូលសម្ភារៈបានទេ៖ ${firstErrorMsg || "សូមពិនិត្យសិទ្ធិ Admin ឬអ៊ីនធឺណិត"}`
+            : `Failed to import items: ${firstErrorMsg || "Please check Admin permissions or connection"}`,
+          "error",
+        );
+      }
     } finally {
       setImporting(false);
+      setImportProgress({ done: 0, total: 0 });
     }
   };
+
+  const pinnedFooter = (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+        <FiPackage size={14} className="shrink-0" />
+        <span>
+          {importing
+            ? isKm
+              ? `កំពុងបញ្ចូល ${importProgress.done} / ${importProgress.total} មុខ...`
+              : `Importing ${importProgress.done} / ${importProgress.total} items...`
+            : isKm
+              ? `បានជ្រើសរើស ${selectedSkus.size} មុខ (កែតម្លៃ និងរូបភាពបានគ្រប់ពេល)`
+              : `${selectedSkus.size} item(s) selected (edit prices & photos anytime)`}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Button variant="secondary" small onClick={onClose} disabled={importing}>
+          {isKm ? "បិទ" : "Close"}
+        </Button>
+        <Button
+          small
+          full={false}
+          loading={importing}
+          loadingText={
+            isKm
+              ? `កំពុងបញ្ចូល (${importProgress.done}/${importProgress.total})...`
+              : `Importing (${importProgress.done}/${importProgress.total})...`
+          }
+          disabled={selectedSkus.size === 0}
+          onClick={handleImportSelected}
+          className="flex-1 sm:flex-initial !bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+        >
+          <FiPlus size={14} />{" "}
+          {isKm ? `បញ្ចូល ${selectedSkus.size} មុខចូលដេប៉ូ` : `Import ${selectedSkus.size} Items`}
+        </Button>
+      </div>
+    </div>
+  );
 
   return (
     <Modal
@@ -116,14 +182,15 @@ export default function DepotStarterCatalogModal({
       size="xl"
       title={
         isKm
-          ? `កាតាឡុកសម្ភារៈសំណង់គំរូ (${DEPOT_STARTER_CATALOG.length} មុខ — ទាំង ១២ ប្រភេទ)`
-          : `Cambodian Hardware & Depot Starter Catalog (${DEPOT_STARTER_CATALOG.length} items)`
+          ? `កាតាឡុកសម្ភារៈសំណង់ (${DEPOT_STARTER_CATALOG.length} មុខ — ១២ ប្រភេទ)`
+          : `Cambodian Hardware & Depot Catalog (${DEPOT_STARTER_CATALOG.length} items)`
       }
       subtitle={
         isKm
-          ? "ជ្រើសរើសមុខទំនិញដែលដេប៉ូអ្នកលក់ (រួមមាន ដែកគោល ១ខាំ/កន្លះគីឡូ/១គីឡូ សោ លួស ស៊ីម៉ង់ត៍ ដែក ខ្សាច់ ទុយោ ភ្លើង ថ្នាំលាប...)"
-          : "Pick items your depot carries — pre-configured with 1 kham / 0.5kg / 1kg fractions, rolls, buckets & truckloads"
+          ? "ជ្រើសមុខទំនិញដែលដេប៉ូលក់ រួចចុច «បញ្ចូលចូលដេប៉ូ» ខាងក្រោម (អាចថតដាក់រូបតាមក្រោយ)"
+          : "Select items your depot carries, then tap Import below (photos can be uploaded anytime)"
       }
+      footer={pinnedFooter}
     >
       <div className="space-y-3 text-xs sm:text-sm">
         {/* Filter Bar */}
@@ -138,7 +205,7 @@ export default function DepotStarterCatalogModal({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
-                isKm ? "ស្វែងរក ដែកគោល, សោ, លួស, ខ្សែភ្លើង, ទុយោ..." : "Search nails, locks, wire, PVC..."
+                isKm ? "ស្វែងរក ស៊ីម៉ង់ត៍, ដែក, ខ្សាច់, ទុយោ..." : "Search cement, rebar, PVC, nails..."
               }
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
             />
@@ -168,6 +235,7 @@ export default function DepotStarterCatalogModal({
             small
             variant="secondary"
             onClick={handleSelectAllVisible}
+            disabled={importing}
             className="sm:col-span-3"
           >
             <FiCheck size={14} />{" "}
@@ -175,36 +243,38 @@ export default function DepotStarterCatalogModal({
           </Button>
         </div>
 
-        {/* Initial Stock Preference + Photo Note */}
+        {/* Initial Stock Preference */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
           <label className="inline-flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
             <input
               type="checkbox"
               checked={startWithZeroStock}
               onChange={(e) => setStartWithZeroStock(e.target.checked)}
-              className="rounded border-slate-300 text-slate-900"
+              className="w-4 h-4 rounded border-slate-300 text-slate-900 shrink-0"
             />
-            {isKm
-              ? "ដាក់ស្តុកដំបូង = 0 (ដើម្បីបញ្ចូលស្តុកជាក់ស្តែងក្នុងឃ្លាំងពេលក្រោយ)"
-              : "Import with Stock = 0 (enter your real yard stock later)"}
+            <span>
+              {isKm
+                ? "ដាក់ស្តុកដំបូង = 0 (ដើម្បីបញ្ចូលស្តុកជាក់ស្តែងពេលក្រោយ)"
+                : "Import with Stock = 0 (enter real yard stock later)"}
+            </span>
           </label>
           <span className="text-[11px] font-semibold text-slate-500">
-            {isKm
-              ? "មិនចាំបាច់មានរូបភាពមុនទេ — អាចថត/បង្ហោះរូបតាមក្រោយបាន"
-              : "No photos needed now — upload pictures anytime"}
+            {isKm ? "មិនចាំបាច់មានរូបភាពមុនទេ" : "No photos required upfront"}
           </span>
         </div>
 
-        {/* Selectable Catalog Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto custom-scroll pr-1">
+        {/* Selectable Catalog Grid (scrolls cleanly inside Modal body while footer stays pinned!) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {visibleItems.map((item) => {
             const exists = isAlreadyAdded(item);
             const checked = selectedSkus.has(item.sku);
+            const cleanName = formatDepotDisplayName(item.name, isKm);
+            const cleanUnit = formatDepotUnitLabel(item.base_unit, isKm);
             return (
               <button
                 key={item.sku}
                 type="button"
-                disabled={exists}
+                disabled={exists || importing}
                 onClick={() => toggleItem(item)}
                 className={`text-left p-3 rounded-xl border transition flex items-start gap-3 ${
                   exists
@@ -227,14 +297,14 @@ export default function DepotStarterCatalogModal({
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold truncate">{item.name}</span>
+                    <span className="font-bold truncate">{cleanName}</span>
                     {exists ? (
                       <span className="text-[10px] font-bold text-emerald-600 shrink-0">
                         {isKm ? "មានរួច" : "Added"}
                       </span>
                     ) : (
-                      <span className="font-extrabold shrink-0">
-                        {fmt(item.retail_price_usd)}/{item.base_unit}
+                      <span className="font-extrabold shrink-0 tabular-nums">
+                        {fmt(item.retail_price_usd)}/{cleanUnit}
                       </span>
                     )}
                   </div>
@@ -257,7 +327,7 @@ export default function DepotStarterCatalogModal({
                               : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          {sec.label}: {fmt(sec.retail_usd)}
+                          {formatDepotUnitLabel(sec.label, isKm)}: {fmt(sec.retail_usd)}
                         </span>
                       ))}
                     </div>
@@ -266,36 +336,6 @@ export default function DepotStarterCatalogModal({
               </button>
             );
           })}
-        </div>
-
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-          <div className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
-            <FiPackage size={14} />
-            {isKm
-              ? `បានជ្រើសរើស ${selectedSkus.size} មុខ (អាចកែតម្លៃ និងស្តុកតាមក្រោយបានគ្រប់ពេល)`
-              : `${selectedSkus.size} item(s) selected (you can edit all prices & stock anytime)`}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onClose} disabled={importing}>
-              {isKm ? "បិទ" : "Close"}
-            </Button>
-            <Button
-              disabled={selectedSkus.size === 0 || importing}
-              onClick={handleImportSelected}
-              className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
-            >
-              <FiPlus size={14} />{" "}
-              {importing
-                ? isKm
-                  ? "កំពុងបញ្ចូល..."
-                  : "Importing..."
-                : isKm
-                  ? `បញ្ចូល ${selectedSkus.size} មុខចូលដេប៉ូ`
-                  : `Import ${selectedSkus.size} Items`}
-            </Button>
-          </div>
         </div>
       </div>
     </Modal>

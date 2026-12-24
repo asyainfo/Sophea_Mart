@@ -450,12 +450,17 @@ export function computeContractorAccountSummary(customer, orders = []) {
 /**
  * Generates clean, collision-resistant Depot document codes.
  */
-export function generateDepotDocId(docType = "invoice") {
+export function generateDepotDocId(docType = "invoice", customInvoicePrefix = "") {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   const suffix = String(Date.now()).slice(-4) + String(Math.floor(Math.random() * 90 + 10));
+  const cleanCustom = String(customInvoicePrefix || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 6);
+  const invPrefix = cleanCustom.length >= 2 ? cleanCustom : "DP";
   const prefix =
     docType === "quotation"
       ? "QT"
@@ -463,7 +468,7 @@ export function generateDepotDocId(docType = "invoice") {
         ? "DL"
         : docType === "receipt"
           ? "IN"
-          : "DP";
+          : invPrefix;
   return `${prefix}-${y}${m}${d}-${suffix.slice(-5)}`;
 }
 
@@ -1163,11 +1168,14 @@ const KM_TO_EN_UNITS = {
   "គីឡូក្រាម": "Kg",
   "ដើម": "Bar",
   "ម៉ែត្រគូប": "m³",
+  "ម៉ែត្រការ៉េ": "m²",
   "បាវ": "Bag",
   "កេស": "Case",
   "ដុំ": "Pcs",
+  "ដុំ/ឈុត": "Set",
   "ម៉ែត្រ": "m",
   "ធុង": "Bucket",
+  "លីត្រ": "L",
   "សន្លឹក": "Sheet",
   "ប្រអប់": "Box",
   "ឡាន": "Truck",
@@ -1175,9 +1183,43 @@ const KM_TO_EN_UNITS = {
   "ដប": "Bottle",
   "ឈុត": "Set",
   "រមួល": "Roll",
+  "រមូរ": "Roll",
   "តោន": "Ton",
   "កញ្ចប់": "Pack",
   "បំណុល": "Credit",
+};
+
+const EN_TO_KM_UNITS = {
+  kg: "គីឡូ",
+  kilogram: "គីឡូ",
+  bar: "ដើម",
+  pipe: "ដើម",
+  "m³": "ម៉ែត្រគូប",
+  m3: "ម៉ែត្រគូប",
+  "m²": "ម៉ែត្រការ៉េ",
+  m2: "ម៉ែត្រការ៉េ",
+  bag: "បាវ",
+  case: "កេស",
+  box: "កេស",
+  pc: "ដុំ",
+  pcs: "ដុំ",
+  piece: "ដុំ",
+  pieces: "ដុំ",
+  set: "ឈុត",
+  sets: "ឈុត",
+  m: "ម៉ែត្រ",
+  meter: "ម៉ែត្រ",
+  bucket: "ធុង",
+  l: "លីត្រ",
+  liter: "លីត្រ",
+  sheet: "សន្លឹក",
+  truck: "ឡាន",
+  can: "កំប៉ុង",
+  bottle: "ដប",
+  roll: "រមូរ",
+  ton: "តោន",
+  pack: "កញ្ចប់",
+  credit: "បំណុល",
 };
 
 export function formatDepotDisplayName(rawName, isKm = true) {
@@ -1205,9 +1247,14 @@ export function formatDepotDisplayName(rawName, isKm = true) {
 export function formatDepotUnitLabel(rawLabel, isKm = true) {
   const str = String(rawLabel || "").trim();
   if (!str) return "";
-  // Exact base unit dictionary
+  // Exact base unit dictionary (KM <-> EN bidirectional)
   if (!isKm && KM_TO_EN_UNITS[str]) {
     return KM_TO_EN_UNITS[str];
+  }
+  if (isKm) {
+    const lower = str.toLowerCase();
+    if (EN_TO_KM_UNITS[lower]) return EN_TO_KM_UNITS[lower];
+    if (str === "ដុំ/ឈុត") return "ឈុត";
   }
   // Bilingual section label like "១ ខាំ (100g)", "កន្លះគីឡូ (0.5 Kg)", "១ ឡានតូច (2.5 m³)"
   const parenMatch = str.match(/^(.+?)\s*\(([^()]+)\)\s*$/);

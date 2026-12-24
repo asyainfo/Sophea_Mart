@@ -245,15 +245,16 @@ export default function DepotDamageWriteOffModal({
           <Button small type="button" variant="secondary" onClick={onClose} disabled={saving}>
             {isKm ? "បោះបង់" : "Cancel"}
           </Button>
-          <Button small type="submit" variant="danger" disabled={!plan.valid || saving}>
+          <Button
+            small
+            type="submit"
+            variant="danger"
+            disabled={!plan.valid}
+            loading={saving}
+            loadingText={isKm ? "កំពុងកត់ត្រា..." : "Recording..."}
+          >
             <FiCheck size={14} />{" "}
-            {saving
-              ? isKm
-                ? "កំពុងកត់ត្រា..."
-                : "Recording..."
-              : isKm
-                ? "បញ្ជាក់កាត់ស្តុកទំនិញខូច"
-                : "Confirm Stock Write-Off"}
+            {isKm ? "បញ្ជាក់កាត់ស្តុកទំនិញខូច" : "Confirm Stock Write-Off"}
           </Button>
         </div>
       </form>

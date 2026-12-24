@@ -363,17 +363,12 @@ export default function DepotSettingsTab({
 
         <Button
           onClick={handleSaveSettings}
-          disabled={savingSettings}
+          loading={savingSettings}
+          loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
           className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
         >
           <FiSave size={15} />{" "}
-          {savingSettings
-            ? isKm
-              ? "កំពុងរក្សាទុក..."
-              : "Saving..."
-            : isKm
-              ? "រក្សាទុកការកំណត់ទាំងអស់"
-              : "Save All Settings"}
+          {isKm ? "រក្សាទុកការកំណត់ទាំងអស់" : "Save All Settings"}
         </Button>
       </div>
 
@@ -436,6 +431,29 @@ export default function DepotSettingsTab({
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none focus:border-slate-900 dark:focus:border-slate-400"
             />
           </div>
+          <div>
+            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+              {isKm ? "បុព្វបទលេខវិក្កយបត្រ (ឧ. DP, SL, SKL)" : "Invoice Number Prefix (e.g. DP, SL, SKL)"}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={6}
+                value={draft.invoice_prefix || "DP"}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    invoice_prefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6),
+                  })
+                }
+                placeholder="DP"
+                className="w-28 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono font-extrabold uppercase outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
+              <span className="text-[11px] font-mono font-bold text-slate-400 truncate">
+                {`${(draft.invoice_prefix || "DP").length >= 2 ? draft.invoice_prefix : "DP"}-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-12345`}
+              </span>
+            </div>
+          </div>
           <div className="sm:col-span-2">
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
               {isKm ? "ពាក្យសម្គាល់ខាងក្រោមវិក្កយបត្រ" : "Receipt Footer Note"}
@@ -478,17 +496,12 @@ export default function DepotSettingsTab({
             <Button
               small
               variant="secondary"
-              disabled={importingQr}
+              loading={importingQr}
+              loadingText={isKm ? "កំពុងអាន QR..." : "Reading..."}
               onClick={() => qrDecodeInputRef.current?.click()}
             >
               <FiUpload size={13} />{" "}
-              {importingQr
-                ? isKm
-                  ? "កំពុងអាន QR..."
-                  : "Reading..."
-                : isKm
-                  ? "បង្ហោះរូប KHQR (ទាញកូដ)"
-                  : "Import KHQR Photo"}
+              {isKm ? "បង្ហោះរូប KHQR (ទាញកូដ)" : "Import KHQR Photo"}
             </Button>
 
             <input
@@ -501,17 +514,12 @@ export default function DepotSettingsTab({
             <Button
               small
               variant="secondary"
-              disabled={uploadingStaticQr}
+              loading={uploadingStaticQr}
+              loadingText={isKm ? "កំពុងបង្ហោះ..." : "Uploading..."}
               onClick={() => staticQrInputRef.current?.click()}
             >
               <FiImage size={13} />{" "}
-              {uploadingStaticQr
-                ? isKm
-                  ? "កំពុងបង្ហោះ..."
-                  : "Uploading..."
-                : isKm
-                  ? "បង្ហោះរូប QR ផ្ទាល់"
-                  : "Upload QR Image"}
+              {isKm ? "បង្ហោះរូប QR ផ្ទាល់" : "Upload QR Image"}
             </Button>
           </div>
         </div>
@@ -586,6 +594,22 @@ export default function DepotSettingsTab({
                 <option value="individual">{isKm ? "គណនីផ្ទាល់ខ្លួន (Individual)" : "Individual"}</option>
                 <option value="merchant">{isKm ? "គណនីអាជីវកម្ម (Merchant)" : "Merchant"}</option>
               </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm
+                  ? "លេខគណនីធនាគារបង្ហាញលើវិក្កយបត្រ (ជម្រើស — ឧ. ABA: 000 123 456 SOK LEANG)"
+                  : "Printed Bank Account Line (Optional — printed below KHQR on Invoices & Statements)"}
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={draft.bank_account_text || ""}
+                onChange={(e) => setDraft({ ...draft, bank_account_text: e.target.value })}
+                placeholder={isKm ? "ឧ. ABA: 000 123 456 (SOK LEANG) / ACLEDA: 012 239 140" : "e.g. ABA: 000 123 456 (SOK LEANG)"}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
             </div>
 
             {draft.khqr.static_qr_image && (
@@ -790,18 +814,12 @@ export default function DepotSettingsTab({
           </div>
           <Button
             small
-            disabled={savingZones}
+            loading={savingZones}
+            loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
             onClick={handleSaveZones}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
-            <FiCheck size={13} />{" "}
-            {savingZones
-              ? isKm
-                ? "កំពុងរក្សាទុក..."
-                : "Saving..."
-              : isKm
-                ? "រក្សាទុកតារាងថ្លៃដឹក"
-                : "Save Fees"}
+            <FiCheck size={13} /> {isKm ? "រក្សាទុកតារាងថ្លៃដឹក" : "Save Fees"}
           </Button>
         </div>
 
@@ -852,15 +870,15 @@ export default function DepotSettingsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button small variant="secondary" disabled={testingTg} onClick={handleTestTelegram}>
+          <Button
+            small
+            variant="secondary"
+            loading={testingTg}
+            loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
+            onClick={handleTestTelegram}
+          >
             <FiSend size={13} />{" "}
-            {testingTg
-              ? isKm
-                ? "កំពុងផ្ញើ..."
-                : "Sending..."
-              : isKm
-                ? "សាកល្បង Telegram ដេប៉ូ"
-                : "Test Depot Telegram"}
+            {isKm ? "សាកល្បង Telegram ដេប៉ូ" : "Test Depot Telegram"}
           </Button>
           <Button small variant="secondary" onClick={() => setMaintenanceOpen(true)}>
             <FiHardDrive size={13} />{" "}

@@ -421,16 +421,25 @@ export const depotApi = {
   // ==========================================================================
   async addMaterial(payload, actorEmail = "") {
     try {
-      const sectionsCopy = Array.isArray(payload.price_sections) ? payload.price_sections : [];
+      const { image_url: legacyImgUrl, ...restPayload } = payload || {};
+      const cleanPayload = {
+        ...restPayload,
+        ...(restPayload.image === undefined && legacyImgUrl !== undefined
+          ? { image: legacyImgUrl }
+          : {}),
+      };
+      const sectionsCopy = Array.isArray(cleanPayload.price_sections)
+        ? cleanPayload.price_sections
+        : [];
       let { data, error } = await supabase
         .from("depot_materials")
-        .insert([payload])
+        .insert([cleanPayload])
         .select()
         .single();
 
       // Graceful fallback if DB hasn't added price_sections column yet
       if (error && isMissingPriceSectionsColumnError(error)) {
-        const { price_sections: _ps, ...corePayload } = payload;
+        const { price_sections: _ps, ...corePayload } = cleanPayload;
         const retry = await supabase
           .from("depot_materials")
           .insert([corePayload])
@@ -461,18 +470,25 @@ export const depotApi = {
 
   async updateMaterial(id, updates, actorEmail = "") {
     try {
-      const hasSectionsPatch = Object.prototype.hasOwnProperty.call(updates, "price_sections");
-      const sectionsCopy = hasSectionsPatch ? updates.price_sections : null;
+      const { image_url: legacyImgUrl, ...restUpdates } = updates || {};
+      const cleanUpdates = {
+        ...restUpdates,
+        ...(restUpdates.image === undefined && legacyImgUrl !== undefined
+          ? { image: legacyImgUrl }
+          : {}),
+      };
+      const hasSectionsPatch = Object.prototype.hasOwnProperty.call(cleanUpdates, "price_sections");
+      const sectionsCopy = hasSectionsPatch ? cleanUpdates.price_sections : null;
 
       let { data, error } = await supabase
         .from("depot_materials")
-        .update(updates)
+        .update(cleanUpdates)
         .eq("id", id)
         .select()
         .single();
 
       if (error && isMissingPriceSectionsColumnError(error)) {
-        const { price_sections: _ps, ...coreUpdates } = updates;
+        const { price_sections: _ps, ...coreUpdates } = cleanUpdates;
         const retry = await supabase
           .from("depot_materials")
           .update(coreUpdates)
@@ -565,7 +581,13 @@ export const depotApi = {
   async createOrder(orderPayload, { deliverImmediately = false, actorEmail = "" } = {}) {
     try {
       const isQuote = orderPayload.doc_type === "quotation";
-      const id = orderPayload.id || generateDepotDocId(isQuote ? "quotation" : "invoice");
+      const customPrefix =
+        memCache.depotSettings?.invoice_prefix ||
+        loadLocalDepotSettings().invoice_prefix ||
+        "DP";
+      const id =
+        orderPayload.id ||
+        generateDepotDocId(isQuote ? "quotation" : "invoice", customPrefix);
 
       const preparedItems = (orderPayload.items || []).map((it) => ({
         ...it,

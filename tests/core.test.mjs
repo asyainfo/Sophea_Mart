@@ -97,6 +97,7 @@ import {
   DEFAULT_DEPOT_SETTINGS,
   normalizeDepotSettings,
   getEffectiveDepotKhqrConfig,
+  sanitizeInvoicePrefix,
 } from "../src/utils/depotSettings.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2271,4 +2272,195 @@ test("Expanded 84-item Cambodian Depot catalog, Material Bundles, Damage Write-O
   assert.ok(invSrc6.includes('import("./DepotBundlesModal")') && invSrc6.includes("buildContractorPriceMemory"));
   assert.ok(setSrc6.includes('import("./SystemMaintenanceModal")'));
   assert.ok(dSetSrc6.includes('import("../admin/SystemMaintenanceModal")'));
+});
+
+test("Real iPhone PWA fixes: starter catalog image column, pinned modal footer, iOS date containment, mobile print preview, pure-Khmer invoices + accrued interest & Button spinner", () => {
+  // 1. Bidirectional Khmer unit translation (EN -> KM and KM -> EN)
+  assert.equal(formatDepotUnitLabel("Set", true), "ឈុត");
+  assert.equal(formatDepotUnitLabel("Pcs", true), "ដុំ");
+  assert.equal(formatDepotUnitLabel("Bag", true), "បាវ");
+  assert.equal(formatDepotUnitLabel("Kg", true), "គីឡូ");
+  assert.equal(formatDepotUnitLabel("ដុំ/ឈុត", true), "ឈុត");
+  assert.equal(formatDepotUnitLabel("បាវ", false), "Bag");
+
+  // 2. Starter Catalog uses schema-valid `image` column (never `image_url`), pinned `footer`, and depotApi normalizes `image_url -> image`
+  const starterSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotStarterCatalogModal.jsx"),
+    "utf8",
+  );
+  assert.equal(starterSrc.includes("image_url:"), false, "Starter Catalog must never send non-existent image_url column");
+  assert.ok(starterSrc.includes("image: \"\"") && starterSrc.includes("is_active: true"));
+  assert.ok(starterSrc.includes("footer="), "Starter Catalog confirm bar must be pinned via Modal footer prop");
+
+  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(depotApiSrc.includes("image_url: legacyImgUrl"));
+
+  // Every single key of all 84 DEPOT_STARTER_CATALOG items must match a real column in depot_materials SQL!
+  const allowedCols = new Set([
+    "name",
+    "sku",
+    "category",
+    "spec",
+    "brand",
+    "supplier",
+    "image",
+    "base_unit",
+    "bulk_unit",
+    "units_per_bulk",
+    "stock_qty",
+    "low_stock_threshold",
+    "cost_usd",
+    "retail_price_usd",
+    "contractor_price_usd",
+    "wholesale_price_usd",
+    "bulk_price_usd",
+    "price_sections",
+    "is_active",
+    "notes",
+  ]);
+  for (const item of DEPOT_STARTER_CATALOG) {
+    for (const k of Object.keys(item)) {
+      assert.ok(
+        allowedCols.has(k),
+        `Starter catalog item "${item.sku || item.name}" has unknown column "${k}" not in depot_materials SQL!`,
+      );
+    }
+  }
+
+  // 3. Modal pinned footer & Button real loading spinner
+  const modalSrc = fs.readFileSync(path.join(ROOT, "src/components/ui/Modal.jsx"), "utf8");
+  assert.ok(modalSrc.includes("footer,") && modalSrc.includes("{footer && (") && modalSrc.includes("maxWidth"));
+  const buttonSrc = fs.readFileSync(path.join(ROOT, "src/components/ui/Button.jsx"), "utf8");
+  assert.ok(
+    buttonSrc.includes("loading = false") &&
+      buttonSrc.includes("FiLoader") &&
+      buttonSrc.includes("animate-spin") &&
+      buttonSrc.includes("aria-busy"),
+  );
+
+  // 4. Real iOS WebKit date input overflow containment (CSS + Credit Book wrappers)
+  const cssSrc = fs.readFileSync(path.join(ROOT, "src/style.css"), "utf8");
+  assert.ok(
+    cssSrc.includes('input[type="date"]') &&
+      cssSrc.includes("-webkit-appearance: none") &&
+      cssSrc.includes("max-width: 100%") &&
+      cssSrc.includes("min-width: 0"),
+  );
+  const creditBookSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotCreditBookTab.jsx"),
+    "utf8",
+  );
+  assert.ok(creditBookSrc.includes("min-w-0 overflow-hidden"));
+  assert.ok(creditBookSrc.includes("shareOrDownloadDebtAgreementImage"));
+  assert.ok(creditBookSrc.includes("accruedInterestUsd: acc.accruedInterestUsd"));
+
+  // 5. Mobile / iOS PWA interactive Print & Share Preview Sheet
+  const thermalSrc = fs.readFileSync(path.join(ROOT, "src/utils/thermalPrinter.js"), "utf8");
+  assert.ok(
+    thermalSrc.includes("sophea-preview-bar") &&
+      thermalSrc.includes("sophea-mobile-print-root") &&
+      thermalSrc.includes('data-sophea-act="print"') &&
+      thermalSrc.includes('data-sophea-act="share"'),
+  );
+
+  // 6. Pure-Khmer Invoices & Credit Statements + Accrued Interest + String customer_id matching (fixes NaN === NaN!)
+  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.equal(
+    printerSrc.includes("Number(o.customer_id) === Number(customer.id)"),
+    false,
+    "Must use String(o.customer_id) comparison so manual string accountKeys like name:raa never fail NaN === NaN!",
+  );
+  assert.ok(printerSrc.includes("String(o.customer_id ?? \"\") === cid"));
+  assert.ok(printerSrc.includes("resolveOrderInterestInfo"));
+  assert.ok(printerSrc.includes("ការប្រាក់កើតឡើង"));
+  assert.ok(printerSrc.includes("shareOrDownloadDebtAgreementImage"));
+  assert.equal(printerSrc.includes("CONTRACTOR STATEMENT"), false);
+  assert.equal(printerSrc.includes("DEBT ACKNOWLEDGMENT &amp; REPAYMENT AGREEMENT"), false);
+
+  // 7. Zero raw OS emojis in any updated UI component
+  const uiFilesToCheck = [
+    "src/components/ui/Button.jsx",
+    "src/components/ui/Modal.jsx",
+    "src/components/depot/DepotStarterCatalogModal.jsx",
+    "src/components/depot/DepotCreditBookTab.jsx",
+    "src/components/depot/DepotInvoicesTab.jsx",
+    "src/components/depot/DepotReportsTab.jsx",
+    "src/components/depot/DepotSettingsTab.jsx",
+    "src/components/depot/DriverPickListModal.jsx",
+    "src/components/depot/DepotPosTab.jsx",
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const rel of uiFilesToCheck) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(emojiRe.test(src), false, `Unexpected raw emoji found in ${rel}`);
+  }
+});
+
+test("Custom invoice prefix, printed bank account line, 1-tap Khmer invoice text copy & Batch Photo Upload Assistant", () => {
+  // 1. Invoice prefix sanitization & document ID generation
+  assert.equal(sanitizeInvoicePrefix("sl"), "SL");
+  assert.equal(sanitizeInvoicePrefix("skl-01!"), "SKL01");
+  assert.equal(sanitizeInvoicePrefix("x"), "DP"); // Too short -> fallback DP
+  assert.equal(sanitizeInvoicePrefix(""), "DP");
+
+  assert.ok(generateDepotDocId("invoice", "SL").startsWith("SL-"));
+  assert.ok(generateDepotDocId("invoice", "skl").startsWith("SKL-"));
+  assert.ok(generateDepotDocId("invoice", "").startsWith("DP-"));
+  assert.ok(generateDepotDocId("quotation", "SL").startsWith("QT-"));
+
+  const norm = normalizeDepotSettings({
+    invoice_prefix: "sl!",
+    bank_account_text: "  ABA: 000 123 456 (SOK LEANG)  ",
+  });
+  assert.equal(norm.invoice_prefix, "SL");
+  assert.equal(norm.bank_account_text, "ABA: 000 123 456 (SOK LEANG)");
+
+  // 2. Printer exposes formatDepotOrderPlainText & renders bankAccountText on A4/A5/PNG/Statements
+  const printerSrc = fs.readFileSync(path.join(ROOT, "src/utils/depotPrinter.js"), "utf8");
+  assert.ok(printerSrc.includes("export function formatDepotOrderPlainText("));
+  assert.ok(printerSrc.includes("bankAccountText"));
+  assert.ok(printerSrc.includes("គណនីធនាគារ៖"));
+
+  // 3. DepotSettingsTab exposes invoice_prefix & bank_account_text, and depotApi reads invoice_prefix
+  const settingsSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotSettingsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(settingsSrc.includes("invoice_prefix") && settingsSrc.includes("bank_account_text"));
+  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/services/depotApi.js"), "utf8");
+  assert.ok(depotApiSrc.includes("invoice_prefix"));
+
+  // 4. 1-Tap Khmer Invoice Text Copy wired in DepotInvoicesTab & DepotPosTab
+  const invSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotInvoicesTab.jsx"),
+    "utf8",
+  );
+  const posSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotPosTab.jsx"),
+    "utf8",
+  );
+  assert.ok(invSrc.includes("formatDepotOrderPlainText") && invSrc.includes("handleCopyOrderText"));
+  assert.ok(posSrc.includes("formatDepotOrderPlainText") && posSrc.includes("copiedSaleText"));
+
+  // 5. Lazy-loaded Batch Photo Upload Assistant wired in DepotMaterialsTab with pinned footer, camera capture & zero emojis
+  const matSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotMaterialsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    matSrc.includes('import("./DepotQuickPhotoModal")') && matSrc.includes("quickPhotoOpen"),
+  );
+
+  const photoSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/depot/DepotQuickPhotoModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    photoSrc.includes('capture="environment"') &&
+      photoSrc.includes("depotApi.uploadMaterialImage") &&
+      photoSrc.includes("{ image: url }") &&
+      photoSrc.includes("footer={footer}"),
+  );
+  assert.equal(photoSrc.includes("image_url:"), false);
+  assert.equal(/\p{Extended_Pictographic}/u.test(photoSrc), false, "DepotQuickPhotoModal must stay emoji-free");
 });

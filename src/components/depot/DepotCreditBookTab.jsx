@@ -44,6 +44,7 @@ import {
   round2,
 } from "../../utils/depot";
 import {
+  formatDepotCreditAccountTelegram,
   formatDepotCreditBookSummaryTelegram,
   formatKhmerCreditReminderText,
   printDepotCreditPaymentReceipt,
@@ -52,6 +53,7 @@ import {
   printDepotRunningCreditLedger,
   shareOrDownloadContractorStatementImage,
   shareOrDownloadCreditPaymentReceiptImage,
+  shareOrDownloadDebtAgreementImage,
 } from "../../utils/depotPrinter";
 import {
   connectBluetoothPrinter,
@@ -175,6 +177,7 @@ export default function DepotCreditBookTab({
   const [savingTerm, setSavingTerm] = useState(false);
 
   const [sharingPngKey, setSharingPngKey] = useState(null);
+  const [sharingAgreementKey, setSharingAgreementKey] = useState(null);
   const [sendingTgKey, setSendingTgKey] = useState(null);
   const [sendingMonthlyTg, setSendingMonthlyTg] = useState(false);
   const [copiedReminder, setCopiedReminder] = useState(false);
@@ -866,6 +869,11 @@ export default function DepotCreditBookTab({
         totalBilledUsd: acc.totalDebitUsd,
         totalPaidUsd: acc.totalCreditPaidUsd,
         balanceDueUsd: acc.balanceDueUsd,
+        accruedInterestUsd: acc.accruedInterestUsd,
+        interestRuleLabel: formatInterestRuleBadge(acc, true),
+        totalPayableWithInterestUsd: acc.totalPayableWithInterestUsd,
+        guarantorName: acc.guarantorName,
+        nextDueDate: acc.nextDueDate,
       };
       // Pass this account's orders directly mapped to customer_id match
       const mappedOrders = acc.allOrders.map((o) => ({
@@ -889,29 +897,30 @@ export default function DepotCreditBookTab({
     }
   };
 
+  const handleShareAgreementPng = async (acc) => {
+    if (!acc || sharingAgreementKey) return;
+    setSharingAgreementKey(acc.accountKey);
+    try {
+      const res = await shareOrDownloadDebtAgreementImage(acc, depotSettings);
+      if (res.shared || res.downloaded) {
+        triggerToast?.(
+          isKm ? "បានបង្កើតរូបលិខិតទទួលស្គាល់បំណុល PNG!" : "Debt Agreement PNG ready!",
+          "success",
+        );
+      }
+    } finally {
+      setSharingAgreementKey(null);
+    }
+  };
+
   const handleSendTg = async (acc) => {
     if (sendingTgKey) return;
     setSendingTgKey(acc.accountKey);
     try {
-      const esc = (v) =>
-        String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const msg = [
-        `📒 <b>[ដេប៉ូ សុខលាង] — សៀវភៅជំពាក់ (បំណុល ${formatDebtAgeHuman(acc.oldestUnpaidDays, true)})</b>`,
-        `👤 កូនបំណុល៖ <b>${esc(acc.name)}</b>${acc.phone ? ` (${esc(acc.phone)})` : ""}`,
-        acc.siteLocation ? `📍 ទីតាំង៖ ${esc(acc.siteLocation)}` : null,
-        acc.guarantorName ? `🛡️ អ្នកធានា៖ ${esc(acc.guarantorName)} ${esc(acc.guarantorPhone || "")}` : null,
-        acc.oldestUnpaidDate ? `📅 ជំពាក់តាំងពី៖ ${esc(acc.oldestUnpaidDate)}` : null,
-        acc.nextDueDate ? `⏰ ថ្ងៃសន្យាសង៖ ${esc(acc.nextDueDate)}` : null,
-        `----------------------------------------`,
-        `➕ ឥណពន្ធសរុប (Debit)៖ ${fmt(acc.totalDebitUsd)}`,
-        `➖ បានសងសរុប (Credit)៖ ${fmt(acc.totalCreditPaidUsd)}`,
-        `🚨 នៅជំពាក់ប្រាក់ដើម៖ <b>${fmt(acc.balanceDueUsd)}</b> (${fmtKHR(acc.balanceDueUsd)})`,
-        acc.accruedInterestUsd > 0.009
-          ? `📈 ការប្រាក់ព្រមព្រៀង (${esc(formatInterestRuleBadge(acc, true))})៖ +${fmt(acc.accruedInterestUsd)} → សរុបរួម <b>${fmt(acc.totalPayableWithInterestUsd)}</b>`
-          : null,
-      ]
-        .filter(Boolean)
-        .join("\n");
+      const msg = formatDepotCreditAccountTelegram(acc, {
+        ageLabel: formatDebtAgeHuman(acc.oldestUnpaidDays, true),
+        interestRuleLabel: formatInterestRuleBadge(acc, true),
+      });
       const res = await sendTelegramDetailed(msg, "HTML");
       triggerToast?.(
         res.ok
@@ -1002,6 +1011,7 @@ export default function DepotCreditBookTab({
             small
             variant="secondary"
             loading={sendingMonthlyTg}
+            loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
             onClick={handleSendMonthlyCreditSummaryTg}
             title={isKm ? "ផ្ញើរបាយការណ៍បំណុលប្រចាំខែទៅ Telegram" : "Send Monthly Credit Report to Telegram"}
           >
@@ -1354,16 +1364,18 @@ export default function DepotCreditBookTab({
                 <Button
                   small
                   variant="secondary"
-                  disabled={sharingPngKey === acc.accountKey}
+                  loading={sharingPngKey === acc.accountKey}
+                  loadingText={isKm ? "កំពុងបង្កើត..." : "PNG..."}
                   onClick={() => handleSharePng(acc)}
                   title="Share PNG + KHQR"
                 >
-                  <FiImage size={13} /> {sharingPngKey === acc.accountKey ? "..." : "PNG"}
+                  <FiImage size={13} /> PNG
                 </Button>
                 <Button
                   small
                   variant="secondary"
                   loading={sendingTgKey === acc.accountKey}
+                  loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                   onClick={() => handleSendTg(acc)}
                   title="Telegram"
                 >
@@ -1432,7 +1444,7 @@ export default function DepotCreditBookTab({
               : "Backdate 1–5 years ago cleanly (kept strictly in Credit Book — separate from Sales Invoices)"
         }
       >
-        <form onSubmit={handleCreateLegacyCredit} className="space-y-3 text-xs sm:text-sm">
+        <form onSubmit={handleCreateLegacyCredit} className="space-y-3 text-xs sm:text-sm min-w-0 max-w-full overflow-x-hidden">
           {/* Optional Link Existing Customer */}
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -1524,8 +1536,8 @@ export default function DepotCreditBookTab({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 min-w-0">
+            <div className="min-w-0">
               <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 {isKm ? "ទឹកប្រាក់ជំពាក់ដើម ($ USD) *" : "Original Credit ($ USD) *"}
               </label>
@@ -1537,10 +1549,10 @@ export default function DepotCreditBookTab({
                 value={legacyForm.amountUsd}
                 onChange={(e) => setLegacyForm({ ...legacyForm, amountUsd: e.target.value })}
                 placeholder="1500.00"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-black"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-black"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 {editingCreditOrder
                   ? isKm
@@ -1557,14 +1569,14 @@ export default function DepotCreditBookTab({
                 disabled={Boolean(editingCreditOrder)}
                 value={legacyForm.paidUsd}
                 onChange={(e) => setLegacyForm({ ...legacyForm, paidUsd: e.target.value })}
-                className={`w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-bold text-emerald-600 ${
+                className={`w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-bold text-emerald-600 ${
                   editingCreditOrder
                     ? "bg-slate-100 dark:bg-slate-800/70 opacity-75 cursor-not-allowed"
                     : "bg-white dark:bg-slate-950"
                 }`}
               />
             </div>
-            <div>
+            <div className="min-w-0 overflow-hidden">
               <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 {isKm ? "ថ្ងៃទិញជំពាក់ដើម (អាច ១–៥ ឆ្នាំមុន)" : "Original Purchase Date"}
               </label>
@@ -1572,13 +1584,13 @@ export default function DepotCreditBookTab({
                 type="date"
                 value={legacyForm.purchaseDate}
                 onChange={(e) => setLegacyForm({ ...legacyForm, purchaseDate: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
+                className="block w-full min-w-0 max-w-full appearance-none px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden">
+            <div className="min-w-0 overflow-hidden">
               <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                 {isKm ? "ថ្ងៃសន្យាសង (ជម្រើស)" : "Promised Pay Date"}
               </label>
@@ -1586,10 +1598,10 @@ export default function DepotCreditBookTab({
                 type="date"
                 value={legacyForm.dueDate}
                 onChange={(e) => setLegacyForm({ ...legacyForm, dueDate: e.target.value })}
-                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                className="block w-full min-w-0 max-w-full appearance-none px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                 {isKm ? "ឈ្មោះអ្នកធានា (ជម្រើស)" : "Guarantor Name (Opt)"}
               </label>
@@ -1836,21 +1848,18 @@ export default function DepotCreditBookTab({
             </Button>
             <Button
               type="submit"
-              disabled={savingLegacy}
+              loading={savingLegacy}
+              loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
               className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
             >
               {editingCreditOrder ? <FiCheck size={14} /> : <FiPlus size={14} />}{" "}
-              {savingLegacy
+              {editingCreditOrder
                 ? isKm
-                  ? "កំពុងរក្សាទុក..."
-                  : "Saving..."
-                : editingCreditOrder
-                  ? isKm
-                    ? "រក្សាទុកការកែសម្រួល"
-                    : "Save Changes"
-                  : isKm
-                    ? "រក្សាទុកចូលសៀវភៅជំពាក់"
-                    : "Save to Credit Book"}
+                  ? "រក្សាទុកការកែសម្រួល"
+                  : "Save Changes"
+                : isKm
+                  ? "រក្សាទុកចូលសៀវភៅជំពាក់"
+                  : "Save to Credit Book"}
             </Button>
           </div>
         </form>
@@ -2342,9 +2351,9 @@ export default function DepotCreditBookTab({
 
             {/* TAB 3: PROMISE DATE, GUARANTOR & FOLLOW-UP LOG */}
             {bookTab === "terms" && (
-              <form onSubmit={handleSaveTermsAndFollowUp} className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
+              <form onSubmit={handleSaveTermsAndFollowUp} className="space-y-3 min-w-0 max-w-full overflow-x-hidden">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                  <div className="min-w-0 overflow-hidden">
                     <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
                       <FiCalendar size={12} /> {isKm ? "ថ្ងៃសន្យាសងប្រាក់ (Promise Date)" : "Promised Pay Date"}
                     </label>
@@ -2352,10 +2361,10 @@ export default function DepotCreditBookTab({
                       type="date"
                       value={termDueDate}
                       onChange={(e) => setTermDueDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
+                      className="block w-full min-w-0 max-w-full appearance-none px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
                       <FiUserCheck size={12} /> {isKm ? "ឈ្មោះអ្នកធានា" : "Guarantor Name"}
                     </label>
@@ -2507,10 +2516,11 @@ export default function DepotCreditBookTab({
                 <div className="flex justify-end">
                   <Button
                     type="submit"
-                    disabled={savingTerm}
+                    loading={savingTerm}
+                    loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
                     className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
                   >
-                    {savingTerm ? "..." : isKm ? "រក្សាទុកព័ត៌មាន & ការទាក់ទង" : "Save Terms & Follow-Up"}
+                    {isKm ? "រក្សាទុកព័ត៌មាន & ការទាក់ទង" : "Save Terms & Follow-Up"}
                   </Button>
                 </div>
 
@@ -2635,7 +2645,8 @@ export default function DepotCreditBookTab({
                   </Button>
                   <Button
                     variant="secondary"
-                    disabled={sharingPngKey === activeAccount.accountKey}
+                    loading={sharingPngKey === activeAccount.accountKey}
+                    loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
                     onClick={() => handleSharePng(activeAccount)}
                   >
                     <FiImage size={14} />{" "}
@@ -2643,8 +2654,19 @@ export default function DepotCreditBookTab({
                   </Button>
                   <Button
                     variant="secondary"
+                    loading={sharingAgreementKey === activeAccount.accountKey}
+                    loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
+                    onClick={() => handleShareAgreementPng(activeAccount)}
+                  >
+                    <FiImage size={14} />{" "}
+                    {isKm ? "ផ្ញើរូបលិខិតបំណុល PNG (ស្នាមមេដៃ)" : "Share Agreement PNG (Thumbprint)"}
+                  </Button>
+                  <Button
+                    variant="secondary"
                     loading={sendingTgKey === activeAccount.accountKey}
+                    loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                     onClick={() => handleSendTg(activeAccount)}
+                    className="sm:col-span-2"
                   >
                     <FiSend size={14} /> {isKm ? "ផ្ញើសង្ខេបទៅ Telegram" : "Send Summary to Telegram"}
                   </Button>
@@ -2761,11 +2783,11 @@ export default function DepotCreditBookTab({
             </Button>
             <Button
               type="submit"
-              disabled={savingProfile}
+              loading={savingProfile}
+              loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
               className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
             >
-              <FiCheck size={14} />{" "}
-              {savingProfile ? "..." : isKm ? "រក្សាទុក" : "Save Info"}
+              <FiCheck size={14} /> {isKm ? "រក្សាទុក" : "Save Info"}
             </Button>
           </div>
         </form>
@@ -2838,17 +2860,12 @@ export default function DepotCreditBookTab({
               <Button
                 full
                 variant="secondary"
-                disabled={receiptBtBusy}
+                loading={receiptBtBusy}
+                loadingText={isKm ? "កំពុងព្រីន Bluetooth..." : "Printing..."}
                 onClick={() => handlePrintReceiptBluetooth(paymentReceipt)}
               >
                 <FiBluetooth size={15} />{" "}
-                {receiptBtBusy
-                  ? isKm
-                    ? "កំពុងព្រីន Bluetooth..."
-                    : "Printing..."
-                  : isKm
-                    ? "បោះពុម្ពតាម Bluetooth Thermal"
-                    : "Print via Bluetooth Thermal"}
+                {isKm ? "បោះពុម្ពតាម Bluetooth Thermal" : "Print via Bluetooth Thermal"}
               </Button>
             )}
 
@@ -2880,7 +2897,8 @@ export default function DepotCreditBookTab({
               <Button
                 small
                 variant="secondary"
-                disabled={receiptPngBusy}
+                loading={receiptPngBusy}
+                loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
                 className="col-span-2"
                 onClick={async () => {
                   setReceiptPngBusy(true);
@@ -2903,11 +2921,9 @@ export default function DepotCreditBookTab({
                 }}
               >
                 <FiImage size={14} />{" "}
-                {receiptPngBusy
-                  ? "..."
-                  : isKm
-                    ? "ផ្ញើ / ទាញយករូបបង្កាន់ដៃ PNG (Messenger / Telegram)"
-                    : "Share / Download Receipt PNG"}
+                {isKm
+                  ? "ផ្ញើ / ទាញយករូបបង្កាន់ដៃ PNG (Messenger / Telegram)"
+                  : "Share / Download Receipt PNG"}
               </Button>
             </div>
 

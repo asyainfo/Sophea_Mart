@@ -8,12 +8,109 @@ import {
   printReceiptBluetooth,
 } from "./thermalPrinter";
 import { formatCambodiaDateTime } from "./product";
-import { round2 } from "./depot";
+import {
+  computeAccruedCreditInterest,
+  extractDepotCreditMeta,
+  formatDepotDisplayName,
+  formatDepotUnitLabel,
+  round2,
+} from "./depot";
 import {
   getEffectiveDepotKhqrConfig,
   loadLocalDepotSettings,
 } from "./depotSettings";
 import { buildDynamicKhqr } from "./khqr";
+
+const KM_MONTHS = [
+  "មករា",
+  "កុម្ភៈ",
+  "មីនា",
+  "មេសា",
+  "ឧសភា",
+  "មិថុនា",
+  "កក្កដា",
+  "សីហា",
+  "កញ្ញា",
+  "តុលា",
+  "វិច្ឆិកា",
+  "ធ្នូ",
+];
+
+function formatKhmerDateTime(dateInput, includeTime = true) {
+  try {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    if (Number.isNaN(d.getTime())) return "";
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Phnom_Penh",
+      day: "2-digit",
+      month: "numeric",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(d);
+    const get = (t) => parts.find((p) => p.type === t)?.value || "";
+    const day = Number(get("day") || 1);
+    const monthName = KM_MONTHS[Math.max(0, Math.min(11, Number(get("month") || 1) - 1))];
+    const year = get("year");
+    if (!includeTime) return `ថ្ងៃទី ${day} ខែ${monthName} ឆ្នាំ ${year}`;
+    return `${day} ${monthName} ${year} • ${get("hour")}:${get("minute")}`;
+  } catch {
+    return String(dateInput || "").slice(0, 10);
+  }
+}
+
+function khName(raw) {
+  return formatDepotDisplayName(raw, true);
+}
+
+function khUnit(raw) {
+  return formatDepotUnitLabel(raw, true);
+}
+
+function formatKhmerInterestRule(meta = {}) {
+  if (meta.interestMode === "fixed_monthly" && Number(meta.interestFixedUsd || 0) > 0) {
+    return `${fmt(meta.interestFixedUsd)}/ខែ`;
+  }
+  if (meta.interestMode === "custom_usd" && Number(meta.interestFixedUsd || 0) > 0) {
+    return `ការប្រាក់ថេរ ${fmt(meta.interestFixedUsd)}`;
+  }
+  if (Number(meta.interestRateMonthly || 0) > 0) {
+    return `${meta.interestRateMonthly}%/ខែ`;
+  }
+  return "";
+}
+
+function resolveOrderInterestInfo(order, opts = {}) {
+  const balanceUsd = round2(
+    Math.max(0, Number(order?.total_usd || 0) - Number(order?.paid_usd || 0)),
+  );
+  if (Number(opts.accruedInterestUsd || 0) > 0.009) {
+    return {
+      accruedInterestUsd: round2(Number(opts.accruedInterestUsd)),
+      interestRuleLabel: String(opts.interestRuleLabel || ""),
+      dueDate: String(opts.dueDate || ""),
+    };
+  }
+  const meta = extractDepotCreditMeta(order);
+  const createdMs = Date.parse(order?.created_at || "") || Date.now();
+  const daysElapsed = Math.max(0, Math.floor((Date.now() - createdMs) / 86400000));
+  const accrued =
+    balanceUsd > 0.009
+      ? computeAccruedCreditInterest({
+          principalUsd: balanceUsd,
+          daysElapsed,
+          monthlyRatePct: meta.interestRateMonthly,
+          interestMode: meta.interestMode,
+          interestFixedUsd: meta.interestFixedUsd,
+        })
+      : 0;
+  return {
+    accruedInterestUsd: accrued,
+    interestRuleLabel: formatKhmerInterestRule(meta),
+    dueDate: meta.dueDate || String(opts.dueDate || ""),
+  };
+}
 
 const escTg = (v) =>
   String(v ?? "")
@@ -57,13 +154,18 @@ function getHeaderInfo(overrideSettings) {
       s.tagline ||
       "ស៊ីម៉ង់ត៍ • ដែកសំណង់ • ខ្សាច់ • ថ្ម • ឥដ្ឋ • ស័ង្កសី • ថ្នាំលាប • គ្រឿងសំណង់គ្រប់ប្រភេទ",
     footer: s.receipt_footer || "សូមពិនិត្យទំនិញឱ្យបានត្រឹមត្រូវមុនទទួល — សូមអរគុណ!",
+    bankAccountText: String(s.bank_account_text || "").trim(),
   };
 }
 
 /**
- * Prints a formal A4/A5 Khmer + English Sokleang Depot Invoice or Quotation.
+ * Prints a formal A4/A5 Pure-Khmer Cambodian Construction Materials Depot Invoice or Quotation.
+ * Displays authentic Khmer branding, payment status, credit accrued interest (if applicable), and signatures.
  */
-export function printDepotOrderDocument(order, { paper = "A4", depotSettings = null } = {}) {
+export function printDepotOrderDocument(
+  order,
+  { paper = "A4", depotSettings = null, accruedInterestUsd = 0, interestRuleLabel = "", dueDate = "" } = {},
+) {
   if (!order) return;
   const info = getHeaderInfo(depotSettings);
   const isQuote = order.doc_type === "quotation";
@@ -71,7 +173,27 @@ export function printDepotOrderDocument(order, { paper = "A4", depotSettings = n
   const totalUsd = round2(Number(order.total_usd || 0));
   const paidUsd = round2(Number(order.paid_usd || 0));
   const balanceUsd = round2(Math.max(0, totalUsd - paidUsd));
+  const isCreditDoc = !isQuote && balanceUsd > 0.009;
   const rate = getRuntimeExchangeRate();
+  const interestInfo = resolveOrderInterestInfo(order, {
+    accruedInterestUsd,
+    interestRuleLabel,
+    dueDate,
+  });
+  const grandDueUsd = round2(balanceUsd + interestInfo.accruedInterestUsd);
+  const payMethodKm =
+    order.payment_method === "bank"
+      ? "ផ្ទេរប្រាក់ ABA / KHQR"
+      : order.payment_method === "credit"
+        ? "ទិញជំពាក់"
+        : "សាច់ប្រាក់";
+  const statusBadgeHtml = isQuote
+    ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#f1f5f9;color:#334155;font-size:10px;font-weight:700;">សម្រង់តម្លៃ</span>`
+    : balanceUsd <= 0.009
+      ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:10px;font-weight:800;">បានទូទាត់ពេញ</span>`
+      : paidUsd > 0.009
+        ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-size:10px;font-weight:800;">បង់ខ្លះ • នៅជំពាក់</span>`
+        : `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:10px;font-weight:800;">ជំពាក់ទាំងស្រុង</span>`;
 
   const rowsHtml = items
     .map((it, i) => {
@@ -80,10 +202,10 @@ export function printDepotOrderDocument(order, { paper = "A4", depotSettings = n
         <tr>
           <td class="center">${i + 1}</td>
           <td>
-            <strong>${escapePrintHtml(it.name || "")}</strong>
+            <strong>${escapePrintHtml(khName(it.name || ""))}</strong>
             ${it.spec ? `<div class="sub">${escapePrintHtml(it.spec)}</div>` : ""}
           </td>
-          <td class="center">${escapePrintHtml(it.sale_unit || it.base_unit || "")}</td>
+          <td class="center">${escapePrintHtml(khUnit(it.sale_unit || it.base_unit || ""))}</td>
           <td class="num"><strong>${qty}</strong></td>
           <td class="num">${escapePrintHtml(fmt(it.unit_price_usd))}</td>
           <td class="num"><strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong></td>
@@ -96,27 +218,34 @@ export function printDepotOrderDocument(order, { paper = "A4", depotSettings = n
     <div class="doc">
       <div class="head">
         <div>
-          <div class="brand">${escapePrintHtml(info.nameKm)} (${escapePrintHtml(info.nameEn)})</div>
-          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+          <div class="sub">អាសយដ្ឋាន៖ ${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ <strong>${escapePrintHtml(info.phone)}</strong></div>
           <div class="sub">${escapePrintHtml(info.tagline)}</div>
         </div>
         <div>
-          <div class="doc-title">${isQuote ? "សម្រង់តម្លៃ / QUOTATION" : "វិក្កយបត្រលក់ / INVOICE"}</div>
-          <div class="doc-code">#${escapePrintHtml(order.id)}</div>
-          <div class="sub" style="text-align:right;">${escapePrintHtml(formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"))}</div>
+          <div class="doc-title">${
+            isQuote
+              ? "សម្រង់តម្លៃសម្ភារៈសំណង់"
+              : isCreditDoc
+                ? "វិក្កយបត្រលក់ទំនិញ (ជំពាក់)"
+                : "វិក្កយបត្រលក់ទំនិញ"
+          }</div>
+          <div class="doc-code">លេខ៖ #${escapePrintHtml(order.id)}</div>
+          <div class="sub" style="text-align:right;margin-top:2px;">${escapePrintHtml(formatKhmerDateTime(order.created_at || new Date().toISOString()))}</div>
+          <div style="text-align:right;margin-top:4px;">${statusBadgeHtml}</div>
         </div>
       </div>
 
       <div class="meta-grid">
         <div>
           <div><strong>អតិថិជន / មេជាង៖</strong> ${escapePrintHtml(order.customer_name || "អតិថិជនទូទៅ")}</div>
-          ${order.customer_phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(order.customer_phone)}</div>` : ""}
+          ${order.customer_phone ? `<div><strong>លេខទូរស័ព្ទ៖</strong> ${escapePrintHtml(order.customer_phone)}</div>` : ""}
+          <div><strong>ទីតាំងដឹកជញ្ជូន / ការដ្ឋាន៖</strong> ${escapePrintHtml(order.site_location || "មកយកនៅដេប៉ូផ្ទាល់")}</div>
         </div>
         <div>
-          <div><strong>ទីតាំងដឹកជញ្ជូន / ការដ្ឋាន៖</strong> ${escapePrintHtml(order.site_location || "យកនៅដេប៉ូផ្ទាល់")}</div>
-          <div><strong>កម្រិតតម្លៃ៖</strong> ${
-            order.price_tier === "contractor" ? "តម្លៃមេជាង" : "តម្លៃលក់រាយ"
-          }</div>
+          <div><strong>ប្រភេទតម្លៃ៖</strong> ${order.price_tier === "contractor" ? "តម្លៃមេជាង" : "តម្លៃលក់រាយ"}</div>
+          <div><strong>វិធីទូទាត់៖</strong> ${escapePrintHtml(payMethodKm)}</div>
+          ${interestInfo.dueDate ? `<div><strong>ថ្ងៃសន្យាទូទាត់៖</strong> ${escapePrintHtml(interestInfo.dueDate)}</div>` : ""}
         </div>
       </div>
 
@@ -124,45 +253,61 @@ export function printDepotOrderDocument(order, { paper = "A4", depotSettings = n
         <thead>
           <tr>
             <th class="center" style="width:28px;">ល.រ</th>
-            <th>បរិយាយមុខទំនិញ (Material)</th>
+            <th>បរិយាយមុខទំនិញ</th>
             <th class="center">ឯកតា</th>
             <th class="num">ចំនួន</th>
             <th class="num">តម្លៃរាយ</th>
-            <th class="num">សរុប (USD)</th>
+            <th class="num">សរុប ($)</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
 
       <div class="totals">
-        <div class="t-row"><span>សរុបទំនិញ (Subtotal):</span><span>${escapePrintHtml(fmt(order.subtotal_usd))}</span></div>
-        ${Number(order.discount_usd || 0) > 0 ? `<div class="t-row"><span>បញ្ចុះតម្លៃ (Discount):</span><span>-${escapePrintHtml(fmt(order.discount_usd))}</span></div>` : ""}
-        ${Number(order.delivery_fee_usd || 0) > 0 ? `<div class="t-row"><span>ថ្លៃដឹកជញ្ជូន (Delivery):</span><span>${escapePrintHtml(fmt(order.delivery_fee_usd))}</span></div>` : ""}
-        <div class="t-row bold"><span>សរុបរួម (USD):</span><span>${escapePrintHtml(fmt(totalUsd))}</span></div>
-        <div class="t-row"><span>សរុបជារៀល (1$=${rate.toLocaleString()}៛):</span><strong>${escapePrintHtml(fmtKHR(totalUsd, rate))}</strong></div>
+        <div class="t-row"><span>សរុបទំនិញ៖</span><span>${escapePrintHtml(fmt(order.subtotal_usd))}</span></div>
+        ${Number(order.discount_usd || 0) > 0 ? `<div class="t-row"><span>បញ្ចុះតម្លៃ៖</span><span>-${escapePrintHtml(fmt(order.discount_usd))}</span></div>` : ""}
+        ${Number(order.delivery_fee_usd || 0) > 0 ? `<div class="t-row"><span>ថ្លៃដឹកជញ្ជូន៖</span><span>${escapePrintHtml(fmt(order.delivery_fee_usd))}</span></div>` : ""}
+        <div class="t-row bold"><span>សរុបរួមជាដុល្លារ៖</span><span>${escapePrintHtml(fmt(totalUsd))}</span></div>
+        <div class="t-row"><span>សរុបជារៀល (1$=${rate.toLocaleString()}៛)៖</span><strong>${escapePrintHtml(fmtKHR(totalUsd, rate))}</strong></div>
         ${
           !isQuote
             ? `
-          <div class="t-row"><span>ប្រាក់កក់ / បានបង់ (Paid):</span><span>${escapePrintHtml(fmt(paidUsd))}</span></div>
-          <div class="t-row due"><span>នៅខ្វះ (Balance Due):</span><span>${escapePrintHtml(fmt(balanceUsd))} (${escapePrintHtml(fmtKHR(balanceUsd, rate))})</span></div>
+          <div class="t-row" style="color:#047857;"><span>បានទូទាត់ / កក់ប្រាក់៖</span><strong>${escapePrintHtml(fmt(paidUsd))}</strong></div>
+          <div class="t-row due"><span>${interestInfo.accruedInterestUsd > 0.009 ? "ប្រាក់ដើមនៅជំពាក់៖" : "សមតុល្យនៅជំពាក់៖"}</span><span>${escapePrintHtml(fmt(balanceUsd))}</span></div>
+          ${
+            interestInfo.accruedInterestUsd > 0.009
+              ? `
+            <div class="t-row" style="color:#b45309;font-weight:700;"><span>ការប្រាក់កើតឡើង${interestInfo.interestRuleLabel ? ` (${escapePrintHtml(interestInfo.interestRuleLabel)})` : ""}៖</span><span>+${escapePrintHtml(fmt(interestInfo.accruedInterestUsd))}</span></div>
+            <div class="t-row due"><span>សរុបត្រូវសងរួមការប្រាក់៖</span><span>${escapePrintHtml(fmt(grandDueUsd))} (${escapePrintHtml(fmtKHR(grandDueUsd, rate))})</span></div>
+          `
+              : balanceUsd > 0.009
+                ? `<div class="t-row"><span>នៅជំពាក់ជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(balanceUsd, rate))}</strong></div>`
+                : ""
+          }
         `
             : ""
         }
       </div>
 
+      ${
+        info.bankAccountText && (isQuote || balanceUsd > 0.009)
+          ? `<div class="note-box" style="border-style:solid;border-color:#cbd5e1;background:#f8fafc;color:#0f172a;"><strong>គណនីធនាគារសម្រាប់ផ្ទេរប្រាក់៖</strong> ${escapePrintHtml(info.bankAccountText)}</div>`
+          : ""
+      }
       ${order.notes ? `<div class="note-box"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml(order.notes)}</div>` : ""}
-      ${isQuote ? `<div class="note-box">តម្លៃដែក និងស៊ីម៉ង់ត៍អាចប្រែប្រួលតាមទីផ្សារ។ សម្រង់តម្លៃនេះមានសុពលភាព ៣ ថ្ងៃ។</div>` : ""}
+      ${isQuote ? `<div class="note-box">តម្លៃសម្ភារៈសំណង់ (ដែក និងស៊ីម៉ង់ត៍) អាចប្រែប្រួលតាមទីផ្សារ។ សម្រង់តម្លៃនេះមានសុពលភាព ៣ ថ្ងៃ។</div>` : ""}
 
       <div class="sigs">
-        <div><div class="sig-line">អ្នកលក់ / ដេប៉ូ (Seller)</div></div>
-        <div><div class="sig-line">អ្នកដឹកជញ្ជូន (Driver)</div></div>
-        <div><div class="sig-line">អ្នកទទួលទំនិញ (Receiver)</div></div>
+        <div><div class="sig-line">អ្នកលក់ / ម្ចាស់ដេប៉ូ</div></div>
+        <div><div class="sig-line">អ្នកដឹកជញ្ជូន</div></div>
+        <div><div class="sig-line">អ្នកទទួលទំនិញ / អតិថិជន</div></div>
       </div>
       <div class="foot-note">${escapePrintHtml(info.footer)}</div>
     </div>
   `;
 
   printHtmlIsolated({
+    docTitle: `${isQuote ? "សម្រង់តម្លៃ" : "វិក្កយបត្រ"} #${order.id} (${paper})`,
     pageCss:
       paper === "A5"
         ? "@page { size: A5 portrait; margin: 6mm; }"
@@ -196,9 +341,9 @@ export function printDepotPosReceipt(
     .map(
       (it) => `
       <div class="it">
-        <div class="it-name">${escapePrintHtml(it.name || "")}</div>
+        <div class="it-name">${escapePrintHtml(khName(it.name || ""))}</div>
         <div class="it-line">
-          <span>${it.qty_ordered} ${escapePrintHtml(it.sale_unit || it.base_unit || "")} × ${escapePrintHtml(fmt(it.unit_price_usd))}</span>
+          <span>${it.qty_ordered} ${escapePrintHtml(khUnit(it.sale_unit || it.base_unit || ""))} × ${escapePrintHtml(fmt(it.unit_price_usd))}</span>
           <strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong>
         </div>
       </div>
@@ -224,21 +369,20 @@ export function printDepotPosReceipt(
     <div class="pos-rc">
       <div class="c">
         <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-        <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.phone)}</div>
-        <div class="sub">${escapePrintHtml(info.address)}</div>
+        <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
       </div>
       <div class="hr"></div>
-      <div class="row"><span>លេខ៖ <strong>#${escapePrintHtml(order.id)}</strong></span><span>${escapePrintHtml(formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"))}</span></div>
+      <div class="row"><span>លេខ៖ <strong>#${escapePrintHtml(order.id)}</strong></span><span>${escapePrintHtml(formatKhmerDateTime(order.created_at || new Date().toISOString()))}</span></div>
       <div class="row"><span>អតិថិជន៖ ${escapePrintHtml(order.customer_name || "អតិថិជនទូទៅ")}</span></div>
       <div class="hr"></div>
       ${rowsHtml}
       <div class="hr"></div>
       ${Number(order.discount_usd || 0) > 0 ? `<div class="row"><span>បញ្ចុះតម្លៃ</span><span>-${escapePrintHtml(fmt(order.discount_usd))}</span></div>` : ""}
       ${Number(order.delivery_fee_usd || 0) > 0 ? `<div class="row"><span>ថ្លៃដឹកជញ្ជូន</span><span>${escapePrintHtml(fmt(order.delivery_fee_usd))}</span></div>` : ""}
-      <div class="row big"><span>សរុប (USD)</span><span>${escapePrintHtml(fmt(totalUsd))}</span></div>
-      <div class="row"><span>សរុប (KHR)</span><strong>${escapePrintHtml(fmtKHR(totalUsd, rate))}</strong></div>
+      <div class="row big"><span>សរុបជាដុល្លារ</span><span>${escapePrintHtml(fmt(totalUsd))}</span></div>
+      <div class="row"><span>សរុបជារៀល</span><strong>${escapePrintHtml(fmtKHR(totalUsd, rate))}</strong></div>
       <div class="row"><span>បានបង់ (${order.payment_method === "bank" ? "KHQR" : order.payment_method === "credit" ? "ជំពាក់" : "សាច់ប្រាក់"})</span><span>${escapePrintHtml(fmt(paidUsd))}</span></div>
-      ${balanceUsd > 0.009 ? `<div class="row"><strong>នៅខ្វះ (Due)</strong><strong>${escapePrintHtml(fmt(balanceUsd))}</strong></div>` : ""}
+      ${balanceUsd > 0.009 ? `<div class="row"><strong>នៅជំពាក់</strong><strong>${escapePrintHtml(fmt(balanceUsd))} (${escapePrintHtml(fmtKHR(balanceUsd, rate))})</strong></div>` : ""}
       ${changeUsd > 0.004 ? `<div class="row"><span>ប្រាក់អាប់</span><strong>${escapePrintHtml(fmt(changeUsd))} (${Math.round(changeKhr).toLocaleString()}៛)</strong></div>` : ""}
       <div class="hr"></div>
       <div class="foot">${escapePrintHtml(info.footer)}</div>
@@ -246,6 +390,7 @@ export function printDepotPosReceipt(
   `;
 
   printHtmlIsolated({
+    docTitle: `បង្កាន់ដៃលក់ #${order.id}`,
     pageCss: `@page { size: ${paperWidthMm}mm auto; margin: 2mm; }`,
     bodyCss: receiptCss,
     html,
@@ -333,11 +478,11 @@ export function printDriverPickList(
         <td class="center"><span class="check-box"></span></td>
         <td class="center">${i + 1}</td>
         <td>
-          <strong style="font-size:12.5px;">${escapePrintHtml(it.name || "")}</strong>
+          <strong style="font-size:12.5px;">${escapePrintHtml(khName(it.name || ""))}</strong>
           ${it.spec ? `<div class="sub">${escapePrintHtml(it.spec)}</div>` : ""}
         </td>
         <td class="num" style="font-size:13px;"><strong>${it.qty_ordered ?? 0}</strong></td>
-        <td class="center"><strong>${escapePrintHtml(it.sale_unit || it.base_unit || "")}</strong></td>
+        <td class="center"><strong>${escapePrintHtml(khUnit(it.sale_unit || it.base_unit || ""))}</strong></td>
         ${!hidePrices ? `<td class="num">${escapePrintHtml(fmt(it.line_total_usd))}</td>` : ""}
       </tr>
     `,
@@ -349,12 +494,12 @@ export function printDriverPickList(
       <div class="head">
         <div>
           <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-          <div class="sub">${escapePrintHtml(info.nameEn)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
-          <div class="doc-title">ប័ណ្ណរៀបទំនិញដឹកជញ្ជូន / DRIVER PICK-LIST</div>
-          <div class="doc-code">#${escapePrintHtml(order.id)}</div>
-          <div class="sub" style="text-align:right;">${escapePrintHtml(formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"))}</div>
+          <div class="doc-title">ប័ណ្ណរៀបទំនិញដឹកជញ្ជូន</div>
+          <div class="doc-code">លេខ៖ #${escapePrintHtml(order.id)}</div>
+          <div class="sub" style="text-align:right;">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatKhmerDateTime(order.created_at || new Date().toISOString()))}</div>
         </div>
       </div>
 
@@ -362,11 +507,11 @@ export function printDriverPickList(
         <div>
           <div><strong>អតិថិជន / មេជាង៖</strong> ${escapePrintHtml(order.customer_name || "អតិថិជនទូទៅ")}</div>
           ${order.customer_phone ? `<div><strong>ទូរស័ព្ទអតិថិជន៖</strong> <strong>${escapePrintHtml(order.customer_phone)}</strong></div>` : ""}
-          <div><strong>ទីតាំងដឹកជញ្ជូន៖</strong> ${escapePrintHtml(order.site_location || "-")}</div>
+          <div><strong>ទីតាំងដឹកជញ្ជូន៖</strong> ${escapePrintHtml(order.site_location || "យកនៅដេប៉ូផ្ទាល់")}</div>
         </div>
         <div>
-          <div><strong>អ្នកដឹកជញ្ជូន (Driver)៖</strong> ${escapePrintHtml(driverName || "-")}</div>
-          <div><strong>រថយន្ត / ផ្លាកលេខ៖</strong> ${escapePrintHtml(vehicleInfo || "-")}</div>
+          <div><strong>អ្នកដឹកជញ្ជូន៖</strong> ${escapePrintHtml(driverName || "—")}</div>
+          <div><strong>រថយន្ត / ផ្លាកលេខ៖</strong> ${escapePrintHtml(vehicleInfo || "—")}</div>
           <div><strong>ចំនួនមុខទំនិញ៖</strong> <strong>${items.length} មុខ</strong></div>
         </div>
       </div>
@@ -388,11 +533,11 @@ export function printDriverPickList(
       ${
         showCod && balUsd > 0.009
           ? `<div class="note-box" style="border-color:#b91c1c;background:#fef2f2;color:#991b1b;">
-               <strong>💵 ប្រាក់ត្រូវប្រមូលពីអតិថិជន (COD)៖ ${escapePrintHtml(fmt(balUsd))} (${escapePrintHtml(fmtKHR(balUsd, rate))})</strong>
+               <strong>ប្រាក់ត្រូវប្រមូលពីអតិថិជន (COD)៖ ${escapePrintHtml(fmt(balUsd))} (${escapePrintHtml(fmtKHR(balUsd, rate))})</strong>
              </div>`
           : showCod
             ? `<div class="note-box" style="border-color:#047857;background:#ecfdf5;color:#065f46;">
-                 <strong>✅ អតិថិជនបានទូទាត់ប្រាក់រួចរាល់ — មិនបាច់យកប្រាក់ទេ (Paid Full)</strong>
+                 <strong>អតិថិជនបានទូទាត់ប្រាក់រួចរាល់ — មិនបាច់យកប្រាក់ទេ</strong>
                </div>`
             : ""
       }
@@ -403,9 +548,9 @@ export function printDriverPickList(
       }
 
       <div class="sigs">
-        <div><div class="sig-line">អ្នករៀបទំនិញ (Loader)</div></div>
-        <div><div class="sig-line">អ្នកដឹកជញ្ជូន (Driver)</div></div>
-        <div><div class="sig-line">អតិថិជនទទួល (Receiver)</div></div>
+        <div><div class="sig-line">អ្នករៀបទំនិញ</div></div>
+        <div><div class="sig-line">អ្នកដឹកជញ្ជូន</div></div>
+        <div><div class="sig-line">អតិថិជនទទួលទំនិញ</div></div>
       </div>
     </div>
   `;
@@ -414,6 +559,7 @@ export function printDriverPickList(
     pageCss: "@page { size: A5 portrait; margin: 6mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `ប័ណ្ណរៀបទំនិញ-${order.id}`,
   });
 }
 
@@ -446,7 +592,6 @@ export async function shareOrDownloadDriverPickListImage(
   const boldFont = '700 22px "Noto Sans Khmer", system-ui, -apple-system, sans-serif';
   const subFont = '500 17px "Noto Sans Khmer", system-ui, -apple-system, sans-serif';
 
-  // Estimate height cleanly
   const rowH = 54;
   const noteLines = driverNote || order.notes ? 1 : 0;
   const H = 370 + Math.max(1, items.length) * rowH + (showCod ? 86 : 20) + noteLines * 56 + 70;
@@ -457,37 +602,34 @@ export async function shareOrDownloadDriverPickListImage(
   const ctx = canvas.getContext("2d");
   ctx.scale(2, 2);
 
-  // Clean white card canvas
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
 
-  // Dark slate header band
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(0, 0, W, 114);
   ctx.fillStyle = "#d97706";
   ctx.fillRect(0, 114, W, 5);
 
   ctx.fillStyle = "#ffffff";
-  ctx.font = '800 26px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(info.nameKm, PAD, 48);
+  ctx.font = '800 25px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 48, 430);
   ctx.fillStyle = "#cbd5e1";
-  ctx.font = '600 16px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(`ប័ណ្ណរៀបទំនិញសម្រាប់អ្នកដឹក (DRIVER PICK-LIST) • ${info.phone}`, PAD, 82);
+  ctx.font = '600 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`ប័ណ្ណរៀបទំនិញសម្រាប់អ្នកដឹក • ទូរស័ព្ទ៖ ${info.phone}`, PAD, 82, 430);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#fbbf24";
-  ctx.font = "800 20px ui-monospace, monospace";
+  ctx.font = "800 19px ui-monospace, monospace";
   ctx.fillText(`#${order.id}`, W - PAD, 48);
   ctx.fillStyle = "#94a3b8";
-  ctx.font = '600 15px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"),
+    formatKhmerDateTime(order.created_at || new Date().toISOString()),
     W - PAD,
     82,
   );
   ctx.textAlign = "left";
 
-  // Customer & Driver Meta Box
   let y = 142;
   ctx.fillStyle = "#f8fafc";
   ctx.strokeStyle = "#e2e8f0";
@@ -509,19 +651,18 @@ export async function shareOrDownloadDriverPickListImage(
   ctx.fillStyle = "#334155";
   ctx.font = subFont;
   ctx.fillText(
-    `📍 ទីតាំង៖ ${order.site_location || "យកនៅដេប៉ូផ្ទាល់"}`,
+    `ទីតាំងដឹក៖ ${order.site_location || "យកនៅដេប៉ូផ្ទាល់"}`,
     PAD + 18,
     y + 70,
     W - PAD * 2 - 36,
   );
   ctx.fillText(
-    `🚚 អ្នកដឹក៖ ${driverName || "—"}   |   រថយន្ត៖ ${vehicleInfo || "—"}   |   សរុប ${items.length} មុខ`,
+    `អ្នកដឹក៖ ${driverName || "—"}   |   រថយន្ត៖ ${vehicleInfo || "—"}   |   សរុប ${items.length} មុខ`,
     PAD + 18,
     y + 106,
     W - PAD * 2 - 36,
   );
 
-  // Table header
   y += 156;
   ctx.fillStyle = "#f1f5f9";
   ctx.fillRect(PAD, y, W - PAD * 2, 42);
@@ -533,7 +674,6 @@ export async function shareOrDownloadDriverPickListImage(
   ctx.textAlign = "left";
   y += 42;
 
-  // Items Checklist
   items.forEach((it, idx) => {
     if (idx % 2 === 1) {
       ctx.fillStyle = "#fafafa";
@@ -546,22 +686,19 @@ export async function shareOrDownloadDriverPickListImage(
     ctx.lineTo(W - PAD, y + rowH);
     ctx.stroke();
 
-    // Checkbox square
     ctx.strokeStyle = "#0f172a";
     ctx.lineWidth = 2;
     ctx.strokeRect(PAD + 14, y + 17, 18, 18);
 
-    // Item name
     ctx.fillStyle = "#0f172a";
     ctx.font = lineFont;
-    const label = `${idx + 1}. ${it.name || ""}${it.spec ? ` (${it.spec})` : ""}`;
+    const label = `${idx + 1}. ${khName(it.name || "")}${it.spec ? ` (${it.spec})` : ""}`;
     ctx.fillText(label, PAD + 46, y + 34, W - PAD * 2 - 235);
 
-    // Qty + Unit on right
     ctx.textAlign = "right";
     ctx.fillStyle = "#0f172a";
     ctx.font = boldFont;
-    const qtyText = `${it.qty_ordered ?? 0} ${it.sale_unit || it.base_unit || ""}`;
+    const qtyText = `${it.qty_ordered ?? 0} ${khUnit(it.sale_unit || it.base_unit || "")}`;
     ctx.fillText(
       hidePrices ? qtyText : `${qtyText} • ${fmt(it.line_total_usd)}`,
       W - PAD - 14,
@@ -571,7 +708,6 @@ export async function shareOrDownloadDriverPickListImage(
     y += rowH;
   });
 
-  // COD Banner
   y += 18;
   if (showCod) {
     const hasCod = balUsd > 0.009;
@@ -587,8 +723,8 @@ export async function shareOrDownloadDriverPickListImage(
     ctx.font = boldFont;
     ctx.fillText(
       hasCod
-        ? `💵 ប្រាក់ត្រូវប្រមូល (COD)៖ ${fmt(balUsd)} (${fmtKHR(balUsd, rate)})`
-        : "✅ អតិថិជនបានទូទាត់ពេញរួចរាល់ — មិនបាច់យកប្រាក់ទេ",
+        ? `ប្រាក់ត្រូវប្រមូល (COD)៖ ${fmt(balUsd)} (${fmtKHR(balUsd, rate)})`
+        : "អតិថិជនបានទូទាត់ពេញរួចរាល់ — មិនបាច់យកប្រាក់ទេ",
       PAD + 18,
       y + 37,
       W - PAD * 2 - 36,
@@ -596,20 +732,18 @@ export async function shareOrDownloadDriverPickListImage(
     y += 74;
   }
 
-  // Note line
   const fullNote = [driverNote, order.notes].filter(Boolean).join(" • ");
   if (fullNote) {
     ctx.fillStyle = "#475569";
     ctx.font = subFont;
-    ctx.fillText(`📝 ចំណាំ៖ ${fullNote}`, PAD + 4, y + 22, W - PAD * 2 - 8);
+    ctx.fillText(`កំណត់ចំណាំ៖ ${fullNote}`, PAD + 4, y + 22, W - PAD * 2 - 8);
     y += 42;
   }
 
-  // Footer
   ctx.fillStyle = "#94a3b8";
   ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.textAlign = "center";
-  ctx.fillText(`${info.nameKm} • ${info.address} • ${info.phone}`, W / 2, H - 22);
+  ctx.fillText(`${info.nameKm} • ${info.address} • ទូរស័ព្ទ៖ ${info.phone}`, W / 2, H - 22);
   ctx.textAlign = "left";
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -620,7 +754,7 @@ export async function shareOrDownloadDriverPickListImage(
     const file = new File([blob], fileName, { type: "image/png" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        title: `${info.nameEn} — #${order.id}`,
+        title: `${info.nameKm} — #${order.id}`,
         text: `ប័ណ្ណរៀបទំនិញ #${order.id} — ${order.customer_name || ""}`,
         files: [file],
       });
@@ -712,7 +846,15 @@ async function buildQrCanvasForInvoice(khqrCfg, { amountUsd, billNumber, custome
  * Generates a crisp Customer Invoice or Quotation PNG image (with embedded ABA/Bakong KHQR
  * whenever a balance is due!) and shares via native mobile Share Sheet or downloads on desktop.
  */
-export async function shareOrDownloadDepotOrderImage(order, { depotSettings = null } = {}) {
+export async function shareOrDownloadDepotOrderImage(
+  order,
+  {
+    depotSettings = null,
+    accruedInterestUsd = 0,
+    interestRuleLabel = "",
+    dueDate = "",
+  } = {},
+) {
   if (!order || typeof document === "undefined") return { shared: false, downloaded: false };
   const info = getHeaderInfo(depotSettings);
   const isQuote = order.doc_type === "quotation";
@@ -720,9 +862,15 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
   const totalUsd = round2(Number(order.total_usd || 0));
   const paidUsd = round2(Number(order.paid_usd || 0));
   const balanceUsd = round2(Math.max(0, totalUsd - paidUsd));
+  const isCreditDoc = !isQuote && balanceUsd > 0.009;
+  const interestInfo = isCreditDoc
+    ? resolveOrderInterestInfo(order, { accruedInterestUsd, interestRuleLabel, dueDate })
+    : { accruedInterestUsd: 0, interestRuleLabel: "", dueDate: "" };
+  const grandDueUsd = round2(balanceUsd + interestInfo.accruedInterestUsd);
+  const hasInterest = interestInfo.accruedInterestUsd > 0.009;
   const rate = getRuntimeExchangeRate();
 
-  const qrAmountUsd = isQuote ? totalUsd : balanceUsd;
+  const qrAmountUsd = isQuote ? totalUsd : grandDueUsd;
   const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
   const qrAsset =
     qrAmountUsd > 0.009
@@ -734,12 +882,33 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
         })
       : null;
 
+  const docHeaderTitle = isQuote
+    ? "សម្រង់តម្លៃសម្ភារៈ"
+    : isCreditDoc
+      ? "វិក្កយបត្រលក់ជំពាក់"
+      : "វិក្កយបត្រលក់ទំនិញ";
+  const statusLabel = isQuote
+    ? "សម្រង់តម្លៃ"
+    : balanceUsd <= 0.009
+      ? "បានទូទាត់ពេញ ១០០%"
+      : paidUsd > 0.009
+        ? "បានកក់ / បង់ខ្លះ"
+        : "ទិញជំពាក់";
+
   const W = 780;
   const PAD = 34;
   const rowH = 50;
   const hasNote = Boolean(order.notes);
-  const bottomBlockH = qrAsset ? 248 : 190;
-  const H = 355 + Math.max(1, items.length) * rowH + bottomBlockH + (hasNote ? 48 : 0) + 56;
+  const showBankLine = Boolean(info.bankAccountText && (isQuote || balanceUsd > 0.009));
+  const extraInterestH = hasInterest ? 78 : 0;
+  const bottomBlockH = Math.max(qrAsset ? 248 : 196, 198 + extraInterestH);
+  const H =
+    372 +
+    Math.max(1, items.length) * rowH +
+    bottomBlockH +
+    (showBankLine ? 46 : 0) +
+    (hasNote ? 44 : 0) +
+    60;
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -747,52 +916,51 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
   const ctx = canvas.getContext("2d");
   ctx.scale(2, 2);
 
-  // Clean White Paper Background
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
 
-  // Executive Dark Slate Header + Subtle Warm Amber Bar
+  // Executive Dark Slate Header + Warm Gold Accent Bar
   ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, W, 118);
+  ctx.fillRect(0, 0, W, 122);
   ctx.fillStyle = "#d97706";
-  ctx.fillRect(0, 118, W, 5);
+  ctx.fillRect(0, 122, W, 5);
 
   ctx.fillStyle = "#ffffff";
-  ctx.font = '800 25px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(info.nameKm, PAD, 48, 455);
+  ctx.font = '800 24px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 46, 445);
   ctx.fillStyle = "#cbd5e1";
-  ctx.font = '600 15px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 76, 455);
-  ctx.fillText(`📞 ${info.phone}`, PAD, 100, 455);
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`អាសយដ្ឋាន៖ ${info.address}`, PAD, 76, 445);
+  ctx.fillText(`ទូរស័ព្ទ៖ ${info.phone}`, PAD, 102, 445);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#fbbf24";
   ctx.font = '800 20px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(isQuote ? "សម្រង់តម្លៃ" : "វិក្កយបត្រលក់", W - PAD, 46);
+  ctx.fillText(docHeaderTitle, W - PAD, 46);
   ctx.fillStyle = "#ffffff";
-  ctx.font = "700 17px ui-monospace, monospace";
-  ctx.fillText(`#${order.id}`, W - PAD, 75);
+  ctx.font = "700 16px ui-monospace, monospace";
+  ctx.fillText(`លេខ #${order.id}`, W - PAD, 75);
   ctx.fillStyle = "#94a3b8";
-  ctx.font = '500 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '500 13.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    formatCambodiaDateTime(order.created_at || new Date().toISOString(), "en"),
+    formatKhmerDateTime(order.created_at || new Date().toISOString()),
     W - PAD,
-    100,
+    102,
   );
   ctx.textAlign = "left";
 
-  // Customer & Site Info Box
-  let y = 144;
+  // Customer & Site Info Box (Cambodian Depot Standard)
+  let y = 148;
   ctx.fillStyle = "#f8fafc";
   ctx.strokeStyle = "#e2e8f0";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(PAD, y, W - PAD * 2, 104, 14);
+  ctx.roundRect(PAD, y, W - PAD * 2, 114, 14);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = "#0f172a";
-  ctx.font = '700 19px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '700 18.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
     `អតិថិជន៖ ${order.customer_name || "អតិថិជនទូទៅ"}${order.customer_phone ? `  •  ${order.customer_phone}` : ""}`,
     PAD + 18,
@@ -800,36 +968,38 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     W - PAD * 2 - 36,
   );
   ctx.fillStyle = "#475569";
-  ctx.font = '500 16px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '500 15.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    `📍 ទីតាំង៖ ${order.site_location || "យកនៅដេប៉ូផ្ទាល់"}`,
+    `ទីតាំង / ការដ្ឋាន៖ ${order.site_location || "យកនៅដេប៉ូផ្ទាល់"}`,
     PAD + 18,
     y + 66,
     W - PAD * 2 - 36,
   );
   ctx.fillStyle = "#64748b";
-  ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(
-    `កម្រិតតម្លៃ៖ ${order.price_tier === "contractor" ? "តម្លៃមេជាង" : "តម្លៃលក់រាយ"}  •  អត្រាប្តូរប្រាក់ 1$ = ${rate.toLocaleString()}៛`,
-    PAD + 18,
-    y + 92,
-  );
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  const metaParts = [
+    `ស្ថានភាព៖ ${statusLabel}`,
+    `កម្រិតតម្លៃ៖ ${order.price_tier === "contractor" ? "តម្លៃមេជាង" : "តម្លៃលក់រាយ"}`,
+    interestInfo.dueDate ? `ថ្ងៃសន្យាសង៖ ${interestInfo.dueDate}` : null,
+    `អត្រា 1$ = ${rate.toLocaleString()}៛`,
+  ].filter(Boolean);
+  ctx.fillText(metaParts.join("  •  "), PAD + 18, y + 96, W - PAD * 2 - 36);
 
   // Table Header
-  y += 126;
+  y += 136;
   ctx.fillStyle = "#f1f5f9";
   ctx.fillRect(PAD, y, W - PAD * 2, 40);
   ctx.fillStyle = "#475569";
   ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText("ល.រ   បរិយាយមុខសម្ភារៈ", PAD + 14, y + 26);
   ctx.textAlign = "right";
-  ctx.fillText("ចំនួន", W - PAD - 200, y + 26);
-  ctx.fillText("តម្លៃរាយ", W - PAD - 108, y + 26);
+  ctx.fillText("ចំនួន", W - PAD - 210, y + 26);
+  ctx.fillText("តម្លៃរាយ", W - PAD - 112, y + 26);
   ctx.fillText("សរុប", W - PAD - 14, y + 26);
   ctx.textAlign = "left";
   y += 40;
 
-  // Items Rows
+  // Items Rows (Pure Khmer names & units)
   items.forEach((it, idx) => {
     if (idx % 2 === 1) {
       ctx.fillStyle = "#fafafa";
@@ -843,23 +1013,27 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     ctx.stroke();
 
     ctx.fillStyle = "#0f172a";
-    ctx.font = '600 17px "Noto Sans Khmer", system-ui, sans-serif';
-    const itemTitle = `${idx + 1}. ${it.name || ""}${it.spec ? ` (${it.spec})` : ""}`;
-    ctx.fillText(itemTitle, PAD + 14, y + 31, W - PAD * 2 - 295);
+    ctx.font = '600 16.5px "Noto Sans Khmer", system-ui, sans-serif';
+    const itemTitle = `${idx + 1}. ${khName(it.name || "")}${it.spec ? ` (${it.spec})` : ""}`;
+    ctx.fillText(itemTitle, PAD + 14, y + 31, W - PAD * 2 - 305);
 
     ctx.textAlign = "right";
     ctx.fillStyle = "#334155";
-    ctx.font = '600 16px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(`${it.qty_ordered ?? 0} ${it.sale_unit || it.base_unit || ""}`, W - PAD - 200, y + 31);
-    ctx.fillText(fmt(it.unit_price_usd), W - PAD - 108, y + 31);
+    ctx.font = '600 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `${it.qty_ordered ?? 0} ${khUnit(it.sale_unit || it.base_unit || "")}`,
+      W - PAD - 210,
+      y + 31,
+    );
+    ctx.fillText(fmt(it.unit_price_usd), W - PAD - 112, y + 31);
     ctx.fillStyle = "#0f172a";
-    ctx.font = '700 17px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.font = '700 16.5px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(fmt(it.line_total_usd), W - PAD - 14, y + 31);
     ctx.textAlign = "left";
     y += rowH;
   });
 
-  // Bottom Split: Left = KHQR Card (or Paid Stamp), Right = Financial Totals
+  // Bottom Split: Left = KHQR Card (or Paid Stamp), Right = Financial Totals + Accrued Interest
   y += 22;
   const leftW = 248;
   if (qrAsset) {
@@ -867,17 +1041,16 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     ctx.strokeStyle = "#cbd5e1";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(PAD, y, leftW, 224, 14);
+    ctx.roundRect(PAD, y, leftW, 226, 14);
     ctx.fill();
     ctx.stroke();
 
-    // KHQR red bar
     ctx.fillStyle = "#E1232E";
     ctx.beginPath();
     ctx.roundRect(PAD, y, leftW, 34, [14, 14, 0, 0]);
     ctx.fill();
     ctx.fillStyle = "#ffffff";
-    ctx.font = "800 15px system-ui, sans-serif";
+    ctx.font = "800 14.5px system-ui, sans-serif";
     ctx.fillText("KHQR • ABA / Bakong", PAD + 14, y + 23);
 
     ctx.drawImage(qrAsset.canvas, PAD + (leftW - 146) / 2, y + 42, 146, 146);
@@ -888,7 +1061,7 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     ctx.fillText(
       `ស្កេនបង់៖ ${fmt(qrAmountUsd)}`,
       PAD + leftW / 2,
-      y + 209,
+      y + 210,
     );
     ctx.textAlign = "left";
   } else if (!isQuote && balanceUsd <= 0.009) {
@@ -896,87 +1069,138 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     ctx.strokeStyle = "#10b981";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(PAD, y, leftW, 92, 14);
+    ctx.roundRect(PAD, y, leftW, 96, 14);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = "#047857";
     ctx.font = '800 18px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("✅ បានទូទាត់ពេញ", PAD + 18, y + 40);
+    ctx.fillText("បានទូទាត់ពេញ ១០០%", PAD + 18, y + 42);
     ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("PAID IN FULL • សូមអរគុណ!", PAD + 18, y + 68);
+    ctx.fillText("សូមអរគុណសម្រាប់ការគាំទ្រ!", PAD + 18, y + 70);
   }
 
-  // Right Totals Column
-  const totX = PAD + leftW + 26;
+  // Right Totals Column (Pure Khmer)
+  const totX = PAD + leftW + 24;
   const totW = W - PAD - totX;
   let ty = y + 24;
   const drawTotalRow = (label, val, opts = {}) => {
     ctx.fillStyle = opts.labelColor || "#475569";
     ctx.font = opts.bold
-      ? '800 20px "Noto Sans Khmer", system-ui, sans-serif'
-      : '600 16px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(label, totX, ty);
+      ? '800 18px "Noto Sans Khmer", system-ui, sans-serif'
+      : '600 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(label, totX, ty, totW - 115);
     ctx.textAlign = "right";
     ctx.fillStyle = opts.valColor || "#0f172a";
     ctx.font = opts.bold
-      ? '800 22px "Noto Sans Khmer", system-ui, sans-serif'
-      : '700 17px "Noto Sans Khmer", system-ui, sans-serif';
+      ? '800 20px "Noto Sans Khmer", system-ui, sans-serif'
+      : '700 16px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(val, totX + totW, ty);
     ctx.textAlign = "left";
-    ty += opts.gap || 30;
+    ty += opts.gap || 28;
   };
 
-  drawTotalRow("សរុបទំនិញ (Subtotal)", fmt(order.subtotal_usd));
+  drawTotalRow("សរុបទំនិញ", fmt(order.subtotal_usd));
   if (Number(order.discount_usd || 0) > 0) {
-    drawTotalRow("បញ្ចុះតម្លៃ (Discount)", `-${fmt(order.discount_usd)}`);
+    drawTotalRow("បញ្ចុះតម្លៃ", `-${fmt(order.discount_usd)}`);
   }
   if (Number(order.delivery_fee_usd || 0) > 0) {
-    drawTotalRow("ថ្លៃដឹកជញ្ជូន (Delivery)", fmt(order.delivery_fee_usd));
+    drawTotalRow("ថ្លៃដឹកជញ្ជូន", fmt(order.delivery_fee_usd));
   }
 
   ctx.strokeStyle = "#0f172a";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(totX, ty - 14);
-  ctx.lineTo(totX + totW, ty - 14);
+  ctx.moveTo(totX, ty - 13);
+  ctx.lineTo(totX + totW, ty - 13);
   ctx.stroke();
-  ty += 12;
+  ty += 10;
 
-  drawTotalRow("សរុបរួម (USD)", fmt(totalUsd), { bold: true, gap: 28 });
-  drawTotalRow("សរុបជារៀល (KHR)", fmtKHR(totalUsd, rate), {
+  drawTotalRow("សរុបទឹកប្រាក់", fmt(totalUsd), { bold: true, gap: 26 });
+  drawTotalRow("គិតជារៀល", fmtKHR(totalUsd, rate), {
     labelColor: "#64748b",
     valColor: "#334155",
-    gap: 32,
+    gap: 28,
   });
 
   if (!isQuote) {
-    drawTotalRow("បានបង់ / កក់ (Paid)", fmt(paidUsd), {
+    drawTotalRow("បានបង់ / កក់", fmt(paidUsd), {
       valColor: "#047857",
-      gap: 28,
+      gap: 26,
     });
     if (balanceUsd > 0.009) {
-      drawTotalRow("នៅខ្វះ (Balance Due)", `${fmt(balanceUsd)}`, {
-        bold: true,
-        labelColor: "#b91c1c",
-        valColor: "#b91c1c",
-        gap: 28,
-      });
+      drawTotalRow(
+        hasInterest ? "បំណុលប្រាក់ដើមនៅខ្វះ" : "នៅខ្វះសរុប",
+        fmt(balanceUsd),
+        {
+          bold: !hasInterest,
+          labelColor: hasInterest ? "#475569" : "#b91c1c",
+          valColor: "#b91c1c",
+          gap: 26,
+        },
+      );
+      if (hasInterest) {
+        drawTotalRow(
+          `ការប្រាក់កើតឡើង${interestInfo.interestRuleLabel ? ` (${interestInfo.interestRuleLabel})` : ""}`,
+          `+${fmt(interestInfo.accruedInterestUsd)}`,
+          {
+            labelColor: "#b45309",
+            valColor: "#b45309",
+            gap: 26,
+          },
+        );
+        ctx.strokeStyle = "#fca5a5";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(totX, ty - 13);
+        ctx.lineTo(totX + totW, ty - 13);
+        ctx.stroke();
+        ty += 8;
+        drawTotalRow("សរុបត្រូវសង (រួមការប្រាក់)", fmt(grandDueUsd), {
+          bold: true,
+          labelColor: "#b91c1c",
+          valColor: "#b91c1c",
+          gap: 24,
+        });
+        drawTotalRow("គិតជារៀលសរុប", fmtKHR(grandDueUsd, rate), {
+          labelColor: "#64748b",
+          valColor: "#334155",
+          gap: 22,
+        });
+      }
     }
   }
 
   y += bottomBlockH;
+  if (showBankLine) {
+    ctx.fillStyle = "#f8fafc";
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(PAD, y - 16, W - PAD * 2, 38, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `គណនីធនាគារ៖ ${info.bankAccountText}`,
+      PAD + 14,
+      y + 8,
+      W - PAD * 2 - 28,
+    );
+    y += 42;
+  }
   if (hasNote) {
     ctx.fillStyle = "#475569";
-    ctx.font = '500 15px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(`📝 កំណត់ចំណាំ៖ ${order.notes}`, PAD, y, W - PAD * 2);
+    ctx.font = '500 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`កំណត់ចំណាំ៖ ${order.notes}`, PAD, y, W - PAD * 2);
   }
 
   // Footer
   ctx.fillStyle = "#94a3b8";
-  ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.textAlign = "center";
-  ctx.fillText(info.footer, W / 2, H - 22, W - PAD * 2);
+  ctx.fillText(`${info.nameKm} • ទូរស័ព្ទ៖ ${info.phone} • ${info.footer}`, W / 2, H - 22, W - PAD * 2);
   ctx.textAlign = "left";
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -987,8 +1211,8 @@ export async function shareOrDownloadDepotOrderImage(order, { depotSettings = nu
     const file = new File([blob], fileName, { type: "image/png" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        title: `${info.nameEn} — #${order.id}`,
-        text: `${isQuote ? "សម្រង់តម្លៃ" : "វិក្កយបត្រ"} #${order.id} • ${fmt(totalUsd)}`,
+        title: `${info.nameKm} — #${order.id}`,
+        text: `${docHeaderTitle} #${order.id} • ${fmt(hasInterest ? grandDueUsd : totalUsd)}`,
         files: [file],
       });
       return { shared: true, downloaded: false };
@@ -1040,22 +1264,38 @@ export function printDepotDeliverySlip(delivery, order, { hidePrices = true } = 
 export function printContractorStatement(customer, orders = [], summary = {}, depotSettings = null) {
   if (!customer) return;
   const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const cid = String(customer.id ?? "");
   const activeOrders = (orders || []).filter(
     (o) =>
       o.doc_type === "invoice" &&
       o.status !== "voided" &&
-      Number(o.customer_id) === Number(customer.id),
+      (!cid || String(o.customer_id ?? "") === cid),
   );
+  const balanceUsd = round2(Number(summary.balanceDueUsd || 0));
+  const accruedInterestUsd = round2(Number(summary.accruedInterestUsd || 0));
+  const totalPayableUsd = round2(
+    Number(summary.totalPayableWithInterestUsd ?? balanceUsd + accruedInterestUsd),
+  );
+  const hasInterest = accruedInterestUsd > 0.009;
 
   const rowsHtml = activeOrders
     .map((o, idx) => {
       const bal = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+      const itemBrief = (Array.isArray(o.items) ? o.items : [])
+        .map((it) => khName(it.name || ""))
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(", ");
       return `
         <tr>
           <td class="center">${idx + 1}</td>
           <td style="font-family:monospace;">${escapePrintHtml(o.id)}</td>
-          <td>${escapePrintHtml(formatCambodiaDateTime(o.created_at, "en"))}</td>
-          <td>${escapePrintHtml(o.site_location || "-")}</td>
+          <td>${escapePrintHtml(formatKhmerDateTime(o.created_at, false))}</td>
+          <td>
+            ${itemBrief ? `<div><strong>${escapePrintHtml(itemBrief.slice(0, 68))}</strong></div>` : ""}
+            ${o.site_location ? `<div class="sub">${escapePrintHtml(o.site_location)}</div>` : ""}
+          </td>
           <td class="num">${escapePrintHtml(fmt(o.total_usd))}</td>
           <td class="num">${escapePrintHtml(fmt(o.paid_usd))}</td>
           <td class="num"><strong>${escapePrintHtml(fmt(bal))}</strong></td>
@@ -1068,23 +1308,25 @@ export function printContractorStatement(customer, orders = [], summary = {}, de
     <div class="doc">
       <div class="head">
         <div>
-          <div class="brand">${escapePrintHtml(info.nameKm)} (${escapePrintHtml(info.nameEn)})</div>
+          <div class="brand">${escapePrintHtml(info.nameKm)}</div>
           <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
-          <div class="doc-title">តារាងសរុបបំណុល / STATEMENT</div>
-          <div class="sub" style="text-align:right;">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+          <div class="doc-title">តារាងសង្ខេបបំណុលអតិថិជន</div>
+          <div class="sub" style="text-align:right;">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatKhmerDateTime(new Date().toISOString()))}</div>
         </div>
       </div>
 
       <div class="meta-grid">
         <div>
-          <div><strong>មេជាង / អតិថិជន៖</strong> ${escapePrintHtml(customer.name)}</div>
+          <div><strong>អតិថិជន / មេជាង៖</strong> ${escapePrintHtml(customer.name)}</div>
           ${customer.phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(customer.phone)}</div>` : ""}
+          ${summary.guarantorName ? `<div><strong>អ្នកធានា៖</strong> ${escapePrintHtml(summary.guarantorName)}</div>` : ""}
         </div>
         <div>
-          <div><strong>ការដ្ឋាន៖</strong> ${escapePrintHtml(customer.site_location || "-")}</div>
-          <div><strong>វិក្កយបត្រសរុប៖</strong> ${activeOrders.length}</div>
+          <div><strong>អាសយដ្ឋាន / ការដ្ឋាន៖</strong> ${escapePrintHtml(customer.site_location || "—")}</div>
+          <div><strong>ចំនួនវិក្កយបត្រ៖</strong> ${activeOrders.length} ប័ណ្ណ</div>
+          ${summary.nextDueDate ? `<div><strong>ថ្ងៃសន្យាសង៖</strong> ${escapePrintHtml(summary.nextDueDate)}</div>` : ""}
         </div>
       </div>
 
@@ -1092,9 +1334,9 @@ export function printContractorStatement(customer, orders = [], summary = {}, de
         <thead>
           <tr>
             <th class="center" style="width:28px;">ល.រ</th>
-            <th>លេខវិក្កយបត្រ</th>
+            <th>លេខកូដ</th>
             <th>កាលបរិច្ឆេទ</th>
-            <th>ការដ្ឋាន</th>
+            <th>បរិយាយសម្ភារៈ / ទីតាំង</th>
             <th class="num">សរុប</th>
             <th class="num">បានបង់</th>
             <th class="num">នៅជំពាក់</th>
@@ -1104,16 +1346,28 @@ export function printContractorStatement(customer, orders = [], summary = {}, de
       </table>
 
       <div class="totals">
-        <div class="t-row"><span>សរុបវិក្កយបត្រទាំងអស់៖</span><span>${escapePrintHtml(fmt(summary.totalBilledUsd || 0))}</span></div>
+        <div class="t-row"><span>សរុបទិញជំពាក់ទាំងអស់៖</span><span>${escapePrintHtml(fmt(summary.totalBilledUsd || 0))}</span></div>
         <div class="t-row"><span>បានទូទាត់សរុប៖</span><span>${escapePrintHtml(fmt(summary.totalPaidUsd || 0))}</span></div>
-        <div class="t-row due"><span>នៅជំពាក់សរុប (USD)៖</span><span>${escapePrintHtml(fmt(summary.balanceDueUsd || 0))}</span></div>
-        <div class="t-row"><span>សរុបជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(summary.balanceDueUsd || 0))}</strong></div>
+        <div class="t-row ${hasInterest ? "" : "due"}"><span>${hasInterest ? "បំណុលប្រាក់ដើមនៅសល់៖" : "នៅជំពាក់សរុប៖"}</span><span>${escapePrintHtml(fmt(balanceUsd))}</span></div>
+        ${
+          hasInterest
+            ? `<div class="t-row" style="color:#b45309;font-weight:700;"><span>ការប្រាក់កើតឡើង${summary.interestRuleLabel ? ` (${escapePrintHtml(summary.interestRuleLabel)})` : ""}៖</span><span>+${escapePrintHtml(fmt(accruedInterestUsd))}</span></div>
+               <div class="t-row due"><span>សរុបត្រូវសង (ដើម + ការប្រាក់)៖</span><span>${escapePrintHtml(fmt(totalPayableUsd))}</span></div>`
+            : ""
+        }
+        <div class="t-row"><span>គិតជារៀល៖</span><strong>${escapePrintHtml(fmtKHR(totalPayableUsd, rate))}</strong></div>
       </div>
+
+      ${
+        info.bankAccountText && totalPayableUsd > 0.009
+          ? `<div class="note-box" style="border-style:solid;border-color:#cbd5e1;background:#f8fafc;color:#0f172a;"><strong>គណនីធនាគារសម្រាប់ផ្ទេរប្រាក់៖</strong> ${escapePrintHtml(info.bankAccountText)}</div>`
+          : ""
+      }
 
       <div class="sigs">
         <div><div class="sig-line">គណនេយ្យដេប៉ូ</div></div>
         <div></div>
-        <div><div class="sig-line">អ្នកបញ្ជាក់ / មេជាង</div></div>
+        <div><div class="sig-line">អ្នកបញ្ជាក់ / អតិថិជន</div></div>
       </div>
     </div>
   `;
@@ -1122,6 +1376,7 @@ export function printContractorStatement(customer, orders = [], summary = {}, de
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `តារាងបំណុល-${customer.name || ""}`,
   });
 }
 
@@ -1152,7 +1407,7 @@ export function formatDepotOrderTelegram(order, depotSettings = null) {
   lines.push("");
   items.slice(0, 25).forEach((it) => {
     lines.push(
-      `  • ${escTg(it.name)} × <b>${it.qty_ordered} ${escTg(it.sale_unit || it.base_unit || "")}</b> (${fmt(it.line_total_usd)})`,
+      `  • ${escTg(khName(it.name))} × <b>${it.qty_ordered} ${escTg(khUnit(it.sale_unit || it.base_unit || ""))}</b> (${fmt(it.line_total_usd)})`,
     );
   });
   if (items.length > 25) lines.push(`  • ...និង ${items.length - 25} មុខទៀត`);
@@ -1168,6 +1423,89 @@ export function formatDepotOrderTelegram(order, depotSettings = null) {
       lines.push(`💳 នៅខ្វះ៖ <b>${fmt(balUsd)}</b> (${fmtKHR(balUsd)})`);
     }
   }
+  return lines.join("\n");
+}
+
+/**
+ * Formats a clean pure-Khmer itemized Invoice / Quotation / Credit summary text
+ * ready for 1-tap copy into Messenger, Telegram, or SMS (great on slow mobile data!).
+ */
+export function formatDepotOrderPlainText(
+  order,
+  { depotSettings = null, accruedInterestUsd = 0, interestRuleLabel = "", dueDate = "" } = {},
+) {
+  if (!order) return "";
+  const info = getHeaderInfo(depotSettings);
+  const isQuote = order.doc_type === "quotation";
+  const items = Array.isArray(order.items) ? order.items : [];
+  const totalUsd = round2(Number(order.total_usd || 0));
+  const paidUsd = round2(Number(order.paid_usd || 0));
+  const balUsd = round2(Math.max(0, totalUsd - paidUsd));
+  const isCreditDoc = !isQuote && balUsd > 0.009;
+  const interestInfo = isCreditDoc
+    ? resolveOrderInterestInfo(order, { accruedInterestUsd, interestRuleLabel, dueDate })
+    : { accruedInterestUsd: 0, interestRuleLabel: "", dueDate: "" };
+  const grandDueUsd = round2(balUsd + interestInfo.accruedInterestUsd);
+  const rate = getRuntimeExchangeRate();
+
+  const headerTitle = isQuote
+    ? "សម្រង់តម្លៃសម្ភារៈសំណង់"
+    : isCreditDoc
+      ? "វិក្កយបត្រលក់ជំពាក់"
+      : "វិក្កយបត្រលក់ទំនិញ";
+
+  const lines = [
+    `${info.nameKm}`,
+    `${headerTitle} • លេខ #${order.id}`,
+    `កាលបរិច្ឆេទ៖ ${formatKhmerDateTime(order.created_at || new Date().toISOString())}`,
+    `ទូរស័ព្ទដេប៉ូ៖ ${info.phone}`,
+    `--------------------------------`,
+    `អតិថិជន៖ ${order.customer_name || "អតិថិជនទូទៅ"}${order.customer_phone ? ` (${order.customer_phone})` : ""}`,
+  ];
+  if (order.site_location) lines.push(`ទីតាំង៖ ${order.site_location}`);
+  lines.push(`--------------------------------`);
+
+  items.forEach((it, idx) => {
+    const qty = it.qty_ordered ?? 0;
+    const unit = khUnit(it.sale_unit || it.base_unit || "");
+    lines.push(
+      `${idx + 1}. ${khName(it.name || "")} × ${qty} ${unit} = ${fmt(it.line_total_usd)}`,
+    );
+  });
+
+  lines.push(`--------------------------------`);
+  if (Number(order.discount_usd || 0) > 0) {
+    lines.push(`បញ្ចុះតម្លៃ៖ -${fmt(order.discount_usd)}`);
+  }
+  if (Number(order.delivery_fee_usd || 0) > 0) {
+    lines.push(`ថ្លៃដឹកជញ្ជូន៖ ${fmt(order.delivery_fee_usd)}`);
+  }
+  lines.push(`សរុបទឹកប្រាក់៖ ${fmt(totalUsd)} (${fmtKHR(totalUsd, rate)})`);
+
+  if (!isQuote) {
+    lines.push(`បានបង់ / កក់៖ ${fmt(paidUsd)}`);
+    if (balUsd > 0.009) {
+      lines.push(
+        `${interestInfo.accruedInterestUsd > 0.009 ? "បំណុលប្រាក់ដើមនៅខ្វះ" : "នៅខ្វះសរុប"}៖ ${fmt(balUsd)} (${fmtKHR(balUsd, rate)})`,
+      );
+      if (interestInfo.accruedInterestUsd > 0.009) {
+        lines.push(
+          `ការប្រាក់កើតឡើង${interestInfo.interestRuleLabel ? ` (${interestInfo.interestRuleLabel})` : ""}៖ +${fmt(interestInfo.accruedInterestUsd)}`,
+        );
+        lines.push(`សរុបត្រូវសង (ដើម + ការប្រាក់)៖ ${fmt(grandDueUsd)} (${fmtKHR(grandDueUsd, rate)})`);
+      }
+      if (interestInfo.dueDate) {
+        lines.push(`ថ្ងៃសន្យាសង៖ ${interestInfo.dueDate}`);
+      }
+    } else {
+      lines.push(`ស្ថានភាព៖ បានទូទាត់ពេញ ១០០%`);
+    }
+  }
+
+  if (info.bankAccountText && (isQuote || balUsd > 0.009)) {
+    lines.push(`គណនីធនាគារ៖ ${info.bankAccountText}`);
+  }
+  lines.push(`${info.footer}`);
   return lines.join("\n");
 }
 
@@ -1294,23 +1632,29 @@ export async function shareOrDownloadContractorStatementImage(
   }
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
+  const cid = String(customer.id ?? "");
   const custOrders = (orders || [])
     .filter(
       (o) =>
         o.doc_type === "invoice" &&
         o.status !== "voided" &&
-        Number(o.customer_id) === Number(customer.id),
+        (!cid || String(o.customer_id ?? "") === cid),
     )
     .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
 
   const visibleOrders = custOrders.slice(0, 14);
   const balanceUsd = round2(Number(summary.balanceDueUsd || 0));
+  const accruedInterestUsd = round2(Number(summary.accruedInterestUsd || 0));
+  const hasInterest = accruedInterestUsd > 0.009;
+  const grandPayableUsd = round2(
+    Number(summary.totalPayableWithInterestUsd ?? balanceUsd + accruedInterestUsd),
+  );
   const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
   const qrAsset =
-    balanceUsd > 0.009
+    grandPayableUsd > 0.009
       ? await buildQrCanvasForInvoice(khqrCfg, {
-          amountUsd: balanceUsd,
-          billNumber: `STMT-${customer.id}`,
+          amountUsd: grandPayableUsd,
+          billNumber: `STMT-${String(customer.id || "DEBT").slice(0, 14)}`,
           customerName: customer.name || "",
           depotPhone: info.phone,
         })
@@ -1318,9 +1662,11 @@ export async function shareOrDownloadContractorStatementImage(
 
   const W = 780;
   const PAD = 34;
-  const rowH = 44;
-  const bottomBlockH = qrAsset ? 248 : 165;
-  const H = 350 + Math.max(1, visibleOrders.length) * rowH + bottomBlockH + 60;
+  const rowH = 54;
+  const showBankLine = Boolean(info.bankAccountText && grandPayableUsd > 0.009);
+  const summaryBoxH = hasInterest ? Math.max(qrAsset ? 236 : 228, 228) : qrAsset ? 210 : 156;
+  const bottomBlockH = summaryBoxH + 26 + (showBankLine ? 48 : 0);
+  const H = 362 + Math.max(1, visibleOrders.length) * rowH + bottomBlockH + 62;
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -1332,46 +1678,46 @@ export async function shareOrDownloadContractorStatementImage(
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
 
-  // Monochrome Slate Header + Subtle Warm Amber Bar
+  // Executive Dark Slate Header + Warm Gold Stripe
   ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, W, 114);
+  ctx.fillRect(0, 0, W, 118);
   ctx.fillStyle = "#d97706";
-  ctx.fillRect(0, 114, W, 5);
+  ctx.fillRect(0, 118, W, 5);
 
   ctx.fillStyle = "#ffffff";
   ctx.font = '800 24px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(info.nameKm, PAD, 46, 450);
+  ctx.fillText(info.nameKm, PAD, 46, 445);
   ctx.fillStyle = "#cbd5e1";
   ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 450);
-  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 450);
+  ctx.fillText(`អាសយដ្ឋាន៖ ${info.address}`, PAD, 75, 445);
+  ctx.fillText(`ទូរស័ព្ទ៖ ${info.phone}`, PAD, 100, 445);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#fbbf24";
   ctx.font = '800 19px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText("តារាងសរុបបំណុលការដ្ឋាន", W - PAD, 46);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText("CONTRACTOR STATEMENT", W - PAD, 72);
+  ctx.fillText("តារាងសង្ខេបបំណុលអតិថិជន", W - PAD, 46);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("សៀវភៅជំពាក់គ្រឿងសំណង់", W - PAD, 74);
   ctx.fillStyle = "#94a3b8";
-  ctx.font = '500 13.5px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(formatCambodiaDateTime(new Date().toISOString(), "en"), W - PAD, 98);
+  ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(formatKhmerDateTime(new Date().toISOString()), W - PAD, 100);
   ctx.textAlign = "left";
 
-  // Contractor Info Card
-  let y = 140;
+  // Debtor / Contractor Info Card
+  let y = 144;
   ctx.fillStyle = "#f8fafc";
   ctx.strokeStyle = "#e2e8f0";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(PAD, y, W - PAD * 2, 102, 14);
+  ctx.roundRect(PAD, y, W - PAD * 2, 110, 14);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = "#0f172a";
   ctx.font = '800 19px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    `មេជាង / អតិថិជន៖ ${customer.name || ""}${customer.phone ? `  •  ${customer.phone}` : ""}`,
+    `អតិថិជន / កូនបំណុល៖ ${customer.name || ""}${customer.phone ? `  •  ${customer.phone}` : ""}`,
     PAD + 18,
     y + 34,
     W - PAD * 2 - 36,
@@ -1379,25 +1725,28 @@ export async function shareOrDownloadContractorStatementImage(
   ctx.fillStyle = "#475569";
   ctx.font = '500 15px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    `📍 ការដ្ឋាន៖ ${customer.site_location || "—"}`,
+    `អាសយដ្ឋាន / ការដ្ឋាន៖ ${customer.site_location || "—"}`,
     PAD + 18,
     y + 66,
     W - PAD * 2 - 36,
   );
-  ctx.fillText(
-    `🧾 វិក្កយបត្រសរុប៖ ${summary.ordersCount || custOrders.length}   •   នៅជំពាក់៖ ${summary.unpaidCount || 0} វិក្កយបត្រ`,
-    PAD + 18,
-    y + 90,
-    W - PAD * 2 - 36,
-  );
+  const subParts = [
+    `ប័ណ្ណសរុប៖ ${summary.ordersCount || custOrders.length}`,
+    `នៅជំពាក់៖ ${summary.unpaidCount || 0} ប័ណ្ណ`,
+    summary.nextDueDate ? `ថ្ងៃសន្យាសង៖ ${summary.nextDueDate}` : null,
+    summary.guarantorName ? `អ្នកធានា៖ ${summary.guarantorName}` : null,
+  ].filter(Boolean);
+  ctx.fillStyle = "#64748b";
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(subParts.join("  •  "), PAD + 18, y + 94, W - PAD * 2 - 36);
 
   // Table Header
-  y += 126;
+  y += 132;
   ctx.fillStyle = "#f1f5f9";
   ctx.fillRect(PAD, y, W - PAD * 2, 40);
   ctx.fillStyle = "#475569";
   ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText("លេខវិក្កយបត្រ / កាលបរិច្ឆេទ", PAD + 14, y + 26);
+  ctx.fillText("លេខកូដ / បរិយាយ & កាលបរិច្ឆេទ", PAD + 14, y + 26);
   ctx.textAlign = "right";
   ctx.fillText("សរុប", W - PAD - 220, y + 26);
   ctx.fillText("បានបង់", W - PAD - 115, y + 26);
@@ -1408,7 +1757,7 @@ export async function shareOrDownloadContractorStatementImage(
   if (visibleOrders.length === 0) {
     ctx.fillStyle = "#94a3b8";
     ctx.font = '500 15px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("មិនទាន់មានវិក្កយបត្រទេ", PAD + 14, y + 28);
+    ctx.fillText("មិនទាន់មានកំណត់ត្រាវិក្កយបត្រទេ", PAD + 14, y + 32);
     y += rowH;
   } else {
     visibleOrders.forEach((o, idx) => {
@@ -1426,77 +1775,114 @@ export async function shareOrDownloadContractorStatementImage(
       const t = round2(Number(o.total_usd || 0));
       const p = round2(Number(o.paid_usd || 0));
       const bal = round2(Math.max(0, t - p));
+      const firstItem = (Array.isArray(o.items) ? o.items : [])
+        .map((it) => khName(it.name || ""))
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(", ");
 
       ctx.fillStyle = "#0f172a";
-      ctx.font = "700 14px ui-monospace, monospace";
-      ctx.fillText(o.id || "", PAD + 14, y + 20);
+      ctx.font = '700 13.5px "Noto Sans Khmer", ui-monospace, monospace';
+      ctx.fillText(
+        `${o.id || ""}${firstItem ? ` • ${firstItem}` : ""}`,
+        PAD + 14,
+        y + 22,
+        W - PAD * 2 - 315,
+      );
       ctx.fillStyle = "#64748b";
       ctx.font = '500 12.5px "Noto Sans Khmer", system-ui, sans-serif';
       ctx.fillText(
-        formatCambodiaDateTime(o.created_at || "", "en"),
+        formatKhmerDateTime(o.created_at || "", false),
         PAD + 14,
-        y + 37,
+        y + 42,
+        W - PAD * 2 - 315,
       );
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#0f172a";
       ctx.font = "700 14.5px system-ui, sans-serif";
-      ctx.fillText(fmt(t), W - PAD - 220, y + 28);
+      ctx.fillText(fmt(t), W - PAD - 220, y + 32);
       ctx.fillStyle = "#059669";
-      ctx.fillText(fmt(p), W - PAD - 115, y + 28);
+      ctx.fillText(fmt(p), W - PAD - 115, y + 32);
       ctx.fillStyle = bal > 0.009 ? "#dc2626" : "#64748b";
-      ctx.fillText(fmt(bal), W - PAD - 14, y + 28);
+      ctx.fillText(fmt(bal), W - PAD - 14, y + 32);
       ctx.textAlign = "left";
       y += rowH;
     });
   }
 
-  // Bottom Totals + Optional Embedded KHQR
+  // Bottom Totals + Accrued Interest + Embedded KHQR
   y += 22;
-  const qrSize = qrAsset ? 186 : 0;
-  const summaryRightW = qrAsset ? W - PAD * 2 - qrSize - 24 : W - PAD * 2;
+  const qrSize = qrAsset ? 190 : 0;
+  const summaryRightW = qrAsset ? W - PAD * 2 - qrSize - 22 : W - PAD * 2;
   const summaryX = PAD;
 
   ctx.fillStyle = "#f8fafc";
-  ctx.strokeStyle = balanceUsd > 0.009 ? "#fecdd3" : "#bbf7d0";
+  ctx.strokeStyle = grandPayableUsd > 0.009 ? "#fecdd3" : "#bbf7d0";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(summaryX, y, summaryRightW, qrAsset ? 210 : 148, 14);
+  ctx.roundRect(summaryX, y, summaryRightW, summaryBoxH, 14);
   ctx.fill();
   ctx.stroke();
 
-  const drawRow = (label, val, rowY, color = "#0f172a", bold = false) => {
-    ctx.fillStyle = "#475569";
-    ctx.font = `${bold ? "800 17px" : "600 15px"} "Noto Sans Khmer", system-ui, sans-serif`;
-    ctx.fillText(label, summaryX + 18, rowY);
+  const drawRow = (label, val, rowY, color = "#0f172a", bold = false, lblColor = "#475569") => {
+    ctx.fillStyle = lblColor;
+    ctx.font = `${bold ? "800 16.5px" : "600 14.5px"} "Noto Sans Khmer", system-ui, sans-serif`;
+    ctx.fillText(label, summaryX + 18, rowY, summaryRightW - 145);
     ctx.textAlign = "right";
     ctx.fillStyle = color;
-    ctx.font = `${bold ? "800 20px" : "700 16px"} system-ui, sans-serif`;
+    ctx.font = `${bold ? "800 19.5px" : "700 15.5px"} system-ui, sans-serif`;
     ctx.fillText(val, summaryX + summaryRightW - 18, rowY);
     ctx.textAlign = "left";
   };
 
-  drawRow("សរុបទិញទាំងអស់", fmt(summary.totalBilledUsd || 0), y + 38);
-  drawRow("បានទូទាត់សរុប", fmt(summary.totalPaidUsd || 0), y + 72, "#059669");
+  let ry = y + 34;
+  drawRow("ឥណពន្ធសរុប (ទិញជំពាក់)", fmt(summary.totalBilledUsd || 0), ry);
+  ry += 30;
+  drawRow("បានទូទាត់សរុប", fmt(summary.totalPaidUsd || 0), ry, "#059669");
+  ry += 30;
+
+  if (hasInterest) {
+    drawRow("បំណុលប្រាក់ដើមនៅសល់", fmt(balanceUsd), ry, "#0f172a");
+    ry += 30;
+    drawRow(
+      `ការប្រាក់កើតឡើង${summary.interestRuleLabel ? ` (${summary.interestRuleLabel})` : ""}`,
+      `+${fmt(accruedInterestUsd)}`,
+      ry,
+      "#b45309",
+      false,
+      "#b45309",
+    );
+    ry += 16;
+  } else {
+    ry -= 12;
+  }
 
   ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(summaryX + 18, y + 90);
-  ctx.lineTo(summaryX + summaryRightW - 18, y + 90);
+  ctx.moveTo(summaryX + 18, ry);
+  ctx.lineTo(summaryX + summaryRightW - 18, ry);
   ctx.stroke();
+  ry += 32;
 
   drawRow(
-    balanceUsd > 0.009 ? "នៅជំពាក់សរុប" : "ស្ថានភាពគណនី",
-    balanceUsd > 0.009 ? fmt(balanceUsd) : "ទូទាត់រួច 100%",
-    y + 124,
-    balanceUsd > 0.009 ? "#dc2626" : "#059669",
+    grandPayableUsd > 0.009
+      ? hasInterest
+        ? "សរុបត្រូវសង (ដើម + ការប្រាក់)"
+        : "នៅជំពាក់សរុប"
+      : "ស្ថានភាពគណនី",
+    grandPayableUsd > 0.009 ? fmt(grandPayableUsd) : "ទូទាត់រួច ១០០%",
+    ry,
+    grandPayableUsd > 0.009 ? "#dc2626" : "#059669",
     true,
+    grandPayableUsd > 0.009 ? "#991b1b" : "#065f46",
   );
-  if (balanceUsd > 0.009) {
+  if (grandPayableUsd > 0.009) {
     ctx.textAlign = "right";
     ctx.fillStyle = "#64748b";
-    ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(`≈ ${fmtKHR(balanceUsd, rate)}`, summaryX + summaryRightW - 18, y + 148);
+    ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`ស្មើនឹង ${fmtKHR(grandPayableUsd, rate)}`, summaryX + summaryRightW - 18, ry + 24);
     ctx.textAlign = "left";
   }
 
@@ -1506,27 +1892,43 @@ export async function shareOrDownloadContractorStatementImage(
     ctx.strokeStyle = "#e2e8f0";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(qrX, y, qrSize, 210, 14);
+    ctx.roundRect(qrX, y, qrSize, summaryBoxH, 14);
     ctx.fill();
     ctx.stroke();
-    ctx.drawImage(qrAsset.canvas, qrX + 11, y + 10, qrSize - 22, qrSize - 22);
+    const imgSide = qrSize - 24;
+    const imgTop = y + Math.max(10, Math.floor((summaryBoxH - imgSide - 34) / 2));
+    ctx.drawImage(qrAsset.canvas, qrX + 12, imgTop, imgSide, imgSide);
     ctx.textAlign = "center";
     ctx.fillStyle = "#0f172a";
     ctx.font = '800 13px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("ស្កេន KHQR ដើម្បីទូទាត់", qrX + qrSize / 2, y + 196);
+    ctx.fillText("ស្កេន KHQR ដើម្បីទូទាត់", qrX + qrSize / 2, y + summaryBoxH - 16);
     ctx.textAlign = "left";
+  }
+
+  if (showBankLine) {
+    const by = y + summaryBoxH + 14;
+    ctx.fillStyle = "#f8fafc";
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(PAD, by, W - PAD * 2, 38, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`គណនីធនាគារ៖ ${info.bankAccountText}`, PAD + 14, by + 24, W - PAD * 2 - 28);
   }
 
   // Footer
   ctx.fillStyle = "#94a3b8";
   ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.textAlign = "center";
-  ctx.fillText(`${info.nameKm} • ${info.phone} • ${info.footer}`, W / 2, H - 22);
+  ctx.fillText(`${info.nameKm} • ទូរស័ព្ទ៖ ${info.phone} • ${info.footer}`, W / 2, H - 22);
   ctx.textAlign = "left";
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return { shared: false, downloaded: false };
-  const safeName = String(customer.name || "contractor")
+  const safeName = String(customer.name || "customer")
     .replace(/[^a-zA-Z0-9\u1780-\u17FF_-]+/g, "-")
     .slice(0, 32);
   const fileName = `statement-${safeName}.png`;
@@ -1535,8 +1937,8 @@ export async function shareOrDownloadContractorStatementImage(
     const file = new File([blob], fileName, { type: "image/png" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        title: `${info.nameEn} — Statement (${customer.name})`,
-        text: `តារាងសរុបបំណុល ${customer.name} — នៅជំពាក់ ${fmt(balanceUsd)}`,
+        title: `${info.nameKm} — តារាងបំណុល (${customer.name})`,
+        text: `តារាងសង្ខេបបំណុល ${customer.name} — សរុបត្រូវសង ${fmt(grandPayableUsd)}`,
         files: [file],
       });
       return { shared: true, downloaded: false };
@@ -1695,6 +2097,7 @@ export function printDepotFinancialReport({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `របាយការណ៍ហិរញ្ញវត្ថុ-${periodLabel || "ដេប៉ូ"}`,
   });
 }
 
@@ -1718,10 +2121,10 @@ export function printDepotReturnSlip({
       <tr>
         <td class="center">${i + 1}</td>
         <td>
-          <strong>${escapePrintHtml(l.name)}</strong>
+          <strong>${escapePrintHtml(khName(l.name))}</strong>
           ${l.spec ? `<div class="sub">${escapePrintHtml(l.spec)}</div>` : ""}
         </td>
-        <td class="num"><strong>${l.qty_returned} ${escapePrintHtml(l.sale_unit)}</strong></td>
+        <td class="num"><strong>${l.qty_returned} ${escapePrintHtml(khUnit(l.sale_unit))}</strong></td>
         <td class="num">${fmt(l.unit_price_usd)}</td>
         <td class="num"><strong>-${fmt(l.credit_usd)}</strong></td>
       </tr>`,
@@ -1733,13 +2136,12 @@ export function printDepotReturnSlip({
       <div class="head">
         <div>
           <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
-          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
-          <div class="doc-title">ប័ណ្ណសងទំនិញចូលឃ្លាំង (RETURN SLIP)</div>
-          <div class="doc-code">REF: #${escapePrintHtml(order.id)}</div>
-          <div class="sub" style="text-align:right">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+          <div class="doc-title">ប័ណ្ណសងទំនិញចូលឃ្លាំង</div>
+          <div class="doc-code">យោងវិក្កយបត្រ៖ #${escapePrintHtml(order.id)}</div>
+          <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatKhmerDateTime(new Date().toISOString()))}</div>
         </div>
       </div>
 
@@ -1749,7 +2151,7 @@ export function printDepotReturnSlip({
           ${order.customer_phone ? `<div><strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(order.customer_phone)}</div>` : ""}
         </div>
         <div>
-          ${order.site_location ? `<div><strong>ការដ្ឋាន៖</strong> ${escapePrintHtml(order.site_location)}</div>` : ""}
+          ${order.site_location ? `<div><strong>ទីតាំង / ការដ្ឋាន៖</strong> ${escapePrintHtml(order.site_location)}</div>` : ""}
           ${reason ? `<div><strong>មូលហេតុ៖</strong> ${escapePrintHtml(reason)}</div>` : ""}
         </div>
       </div>
@@ -1757,11 +2159,11 @@ export function printDepotReturnSlip({
       <table>
         <thead>
           <tr>
-            <th class="center" style="width:28px">#</th>
+            <th class="center" style="width:28px">ល.រ</th>
             <th>ឈ្មោះសម្ភារៈសងចូលឃ្លាំង</th>
             <th class="num">ចំនួនសង</th>
             <th class="num">តម្លៃរាយ</th>
-            <th class="num">ទឹកប្រាក់កាត់/សង</th>
+            <th class="num">ទឹកប្រាក់កាត់ / សង</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -1805,6 +2207,7 @@ export function printDepotReturnSlip({
     pageCss: "@page { size: A5 portrait; margin: 6mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `ប័ណ្ណសងទំនិញ-${order.id}`,
   });
 }
 
@@ -1890,8 +2293,8 @@ export function printDepotPriceList({
   const rate = getRuntimeExchangeRate();
   const tierTitle =
     tier === "contractor"
-      ? "តារាងតម្លៃមេជាង (CONTRACTOR PRICE LIST)"
-      : "តារាងតម្លៃសម្ភារៈសំណង់ (RETAIL PRICE LIST)";
+      ? "តារាងតម្លៃសម្ភារៈសំណង់ (តម្លៃមេជាង)"
+      : "តារាងតម្លៃសម្ភារៈសំណង់ (តម្លៃលក់រាយ)";
 
   const grouped = new Map();
   for (const m of materials) {
@@ -1910,30 +2313,30 @@ export function printDepotPriceList({
           <tr>
             <td class="center" style="width:26px">${idx + 1}</td>
             <td>
-              <strong>${escapePrintHtml(m.name)}</strong>
+              <strong>${escapePrintHtml(khName(m.name))}</strong>
               ${m.spec || m.brand ? `<span class="sub"> (${escapePrintHtml([m.spec, m.brand].filter(Boolean).join(" • "))})</span>` : ""}
               ${secBrief ? `<div class="sub" style="margin-top:2px">${escapePrintHtml(secBrief)}</div>` : ""}
             </td>
-            <td class="center">${escapePrintHtml(m.base_unit || "")}</td>
+            <td class="center">${escapePrintHtml(khUnit(m.base_unit || ""))}</td>
             <td class="num"><strong>${fmt(price)}</strong></td>
             <td class="num">${fmtKHR(price, rate)}</td>
-            ${showStock ? `<td class="num">${m.stock_qty ?? 0} ${escapePrintHtml(m.base_unit || "")}</td>` : ""}
+            ${showStock ? `<td class="num">${m.stock_qty ?? 0} ${escapePrintHtml(khUnit(m.base_unit || ""))}</td>` : ""}
           </tr>`;
       })
       .join("");
 
     sectionsHtml += `
       <h3 style="margin:11px 0 4px;font-size:12px;color:#0f172a;border-left:3px solid #d97706;padding-left:6px">
-        ${escapePrintHtml(cat)} (${list.length})
+        ${escapePrintHtml(cat)} (${list.length} មុខ)
       </h3>
       <table>
         <thead>
           <tr>
-            <th class="center">#</th>
+            <th class="center">ល.រ</th>
             <th>ឈ្មោះសម្ភារៈ & ខ្នាត</th>
             <th class="center">ឯកតា</th>
-            <th class="num">តម្លៃ ($ USD)</th>
-            <th class="num">តម្លៃ (KHR)</th>
+            <th class="num">តម្លៃ (USD)</th>
+            <th class="num">តម្លៃ (រៀល)</th>
             ${showStock ? `<th class="num">ស្តុក</th>` : ""}
           </tr>
         </thead>
@@ -1946,12 +2349,11 @@ export function printDepotPriceList({
       <div class="head">
         <div>
           <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
-          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
           <div class="doc-title">${tierTitle}</div>
-          <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+          <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatKhmerDateTime(new Date().toISOString()))}</div>
           <div class="sub" style="text-align:right">សម្ភារៈសរុប ${materials.length} មុខ</div>
         </div>
       </div>
@@ -1964,6 +2366,7 @@ export function printDepotPriceList({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `តារាងតម្លៃ-${tier === "contractor" ? "មេជាង" : "លក់រាយ"}`,
   });
 }
 
@@ -1983,7 +2386,7 @@ export async function shareOrDownloadDepotPriceListImage({
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
   const visible = materials.slice(0, 32);
-  const tierLabel = tier === "contractor" ? "តម្លៃមេជាង (CONTRACTOR)" : "តម្លៃលក់រាយ (RETAIL)";
+  const tierLabel = tier === "contractor" ? "តម្លៃមេជាង" : "តម្លៃលក់រាយ";
 
   const W = 820;
   const PAD = 32;
@@ -2000,7 +2403,6 @@ export async function shareOrDownloadDepotPriceListImage({
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
 
-  // Executive Dark Slate Header + Warm Amber Accent Line
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(0, 0, W, 114);
   ctx.fillStyle = "#d97706";
@@ -2011,8 +2413,8 @@ export async function shareOrDownloadDepotPriceListImage({
   ctx.fillText(info.nameKm, PAD, 46, 460);
   ctx.fillStyle = "#cbd5e1";
   ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 460);
-  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 460);
+  ctx.fillText(`អាសយដ្ឋាន៖ ${info.address}`, PAD, 74, 460);
+  ctx.fillText(`ទូរស័ព្ទ៖ ${info.phone}`, PAD, 98, 460);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#fbbf24";
@@ -2023,7 +2425,7 @@ export async function shareOrDownloadDepotPriceListImage({
   ctx.fillText(tierLabel, W - PAD, 74);
   ctx.fillStyle = "#94a3b8";
   ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(formatCambodiaDateTime(new Date().toISOString(), "en"), W - PAD, 98);
+  ctx.fillText(formatKhmerDateTime(new Date().toISOString()), W - PAD, 98);
   ctx.textAlign = "left";
 
   // Table Header
@@ -2055,7 +2457,7 @@ export async function shareOrDownloadDepotPriceListImage({
 
     const price = getTierPrice(m, tier);
     const secBrief = showSections ? formatSectionsBrief(m, tier) : "";
-    const title = `${idx + 1}. ${m.name}${m.spec ? ` (${m.spec})` : ""}`;
+    const title = `${idx + 1}. ${khName(m.name)}${m.spec ? ` (${m.spec})` : ""}`;
 
     ctx.fillStyle = "#0f172a";
     ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
@@ -2070,7 +2472,7 @@ export async function shareOrDownloadDepotPriceListImage({
     ctx.textAlign = "right";
     ctx.fillStyle = "#475569";
     ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(m.base_unit || "", W - PAD - 205, y + 27);
+    ctx.fillText(khUnit(m.base_unit || ""), W - PAD - 205, y + 27);
 
     ctx.fillStyle = "#0f172a";
     ctx.font = "800 15.5px system-ui, sans-serif";
@@ -2083,16 +2485,15 @@ export async function shareOrDownloadDepotPriceListImage({
     y += rH;
   });
 
-  // Footer
   ctx.fillStyle = "#64748b";
   ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.textAlign = "center";
   const moreTxt =
     materials.length > visible.length
-      ? ` (បង្ហាញ ${visible.length}/${materials.length} មុខ — ប្រើ Print A4 សម្រាប់បញ្ជីពេញ)`
+      ? ` (បង្ហាញ ${visible.length}/${materials.length} មុខ — ប្រើបោះពុម្ព A4 សម្រាប់បញ្ជីពេញ)`
       : "";
   ctx.fillText(
-    `${info.nameKm} • 📞 ${info.phone}${moreTxt}`,
+    `${info.nameKm} • ទូរស័ព្ទ៖ ${info.phone}${moreTxt}`,
     W / 2,
     H - 26,
   );
@@ -2147,6 +2548,7 @@ export function formatKhmerCreditReminderText(account, depotSettings = null) {
       ? `• ការប្រាក់តាមកិច្ចព្រមព្រៀង៖ ${fmt(account.accruedInterestUsd)} (សរុបរួម៖ ${fmt(account.totalPayableWithInterestUsd)})`
       : null,
     account.nextDueDate ? `• ថ្ងៃសន្យាទូទាត់៖ ${account.nextDueDate}` : null,
+    info.bankAccountText ? `• គណនីធនាគារ៖ ${info.bankAccountText}` : null,
     `សូមអរគុណច្រើនសម្រាប់ការគាំទ្រដេប៉ូយើងខ្ញុំ! អាចវេរតាម ABA/KHQR ឬមកទូទាត់ផ្ទាល់នៅដេប៉ូបាន។`,
   ].filter(Boolean);
   return lines.join("\n");
@@ -2160,15 +2562,21 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
   if (!account) return;
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
+  const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
+  const hasInterest = accruedInterestUsd > 0.009;
+  const totalPayable = round2(
+    Number(account.totalPayableWithInterestUsd ?? Number(account.balanceDueUsd || 0) + accruedInterestUsd),
+  );
+  const intRule = formatKhmerInterestRule(account);
 
   const rowsHtml = (account.ledgerEntries || [])
     .map(
       (ev, i) => `
       <tr>
         <td class="center">${i + 1}</td>
-        <td style="white-space:nowrap">${escapePrintHtml(String(ev.at || "").slice(0, 10))}</td>
+        <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(ev.at, false) || String(ev.at || "").slice(0, 10))}</td>
         <td style="font-family:ui-monospace,monospace;font-size:10px">${escapePrintHtml(ev.refCode || "")}</td>
-        <td>${escapePrintHtml(ev.description || "")}</td>
+        <td>${escapePrintHtml(khName(ev.description || ""))}</td>
         <td class="num" style="color:${ev.debitUsd > 0 ? "#0f172a" : "#94a3b8"}">${ev.debitUsd > 0 ? fmt(ev.debitUsd) : "—"}</td>
         <td class="num" style="color:${ev.creditUsd > 0 ? "#047857" : "#94a3b8"}">${ev.creditUsd > 0 ? fmt(ev.creditUsd) : "—"}</td>
         <td class="num"><strong>${fmt(ev.runningBalanceUsd)}</strong></td>
@@ -2181,13 +2589,11 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
       <div class="head">
         <div>
           <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-          <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
-          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+          <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
           <div class="doc-title">តារាងសៀវភៅបំណុល (ឥណពន្ធ / ឥណទាន)</div>
-          <div class="doc-code">DEBIT / CREDIT RUNNING LEDGER</div>
-          <div class="sub" style="text-align:right">${escapePrintHtml(formatCambodiaDateTime(new Date().toISOString(), "en"))}</div>
+          <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(formatKhmerDateTime(new Date().toISOString()))}</div>
         </div>
       </div>
 
@@ -2207,7 +2613,7 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
       <table>
         <thead>
           <tr>
-            <th class="center" style="width:24px">#</th>
+            <th class="center" style="width:24px">ល.រ</th>
             <th>កាលបរិច្ឆេទ</th>
             <th>លេខកូដ</th>
             <th>បរិយាយ (ទំនិញ / ការសងប្រាក់)</th>
@@ -2222,27 +2628,28 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
       </table>
 
       <div class="totals">
-        <div class="t-row"><span>ឥណពន្ធសរុប (Total Debit)</span><span>${fmt(account.totalDebitUsd)}</span></div>
-        <div class="t-row" style="color:#047857"><span>ឥណទានសរុប (Total Paid)</span><span>-${fmt(account.totalCreditPaidUsd)}</span></div>
+        <div class="t-row"><span>ឥណពន្ធសរុប (ទិញជំពាក់)</span><span>${fmt(account.totalDebitUsd)}</span></div>
+        <div class="t-row" style="color:#047857"><span>ឥណទានសរុប (បានទូទាត់)</span><span>-${fmt(account.totalCreditPaidUsd)}</span></div>
+        <div class="t-row"><span>បំណុលប្រាក់ដើមនៅសល់</span><span>${fmt(account.balanceDueUsd)}</span></div>
         ${
-          account.accruedInterestUsd > 0.009
-            ? `<div class="t-row"><span>ការប្រាក់តាមកិច្ចព្រមព្រៀង</span><span>+${fmt(account.accruedInterestUsd)}</span></div>`
+          hasInterest
+            ? `<div class="t-row" style="color:#b45309;font-weight:700"><span>ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""}</span><span>+${fmt(accruedInterestUsd)}</span></div>`
             : ""
         }
         <div class="t-row due">
-          <span>សមតុល្យនៅជំពាក់សរុប</span>
-          <span>${fmt(account.totalPayableWithInterestUsd ?? account.balanceDueUsd)}</span>
+          <span>${hasInterest ? "សរុបត្រូវសង (ដើម + ការប្រាក់)" : "សមតុល្យនៅជំពាក់សរុប"}</span>
+          <span>${fmt(totalPayable)}</span>
         </div>
         <div class="t-row">
           <span>គិតជារៀល</span>
-          <span>${fmtKHR(account.totalPayableWithInterestUsd ?? account.balanceDueUsd, rate)}</span>
+          <strong>${fmtKHR(totalPayable, rate)}</strong>
         </div>
       </div>
 
       <div class="sigs">
         <div><div class="sig-line">ស្នាមមេដៃ / ហត្ថលេខា កូនបំណុល</div></div>
         <div><div class="sig-line">អ្នកធានា / សាក្សី</div></div>
-        <div><div class="sig-line">ម្ចាស់ដេប៉ូ (${escapePrintHtml(info.nameEn)})</div></div>
+        <div><div class="sig-line">ម្ចាស់ដេប៉ូ (${escapePrintHtml(info.nameKm)})</div></div>
       </div>
       <div class="foot-note">${escapePrintHtml(info.footer)}</div>
     </div>
@@ -2252,28 +2659,33 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `សៀវភៅបំណុល-${account.name || ""}`,
   });
 }
 
 /**
  * Prints a Formal Cambodian Debt Acknowledgment / Repayment Agreement (លិខិតទទួលស្គាល់បំណុល)
- * tailored for long-term 1–5 year construction material credits, with thumbprint boxes.
+ * tailored for long-term 1–5 year construction material credits, with thumbprint boxes & accrued interest.
  */
 export function printDepotDebtAgreement(account, depotSettings = null) {
   if (!account) return;
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
-  const bal = round2(Number(account.totalPayableWithInterestUsd ?? account.balanceDueUsd ?? 0));
-  const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" });
+  const principalUsd = round2(Number(account.balanceDueUsd || 0));
+  const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
+  const hasInterest = accruedInterestUsd > 0.009;
+  const bal = round2(Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd));
+  const intRule = formatKhmerInterestRule(account);
+  const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
 
   const unpaidRows = (account.unpaidOrders || [])
     .map(
       (o, i) => `
       <tr>
         <td class="center">${i + 1}</td>
-        <td>${escapePrintHtml(String(o.created_at || "").slice(0, 10))}</td>
+        <td>${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
         <td style="font-family:ui-monospace,monospace">${escapePrintHtml(o.id)}</td>
-        <td>${escapePrintHtml((o.items || []).map((it) => it.name).join(", ").slice(0, 80))}</td>
+        <td>${escapePrintHtml((o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 90))}</td>
         <td class="num"><strong>${fmt(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)))}</strong></td>
       </tr>`,
     )
@@ -2282,15 +2694,15 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
   const html = `
     <div class="doc">
       <div style="text-align:center;margin-bottom:12px">
-        <div style="font-size:13px;font-weight:800">ព្រះរាជាណាចក្រកម្ពុជា</div>
-        <div style="font-size:11px;font-weight:700;margin-bottom:8px">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
+        <div style="font-size:13.5px;font-weight:800">ព្រះរាជាណាចក្រកម្ពុជា</div>
+        <div style="font-size:11.5px;font-weight:700;margin-bottom:8px">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
         <div style="font-size:16px;font-weight:800;border-top:2px solid #0f172a;border-bottom:2px solid #0f172a;padding:6px 0;margin:4px 0">
           លិខិតទទួលស្គាល់បំណុលទិញគ្រឿងសំណង់
         </div>
-        <div class="sub">DEBT ACKNOWLEDGMENT &amp; REPAYMENT AGREEMENT • ${escapePrintHtml(info.nameKm)}</div>
+        <div class="sub">${escapePrintHtml(info.nameKm)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
       </div>
 
-      <div style="font-size:11.5px;line-height:1.7;margin-bottom:10px">
+      <div style="font-size:11.5px;line-height:1.75;margin-bottom:10px">
         <p style="margin:4px 0">
           ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ <strong>${escapePrintHtml(account.name)}</strong>
           លេខទូរស័ព្ទ <strong>${escapePrintHtml(account.phone || "................................")}</strong>
@@ -2300,8 +2712,15 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
           សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្តថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់ពី <strong>${escapePrintHtml(info.nameKm)}</strong>
           (${escapePrintHtml(info.address)} • ទូរស័ព្ទ ${escapePrintHtml(info.phone)}) នូវទឹកប្រាក់នៅជំពាក់សរុបចំនួន៖
         </p>
-        <div style="margin:8px 0;padding:8px 12px;border:1.5px solid #0f172a;border-radius:6px;background:#f8fafc;text-align:center;font-size:14px;font-weight:800">
-          ${fmt(bal)} USD  (ស្មើនឹង ${fmtKHR(bal, rate)})
+        <div style="margin:8px 0;padding:10px 12px;border:1.5px solid #0f172a;border-radius:6px;background:#f8fafc;text-align:center">
+          <div style="font-size:15px;font-weight:800;color:#b91c1c">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
+          ${
+            hasInterest
+              ? `<div style="font-size:10.5px;color:#475569;margin-top:3px">
+                   រួមមាន៖ ប្រាក់ដើមនៅជំពាក់ <strong>${fmt(principalUsd)}</strong> + ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""} <strong>+${fmt(accruedInterestUsd)}</strong>
+                 </div>`
+              : ""
+          }
         </div>
         <p style="margin:4px 0">
           ខ្ញុំបាទ / នាងខ្ញុំ សូមសន្យាថានឹងទូទាត់ប្រាក់ជំពាក់ខាងលើជូនម្ចាស់ដេប៉ូគ្រប់ចំនួនវិញត្រឹមថ្ងៃទី
@@ -2320,14 +2739,14 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
         unpaidRows
           ? `<div style="font-size:11px;font-weight:800;margin-bottom:4px">បញ្ជីវិក្កយបត្រ / បំណុលដែលនៅជំពាក់៖</div>
              <table>
-               <thead><tr><th class="center">#</th><th>កាលបរិច្ឆេទ</th><th>លេខកូដ</th><th>បរិយាយ</th><th class="num">នៅខ្វះ</th></tr></thead>
+               <thead><tr><th class="center">ល.រ</th><th>កាលបរិច្ឆេទ</th><th>លេខកូដ</th><th>បរិយាយសម្ភារៈ</th><th class="num">នៅខ្វះ</th></tr></thead>
                <tbody>${unpaidRows}</tbody>
              </table>`
           : ""
       }
 
       <div style="text-align:right;margin-top:12px;font-size:11px">
-        ធ្វើនៅខេត្តព្រៃវែង ថ្ងៃទី ${escapePrintHtml(todayStr)}
+        ធ្វើនៅខេត្តព្រៃវែង ${escapePrintHtml(todayKh)}
       </div>
 
       <div class="sigs" style="margin-top:14px">
@@ -2354,7 +2773,279 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
     pageCss: "@page { size: A4 portrait; margin: 10mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `លិខិតទទួលស្គាល់បំណុល-${account.name || ""}`,
   });
+}
+
+/**
+ * Generates a crisp high-DPI Pure-Khmer Cambodian Thumbprint Debt Agreement PNG
+ * so smartphone / iOS PWA users can 1-tap share, save, or print the official agreement cleanly!
+ */
+export async function shareOrDownloadDebtAgreementImage(account, depotSettings = null) {
+  if (!account || typeof document === "undefined") {
+    return { shared: false, downloaded: false };
+  }
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const principalUsd = round2(Number(account.balanceDueUsd || 0));
+  const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
+  const hasInterest = accruedInterestUsd > 0.009;
+  const totalPayable = round2(
+    Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd),
+  );
+  const intRule = formatKhmerInterestRule(account);
+  const unpaidOrders = (account.unpaidOrders || []).slice(0, 8);
+  const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
+
+  const W = 800;
+  const PAD = 40;
+  const rowH = 42;
+  const tableH = unpaidOrders.length > 0 ? 74 + unpaidOrders.length * rowH : 0;
+  const H = 740 + tableH + (hasInterest ? 34 : 0);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W * 2;
+  canvas.height = H * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
+
+  // Clean Official Paper Canvas
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(16, 16, W - 32, H - 32);
+
+  // Kingdom of Cambodia Official Header
+  let y = 58;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '800 21px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("ព្រះរាជាណាចក្រកម្ពុជា", W / 2, y);
+  y += 28;
+  ctx.font = '700 17px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("ជាតិ  សាសនា  ព្រះមហាក្សត្រ", W / 2, y);
+  y += 22;
+
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(PAD, y);
+  ctx.lineTo(W - PAD, y);
+  ctx.stroke();
+
+  y += 34;
+  ctx.font = '800 23px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("លិខិតទទួលស្គាល់បំណុលទិញគ្រឿងសំណង់", W / 2, y);
+  y += 26;
+  ctx.fillStyle = "#475569";
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`${info.nameKm} • ${info.address} • ទូរស័ព្ទ៖ ${info.phone}`, W / 2, y);
+  y += 16;
+
+  ctx.beginPath();
+  ctx.moveTo(PAD, y);
+  ctx.lineTo(W - PAD, y);
+  ctx.stroke();
+  ctx.textAlign = "left";
+
+  // Debtor Information Block
+  y += 30;
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '600 16.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ៖ ${account.name || "—"}   •   ទូរស័ព្ទ៖ ${account.phone || ".................."}`,
+    PAD,
+    y,
+    W - PAD * 2,
+  );
+  y += 30;
+  ctx.fillStyle = "#334155";
+  ctx.font = '500 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `អាសយដ្ឋាន៖ ${account.siteLocation || "................................................................"}`,
+    PAD,
+    y,
+    W - PAD * 2,
+  );
+  y += 30;
+  ctx.fillText(
+    `សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្តថា ពិតជាបានទិញជំពាក់គ្រឿងសំណង់ពី ${info.nameKm} សរុបចំនួន៖`,
+    PAD,
+    y,
+    W - PAD * 2,
+  );
+
+  // Highlighted Debt Total Box (Principal + Accrued Interest)
+  y += 20;
+  const boxH = hasInterest ? 104 : 74;
+  ctx.fillStyle = "#fef2f2";
+  ctx.strokeStyle = "#b91c1c";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, boxH, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#b91c1c";
+  ctx.font = '900 24px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `${fmt(totalPayable)}  (ស្មើនឹង ${fmtKHR(totalPayable, rate)})`,
+    W / 2,
+    y + 42,
+    W - PAD * 2 - 24,
+  );
+  if (hasInterest) {
+    ctx.fillStyle = "#92400e";
+    ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `ប្រាក់ដើមនៅជំពាក់៖ ${fmt(principalUsd)}   +   ការប្រាក់កើតឡើង${intRule ? ` (${intRule})` : ""}៖ +${fmt(accruedInterestUsd)}`,
+      W / 2,
+      y + 78,
+      W - PAD * 2 - 24,
+    );
+  }
+  ctx.textAlign = "left";
+  y += boxH + 28;
+
+  // Promise & Guarantor Terms
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '500 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `ថ្ងៃសន្យាសងប្រាក់៖ ${account.nextDueDate || "........ / ........ / 20........"}${account.repaymentNote ? `   •   លក្ខខណ្ឌ៖ ${account.repaymentNote}` : ""}`,
+    PAD,
+    y,
+    W - PAD * 2,
+  );
+  y += 28;
+  ctx.fillText(
+    account.guarantorName
+      ? `អ្នកធានាទទួលខុសត្រូវរួមគ្នា៖ ${account.guarantorName}${account.guarantorPhone ? ` (${account.guarantorPhone})` : ""}`
+      : "ដើម្បីជាសក្ខីភាព ខ្ញុំបាទ/នាងខ្ញុំ សូមផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាងចំពោះមុខច្បាប់។",
+    PAD,
+    y,
+    W - PAD * 2,
+  );
+  y += 26;
+
+  // Unpaid Entries Table
+  if (unpaidOrders.length > 0) {
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("បញ្ជីវិក្កយបត្រ / បំណុលដែលនៅជំពាក់៖", PAD, y + 12);
+    y += 24;
+
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(PAD, y, W - PAD * 2, 36);
+    ctx.fillStyle = "#475569";
+    ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText("ល.រ   លេខកូដ / បរិយាយសម្ភារៈ", PAD + 10, y + 23);
+    ctx.textAlign = "right";
+    ctx.fillText("កាលបរិច្ឆេទ", W - PAD - 125, y + 23);
+    ctx.fillText("នៅខ្វះ", W - PAD - 10, y + 23);
+    ctx.textAlign = "left";
+    y += 36;
+
+    unpaidOrders.forEach((o, idx) => {
+      const rem = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+      const desc = (o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ");
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(PAD, y + rowH);
+      ctx.lineTo(W - PAD, y + rowH);
+      ctx.stroke();
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        `${idx + 1}. ${o.id}${desc ? ` • ${desc}` : ""}`,
+        PAD + 10,
+        y + 26,
+        W - PAD * 2 - 260,
+      );
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#64748b";
+      ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10),
+        W - PAD - 125,
+        y + 26,
+      );
+      ctx.fillStyle = "#b91c1c";
+      ctx.font = "800 14.5px system-ui, sans-serif";
+      ctx.fillText(fmt(rem), W - PAD - 10, y + 26);
+      ctx.textAlign = "left";
+      y += rowH;
+    });
+  }
+
+  // Date & 3 Official Thumbprint Boxes
+  y += 34;
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#334155";
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`, W - PAD, y);
+  ctx.textAlign = "left";
+
+  y += 28;
+  const colW = (W - PAD * 2) / 3;
+  const cols = [
+    { title: "ស្នាមមេដៃស្តាំ កូនបំណុល", sub: account.name || "—" },
+    { title: "ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី", sub: account.guarantorName || "........................" },
+    { title: "ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)", sub: info.nameKm },
+  ];
+  cols.forEach((col, i) => {
+    const cx = PAD + colW * i + colW / 2;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(col.title, cx, y);
+
+    ctx.strokeStyle = "#64748b";
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx - 44, y + 14, 88, 96);
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "#334155";
+    ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(col.sub, cx, y + 132, colW - 16);
+  });
+  ctx.textAlign = "left";
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return { shared: false, downloaded: false };
+  const safeName = String(account.name || "debtor")
+    .replace(/[^a-zA-Z0-9\u1780-\u17FF_-]+/g, "-")
+    .slice(0, 32);
+  const fileName = `debt-agreement-${safeName}.png`;
+
+  try {
+    const file = new File([blob], fileName, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `លិខិតទទួលស្គាល់បំណុល — ${account.name}`,
+        text: `លិខិតទទួលស្គាល់បំណុល ${account.name} • ${fmt(totalPayable)}`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return { shared: false, downloaded: false };
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { shared: false, downloaded: true };
 }
 
 
@@ -2379,9 +3070,9 @@ export function printDepotCreditPaymentReceipt(
   const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
   const isSettled = remBal <= 0.009;
   const receiptId = receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`;
-  const dateLabel = formatCambodiaDateTime(receipt.paidAt || new Date().toISOString(), "en");
+  const dateLabel = formatKhmerDateTime(receipt.paidAt || new Date().toISOString());
   const methodLabel =
-    receipt.paymentMethod === "bank" ? "ABA / Bakong KHQR" : "សាច់ប្រាក់ (Cash)";
+    receipt.paymentMethod === "bank" ? "ABA / Bakong KHQR" : "សាច់ប្រាក់";
   const allocs = Array.isArray(receipt.allocations) ? receipt.allocations : [];
 
   if (paper === "A5") {
@@ -2402,13 +3093,12 @@ export function printDepotCreditPaymentReceipt(
         <div class="head">
           <div>
             <div class="brand">${escapePrintHtml(info.nameKm)}</div>
-            <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
-            <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+            <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
           </div>
           <div>
             <div class="doc-title">បង្កាន់ដៃទទួលប្រាក់សងបំណុល</div>
-            <div class="doc-code">#${escapePrintHtml(receiptId)}</div>
-            <div class="sub" style="text-align:right">${escapePrintHtml(dateLabel)}</div>
+            <div class="doc-code">លេខ៖ #${escapePrintHtml(receiptId)}</div>
+            <div class="sub" style="text-align:right">កាលបរិច្ឆេទ៖ ${escapePrintHtml(dateLabel)}</div>
           </div>
         </div>
 
@@ -2429,8 +3119,8 @@ export function printDepotCreditPaymentReceipt(
             ? `<table>
                 <thead>
                   <tr>
-                    <th class="center" style="width:28px">#</th>
-                    <th>លេខកូដបំណុល / វិក្កយបត្រ (FIFO)</th>
+                    <th class="center" style="width:28px">ល.រ</th>
+                    <th>លេខកូដបំណុល / វិក្កយបត្រ</th>
                     <th class="num">ទឹកប្រាក់កាត់សង</th>
                     <th class="num">នៅសល់ក្រោយបង់</th>
                   </tr>
@@ -2443,10 +3133,10 @@ export function printDepotCreditPaymentReceipt(
         <div class="totals">
           <div class="t-row"><span>សមតុល្យជំពាក់មុនបង់</span><span>${fmt(prevBal)}</span></div>
           <div class="t-row bold" style="color:#047857"><span>ប្រាក់បានបង់លើកនេះ</span><span>-${fmt(paidUsd)}</span></div>
-          <div class="t-row"><span>គិតជារៀល (Paid KHR)</span><span>${fmtKHR(paidUsd, rate)}</span></div>
+          <div class="t-row"><span>គិតជារៀល</span><span>${fmtKHR(paidUsd, rate)}</span></div>
           <div class="t-row ${isSettled ? "bold" : "due"}" style="${isSettled ? "color:#047857" : ""}">
             <span>${isSettled ? "ស្ថានភាពបំណុល" : "សមតុល្យនៅជំពាក់ថ្មី"}</span>
-            <span>${isSettled ? "សងដាច់ 100% ✓" : fmt(remBal)}</span>
+            <span>${isSettled ? "សងដាច់ ១០០% ✓" : fmt(remBal)}</span>
           </div>
           ${!isSettled ? `<div class="t-row"><span>នៅខ្វះជារៀល</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
         </div>
@@ -2454,7 +3144,7 @@ export function printDepotCreditPaymentReceipt(
         <div class="sigs">
           <div><div class="sig-line">អ្នកប្រគល់ប្រាក់ (អតិថិជន)</div></div>
           <div></div>
-          <div><div class="sig-line">អ្នកទទួលប្រាក់ (${escapePrintHtml(info.nameEn)})</div></div>
+          <div><div class="sig-line">អ្នកទទួលប្រាក់ (${escapePrintHtml(info.nameKm)})</div></div>
         </div>
         <div class="foot-note">${escapePrintHtml(info.footer)}</div>
       </div>
@@ -2464,6 +3154,7 @@ export function printDepotCreditPaymentReceipt(
       pageCss: "@page { size: A5 landscape; margin: 7mm; }",
       bodyCss: BASE_DOC_CSS,
       html,
+      docTitle: `បង្កាន់ដៃសងបំណុល-${receiptId}`,
     });
     return;
   }
@@ -2490,17 +3181,17 @@ export function printDepotCreditPaymentReceipt(
   const html = `
     <div class="rcpt">
       <div class="c b" style="font-size:14px">${escapePrintHtml(info.nameKm)}</div>
-      <div class="c" style="font-size:10px">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.phone)}</div>
+      <div class="c" style="font-size:10px">ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
       <div class="hr"></div>
       <div class="c b" style="font-size:12.5px">បង្កាន់ដៃទទួលប្រាក់សងបំណុល</div>
-      <div class="c" style="font-size:10px">DEBT PAYMENT RECEIPT • #${escapePrintHtml(receiptId)}</div>
+      <div class="c" style="font-size:10px">លេខ៖ #${escapePrintHtml(receiptId)}</div>
       <div class="hr"></div>
       <div class="row"><span>កាលបរិច្ឆេទ៖</span><span>${escapePrintHtml(dateLabel)}</span></div>
       <div class="row"><span>អតិថិជន៖</span><span class="b">${escapePrintHtml(receipt.customerName || "")}</span></div>
       ${receipt.customerPhone ? `<div class="row"><span>ទូរស័ព្ទ៖</span><span>${escapePrintHtml(receipt.customerPhone)}</span></div>` : ""}
       <div class="row"><span>វិធីបង់៖</span><span>${escapePrintHtml(methodLabel)}</span></div>
       ${receipt.note ? `<div class="row"><span>ចំណាំ៖</span><span>${escapePrintHtml(receipt.note)}</span></div>` : ""}
-      ${allocHtml ? `<div class="hr"></div><div class="b" style="font-size:10px;margin-bottom:2px">បំណុលបានកាត់ (FIFO)៖</div>${allocHtml}` : ""}
+      ${allocHtml ? `<div class="hr"></div><div class="b" style="font-size:10px;margin-bottom:2px">បំណុលបានកាត់៖</div>${allocHtml}` : ""}
       <div class="hr"></div>
       <div class="row"><span>ជំពាក់មុនបង់៖</span><span>${fmt(prevBal)}</span></div>
       <div class="row big"><span>បានបង់លើកនេះ៖</span><span>${fmt(paidUsd)}</span></div>
@@ -2508,7 +3199,7 @@ export function printDepotCreditPaymentReceipt(
       <div class="hr"></div>
       <div class="row big">
         <span>${isSettled ? "ស្ថានភាព៖" : "នៅជំពាក់ថ្មី៖"}</span>
-        <span>${isSettled ? "សងដាច់ 100%" : fmt(remBal)}</span>
+        <span>${isSettled ? "សងដាច់ ១០០%" : fmt(remBal)}</span>
       </div>
       ${!isSettled ? `<div class="row" style="font-size:10.5px"><span>នៅខ្វះជារៀល៖</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
       <div class="hr"></div>
@@ -2524,6 +3215,7 @@ export function printDepotCreditPaymentReceipt(
     pageCss: `@page { size: ${widthMm} auto; margin: 2mm; }`,
     bodyCss: receiptCss,
     html,
+    docTitle: `បង្កាន់ដៃសងបំណុល-${receiptId}`,
   });
 }
 
@@ -2637,8 +3329,8 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   ctx.fillText(info.nameKm, PAD, 46, 440);
   ctx.fillStyle = "#cbd5e1";
   ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(`${info.nameEn} • ${info.address}`, PAD, 74, 440);
-  ctx.fillText(`📞 ${info.phone}`, PAD, 98, 440);
+  ctx.fillText(`អាសយដ្ឋាន៖ ${info.address}`, PAD, 74, 440);
+  ctx.fillText(`ទូរស័ព្ទ៖ ${info.phone}`, PAD, 98, 440);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#34d399";
@@ -2646,11 +3338,11 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   ctx.fillText("បង្កាន់ដៃទទួលប្រាក់សងបំណុល", W - PAD, 46);
   ctx.fillStyle = "#ffffff";
   ctx.font = "700 15px ui-monospace, monospace";
-  ctx.fillText(`#${receiptId}`, W - PAD, 74);
+  ctx.fillText(`លេខ #${receiptId}`, W - PAD, 74);
   ctx.fillStyle = "#94a3b8";
   ctx.font = '500 13px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    formatCambodiaDateTime(receipt.paidAt || new Date().toISOString(), "en"),
+    formatKhmerDateTime(receipt.paidAt || new Date().toISOString()),
     W - PAD,
     98,
   );
@@ -2677,7 +3369,7 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   ctx.fillStyle = "#475569";
   ctx.font = '500 14.5px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    `📍 ទីតាំង៖ ${receipt.siteLocation || "—"}   |   វិធីបង់៖ ${receipt.paymentMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់"}`,
+    `ទីតាំង៖ ${receipt.siteLocation || "—"}   |   វិធីបង់៖ ${receipt.paymentMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់"}`,
     PAD + 18,
     y + 64,
     W - PAD * 2 - 36,
@@ -2685,7 +3377,7 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   if (receipt.note) {
     ctx.fillStyle = "#64748b";
     ctx.font = '500 13.5px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(`📝 ចំណាំ៖ ${receipt.note}`, PAD + 18, y + 86, W - PAD * 2 - 36);
+    ctx.fillText(`កំណត់ចំណាំ៖ ${receipt.note}`, PAD + 18, y + 86, W - PAD * 2 - 36);
   }
 
   // Highlighted Paid Today Box
@@ -2700,7 +3392,7 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
 
   ctx.fillStyle = "#065f46";
   ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText("✅ បានទទួលប្រាក់សងបំណុលលើកនេះ (PAID TODAY)", PAD + 20, y + 32);
+  ctx.fillText("បានទទួលប្រាក់សងបំណុលលើកនេះ", PAD + 20, y + 32);
   ctx.fillStyle = "#047857";
   ctx.font = "900 32px system-ui, sans-serif";
   ctx.fillText(fmt(paidUsd), PAD + 20, y + 74);
@@ -3004,6 +3696,7 @@ export function printSupplierPayableStatement(supplier, depotSettings = null) {
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `បំណុលអ្នកផ្គត់ផ្គង់-${supplier.supplierName || ""}`,
   });
 }
 
@@ -3082,7 +3775,7 @@ export function printContractorMonthlyStatementPack(
         (o) =>
           o.doc_type === "invoice" &&
           o.status !== "voided" &&
-          Number(o.customer_id) === Number(customer.id) &&
+          String(o.customer_id ?? "") === String(customer.id ?? "") &&
           Number(o.total_usd || 0) - Number(o.paid_usd || 0) > 0.009,
       );
       const itemRows = custOrders
@@ -3194,6 +3887,7 @@ export function printContractorMonthlyStatementPack(
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `បញ្ជីបិទខែមេជាង-${monthLabel || "ប្រចាំខែ"}`,
   });
 }
 
@@ -3301,6 +3995,7 @@ export function printDriverCodClosingSheet(
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `ផ្ទៀងផ្ទាត់ប្រាក់អ្នកដឹក-COD-${dateLabel || ""}`,
   });
 }
 
@@ -3394,6 +4089,7 @@ export function printDepotShiftHandoverSlip(shiftRecord, depotSettings = null) {
     pageCss: "@page { size: A5 portrait; margin: 8mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `បង្កាន់ដៃបិទវេន-${shiftRecord.id || ""}`,
   });
 }
 
@@ -3506,6 +4202,7 @@ export function printOwnerCombinedBrief(combined, { periodLabel = "", depotSetti
     pageCss: "@page { size: A4 portrait; margin: 10mm; }",
     bodyCss: BASE_DOC_CSS,
     html,
+    docTitle: `របាយការណ៍សង្ខេបរួម-${periodLabel || combined.dateRef || ""}`,
   });
 }
 
@@ -3532,6 +4229,27 @@ export function formatOwnerCombinedBriefTelegram(
     `💳 បំណុលត្រូវទារសរុប៖ <b>${fmt(c.receivablesUsd || 0)}</b>`,
     `📦 តម្លៃស្តុកសរុបទាំង ២ ហាង៖ <b>${fmt(c.inventoryUsd || 0)}</b>`,
   ].join("\n");
+}
+
+export function formatDepotCreditAccountTelegram(acc, { ageLabel = "", interestRuleLabel = "" } = {}) {
+  if (!acc) return "";
+  return [
+    `📒 <b>[ដេប៉ូ សុខលាង] — សៀវភៅជំពាក់${ageLabel ? ` (បំណុល ${escTg(ageLabel)})` : ""}</b>`,
+    `👤 កូនបំណុល៖ <b>${escTg(acc.name)}</b>${acc.phone ? ` (${escTg(acc.phone)})` : ""}`,
+    acc.siteLocation ? `📍 ទីតាំង៖ ${escTg(acc.siteLocation)}` : null,
+    acc.guarantorName ? `🛡️ អ្នកធានា៖ ${escTg(acc.guarantorName)} ${escTg(acc.guarantorPhone || "")}` : null,
+    acc.oldestUnpaidDate ? `📅 ជំពាក់តាំងពី៖ ${escTg(acc.oldestUnpaidDate)}` : null,
+    acc.nextDueDate ? `⏰ ថ្ងៃសន្យាសង៖ ${escTg(acc.nextDueDate)}` : null,
+    `----------------------------------------`,
+    `➕ ឥណពន្ធសរុប (ទិញជំពាក់)៖ ${fmt(acc.totalDebitUsd)}`,
+    `➖ បានសងសរុប៖ ${fmt(acc.totalCreditPaidUsd)}`,
+    `🚨 នៅជំពាក់ប្រាក់ដើម៖ <b>${fmt(acc.balanceDueUsd)}</b> (${fmtKHR(acc.balanceDueUsd)})`,
+    acc.accruedInterestUsd > 0.009
+      ? `📈 ការប្រាក់កើតឡើង${interestRuleLabel ? ` (${escTg(interestRuleLabel)})` : ""}៖ +${fmt(acc.accruedInterestUsd)} → សរុបរួម <b>${fmt(acc.totalPayableWithInterestUsd)}</b> (${fmtKHR(acc.totalPayableWithInterestUsd)})`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export function formatDepotTelegramTestMessage(depotSettings = null) {

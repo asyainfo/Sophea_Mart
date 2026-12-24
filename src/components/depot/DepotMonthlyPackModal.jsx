@@ -293,6 +293,7 @@ export default function DepotMonthlyPackModal({
                 small
                 variant="secondary"
                 loading={sendingTg}
+                loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                 disabled={!selectedRows.length}
                 onClick={handleSendPackTelegram}
               >

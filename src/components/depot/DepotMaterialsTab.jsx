@@ -20,6 +20,7 @@ import {
   FiSliders,
   FiAlertTriangle,
   FiImage,
+  FiCamera,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import ConfirmModal from "../ui/ConfirmModal";
@@ -50,6 +51,7 @@ const DepotStocktakeModal = lazy(() => import("./DepotStocktakeModal"));
 const DepotBulkPriceModal = lazy(() => import("./DepotBulkPriceModal"));
 const DepotBundlesModal = lazy(() => import("./DepotBundlesModal"));
 const DepotDamageWriteOffModal = lazy(() => import("./DepotDamageWriteOffModal"));
+const DepotQuickPhotoModal = lazy(() => import("./DepotQuickPhotoModal"));
 
 export default function DepotMaterialsTab({
   materials = [],
@@ -83,6 +85,7 @@ export default function DepotMaterialsTab({
   const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
   const [bundlesOpen, setBundlesOpen] = useState(false);
   const [writeOffOpen, setWriteOffOpen] = useState(false);
+  const [quickPhotoOpen, setQuickPhotoOpen] = useState(false);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -104,7 +107,7 @@ export default function DepotMaterialsTab({
       if (h.status === "out") out += 1;
       else if (h.status === "low") low += 1;
       else if (h.status === "healthy") healthy += 1;
-      if (!normalizeImageUrl(m.image_url)) noPhoto += 1;
+      if (!normalizeImageUrl(m)) noPhoto += 1;
     }
     return { all: materials.length, healthy, low, out, noPhoto };
   }, [materials]);
@@ -117,7 +120,7 @@ export default function DepotMaterialsTab({
       if (stockFilter === "low" && h.status !== "low") return false;
       if (stockFilter === "out" && h.status !== "out") return false;
       if (stockFilter === "healthy" && h.status !== "healthy") return false;
-      if (stockFilter === "no_photo" && normalizeImageUrl(m.image_url)) return false;
+      if (stockFilter === "no_photo" && normalizeImageUrl(m)) return false;
       if (!q) return true;
       const haystack = [
         m.name,
@@ -306,6 +309,23 @@ export default function DepotMaterialsTab({
           <Button small variant="secondary" onClick={handleExportCsv} disabled={!filtered.length}>
             <FiDownload size={14} /> CSV
           </Button>
+          {isAdmin && materials.length > 0 && (
+            <Button
+              small
+              variant="secondary"
+              onClick={() => setQuickPhotoOpen(true)}
+              title={
+                isKm
+                  ? "ថត ឬជ្រើសរូបភាពម្តងមួយៗសម្រាប់សម្ភារៈដែលមិនទាន់មានរូប"
+                  : "Batch capture or upload photos sequentially for items missing photos"
+              }
+            >
+              <FiCamera size={14} />{" "}
+              {isKm
+                ? `ថតដាក់រូបរហ័ស${counts.noPhoto > 0 ? ` (${counts.noPhoto})` : ""}`
+                : `Quick Photos${counts.noPhoto > 0 ? ` (${counts.noPhoto})` : ""}`}
+            </Button>
+          )}
           {isAdmin && (
             <Button small variant="secondary" onClick={() => setCatalogOpen(true)}>
               <FiPackage size={14} /> {isKm ? "កាតាឡុកសម្ភារៈ (84)" : "Depot Catalog (84)"}
@@ -1200,6 +1220,20 @@ export default function DepotMaterialsTab({
             materials={materials}
             isAdmin={isAdmin}
             actorEmail={actorEmail}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Sequential Batch Photo Upload Assistant */}
+      {quickPhotoOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <DepotQuickPhotoModal
+            open={quickPhotoOpen}
+            onClose={() => setQuickPhotoOpen(false)}
+            materials={materials}
+            actorEmail={actorEmail}
+            onUpdated={() => onReload?.(true)}
             triggerToast={triggerToast}
           />
         </Suspense>

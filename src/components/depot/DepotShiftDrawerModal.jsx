@@ -236,7 +236,8 @@ export default function DepotShiftDrawerModal({
                 </Button>
                 <Button
                   small
-                  disabled={sendingTgId === justClosed.id}
+                  loading={sendingTgId === justClosed.id}
+                  loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                   onClick={() => handleSendShiftTelegram(justClosed)}
                   className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:!text-slate-900"
                 >

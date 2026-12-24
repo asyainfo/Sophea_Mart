@@ -24,6 +24,8 @@ import {
   FiDollarSign,
   FiFileText,
   FiClock,
+  FiCopy,
+  FiCheck,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -52,6 +54,7 @@ import {
   getDepotCategorySearchString,
 } from "../../data/depotCategories";
 import {
+  formatDepotOrderPlainText,
   printDepotOrderDocument,
   printDepotPosReceipt,
   printDepotPosReceiptBluetooth,
@@ -159,6 +162,7 @@ export default function DepotPosTab({
   const [completedSale, setCompletedSale] = useState(null);
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [sharingPng, setSharingPng] = useState(false);
+  const [copiedSaleText, setCopiedSaleText] = useState(false);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [bundlesOpen, setBundlesOpen] = useState(false);
   const [hasOpenShift, setHasOpenShift] = useState(() => Boolean(loadLocalDepotShift()));
@@ -954,7 +958,8 @@ export default function DepotPosTab({
             <Button
               small
               variant="secondary"
-              disabled={btBusy}
+              loading={btBusy}
+              loadingText={isKm ? "កំពុងភ្ជាប់..." : "Connecting..."}
               onClick={handleConnectBluetooth}
               className={
                 btStatus.connected
@@ -1973,7 +1978,8 @@ export default function DepotPosTab({
               <Button
                 full
                 variant="secondary"
-                disabled={btBusy}
+                loading={btBusy}
+                loadingText={isKm ? "កំពុងព្រីន Bluetooth..." : "Printing Bluetooth..."}
                 onClick={() => handlePrintBluetoothSale(completedSale)}
                 className={
                   btStatus.connected
@@ -1982,13 +1988,7 @@ export default function DepotPosTab({
                 }
               >
                 <FiBluetooth size={15} />{" "}
-                {btBusy
-                  ? isKm
-                    ? "កំពុងព្រីន Bluetooth..."
-                    : "Printing Bluetooth..."
-                  : isKm
-                    ? "បោះពុម្ពតាម Bluetooth Thermal"
-                    : "Print via Bluetooth Thermal"}
+                {isKm ? "បោះពុម្ពតាម Bluetooth Thermal" : "Print via Bluetooth Thermal"}
               </Button>
             )}
 
@@ -2021,7 +2021,8 @@ export default function DepotPosTab({
               <Button
                 small
                 variant="secondary"
-                disabled={sharingPng}
+                loading={sharingPng}
+                loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
                 onClick={async () => {
                   setSharingPng(true);
                   try {
@@ -2043,6 +2044,36 @@ export default function DepotPosTab({
                 }}
               >
                 <FiTruck size={14} /> {isKm ? "ផ្ញើអ្នកដឹក" : "Driver Slip"}
+              </Button>
+              <Button
+                small
+                variant="secondary"
+                className="col-span-2"
+                onClick={async () => {
+                  try {
+                    const txt = formatDepotOrderPlainText(completedSale.order, { depotSettings });
+                    await navigator.clipboard.writeText(txt);
+                    setCopiedSaleText(true);
+                    setTimeout(() => setCopiedSaleText(false), 1800);
+                    triggerToast?.(
+                      isKm
+                        ? "បានចម្លងសង្ខេបវិក្កយបត្រខ្មែរសម្រាប់ផ្ញើ Messenger / Telegram!"
+                        : "Copied Khmer receipt summary!",
+                      "success",
+                    );
+                  } catch {
+                    triggerToast?.(isKm ? "មិនអាចចម្លងបានទេ" : "Clipboard unavailable", "error");
+                  }
+                }}
+              >
+                {copiedSaleText ? <FiCheck size={14} className="text-emerald-600" /> : <FiCopy size={14} />}{" "}
+                {copiedSaleText
+                  ? isKm
+                    ? "បានចម្លងសង្ខេបវិក្កយបត្រ!"
+                    : "Copied Khmer Summary!"
+                  : isKm
+                    ? "ចម្លងសង្ខេបវិក្កយបត្រខ្មែរ (Messenger / Telegram)"
+                    : "Copy Khmer Invoice Text (Chat / SMS)"}
               </Button>
             </div>
 

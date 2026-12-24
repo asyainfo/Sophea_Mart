@@ -801,16 +801,149 @@ export function isMobilePrintEnvironment() {
 
 let activeMobilePrintCleanup = null;
 
-function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
+function buildStandalonePrintHtmlDocument({ pageCss, bodyCss, html, docTitle = "Sophea / Sokleang Document" }) {
+  return `<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapePrintHtml(docTitle)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    ${pageCss}
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html, body {
+      margin: 0; padding: 0; background: #ffffff; color: #0f172a;
+      font-family: "Kantumruy Pro", "Noto Sans Khmer", system-ui, -apple-system, sans-serif;
+    }
+    ${bodyCss}
+    .standalone-bar {
+      position: sticky; top: 0; z-index: 50; display: flex; justify-content: flex-end; gap: 8px;
+      padding: 10px 14px; background: #0f172a; color: #ffffff;
+    }
+    .standalone-bar button {
+      border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 700; font-size: 13px; cursor: pointer;
+    }
+    @media print { .standalone-bar { display: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="standalone-bar">
+    <button type="button" style="background:#ffffff;color:#0f172a" onclick="window.print()">បោះពុម្ព / Print</button>
+    <button type="button" style="background:#334155;color:#ffffff" onclick="window.close()">បិទ / Close</button>
+  </div>
+  ${html}
+</body>
+</html>`;
+}
+
+function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html, docTitle = "ឯកសារបោះពុម្ព" }) {
   if (typeof activeMobilePrintCleanup === "function") {
     activeMobilePrintCleanup();
   }
+
+  const isStandalonePwa =
+    Boolean(window.navigator?.standalone) ||
+    Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches);
+
+  const prevBodyOverflow = document.body.style.overflow;
+  document.body.style.overflow = "hidden";
 
   const styleEl = document.createElement("style");
   styleEl.id = "sophea-mobile-print-style";
   styleEl.textContent = `
     ${pageCss}
-    #sophea-mobile-print-root { display: none; }
+    #sophea-mobile-print-root {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      display: flex;
+      flex-direction: column;
+      background: #e2e8f0;
+      color: #0f172a;
+      font-family: "Kantumruy Pro", "Plus Jakarta Sans", "Noto Sans Khmer", system-ui, -apple-system, sans-serif;
+    }
+    #sophea-mobile-print-root .sophea-preview-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: max(12px, env(safe-area-inset-top)) 12px 12px 12px;
+      background: #0f172a;
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.25);
+      flex-shrink: 0;
+    }
+    #sophea-mobile-print-root .sophea-preview-title {
+      font-size: 13px;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    #sophea-mobile-print-root .sophea-preview-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    #sophea-mobile-print-root .sophea-preview-btn {
+      border: 0;
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      font-family: inherit;
+    }
+    #sophea-mobile-print-root .sophea-preview-btn.primary {
+      background: #ffffff;
+      color: #0f172a;
+    }
+    #sophea-mobile-print-root .sophea-preview-btn.secondary {
+      background: #334155;
+      color: #ffffff;
+    }
+    #sophea-mobile-print-root .sophea-preview-btn.close {
+      background: #ef4444;
+      color: #ffffff;
+    }
+    #sophea-mobile-print-root .sophea-pwa-tip {
+      background: #fef3c7;
+      color: #92400e;
+      border-bottom: 1px solid #fde68a;
+      padding: 8px 12px;
+      font-size: 11.5px;
+      font-weight: 700;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    #sophea-mobile-print-root .sophea-preview-stage {
+      flex: 1;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 12px 10px max(24px, env(safe-area-inset-bottom)) 10px;
+    }
+    #sophea-mobile-print-root .sophea-preview-paper {
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 12px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.16);
+      margin: 0 auto;
+      max-width: 820px;
+      overflow-x: auto;
+    }
+    #sophea-mobile-print-root .sophea-preview-paper * {
+      box-sizing: border-box;
+    }
+    ${bodyCss}
     @media print {
       html, body {
         margin: 0 !important;
@@ -831,12 +964,25 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
         display: block !important;
         visibility: visible !important;
         position: static !important;
+        inset: auto !important;
         width: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
         background: #ffffff !important;
         color: #000000 !important;
-        font-family: "Plus Jakarta Sans", "Kantumruy Pro", "Noto Sans Khmer", system-ui, sans-serif !important;
+      }
+      body.sophea-printing-isolated #sophea-mobile-print-root .no-print {
+        display: none !important;
+      }
+      body.sophea-printing-isolated #sophea-mobile-print-root .sophea-preview-stage {
+        padding: 0 !important;
+        overflow: visible !important;
+      }
+      body.sophea-printing-isolated #sophea-mobile-print-root .sophea-preview-paper {
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        max-width: 100% !important;
+        overflow: visible !important;
       }
       body.sophea-printing-isolated #sophea-mobile-print-root * {
         visibility: visible !important;
@@ -844,42 +990,45 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
       }
-      ${bodyCss}
     }
   `;
 
   const container = document.createElement("div");
   container.id = "sophea-mobile-print-root";
-  container.setAttribute("aria-hidden", "true");
-  container.innerHTML = html;
+  container.setAttribute("role", "dialog");
+  container.setAttribute("aria-modal", "true");
+  container.innerHTML = `
+    <div class="sophea-preview-bar no-print">
+      <div class="sophea-preview-title">${escapePrintHtml(docTitle)}</div>
+      <div class="sophea-preview-actions">
+        <button type="button" class="sophea-preview-btn primary" data-sophea-act="print">បោះពុម្ព</button>
+        <button type="button" class="sophea-preview-btn secondary" data-sophea-act="share">ផ្ញើ / PDF</button>
+        <button type="button" class="sophea-preview-btn close" data-sophea-act="close">បិទ</button>
+      </div>
+    </div>
+    ${
+      isStandalonePwa
+        ? `<div class="sophea-pwa-tip no-print">លើ iPhone App (Home Screen)៖ ចុច «ផ្ញើ / PDF» ដើម្បីបោះពុម្ព (AirPrint) ឬរក្សាទុក និងផ្ញើទៅអតិថិជន</div>`
+        : ""
+    }
+    <div class="sophea-preview-stage">
+      <div class="sophea-preview-paper">${html}</div>
+    </div>
+  `;
 
   document.head.appendChild(styleEl);
   document.body.appendChild(container);
   document.body.classList.add("sophea-printing-isolated");
-  // Force synchronous layout flush before triggering print dialog on iOS/Android WebKit
   void container.offsetHeight;
 
   let cleaned = false;
-  let fallbackTimer = null;
-  let armPointerTimer = null;
-  const printMql = window.matchMedia?.("print");
-
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     if (activeMobilePrintCleanup === cleanup) activeMobilePrintCleanup = null;
-    if (fallbackTimer) clearTimeout(fallbackTimer);
-    if (armPointerTimer) clearTimeout(armPointerTimer);
-    window.removeEventListener("afterprint", cleanup);
-    window.removeEventListener("pointerdown", cleanup);
-    if (printMql) {
-      if (typeof printMql.removeEventListener === "function") {
-        printMql.removeEventListener("change", onPrintMediaChange);
-      } else {
-        printMql.removeListener?.(onPrintMediaChange);
-      }
-    }
+    window.removeEventListener("keydown", onKeyDown);
     try {
+      document.body.style.overflow = prevBodyOverflow;
       document.body.classList.remove("sophea-printing-isolated");
       container.remove();
       styleEl.remove();
@@ -888,42 +1037,81 @@ function printHtmlSynchronousTopLevel({ pageCss, bodyCss, html }) {
     }
   };
 
-  const onPrintMediaChange = (e) => {
-    if (!e.matches) cleanup();
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") cleanup();
   };
-
+  window.addEventListener("keydown", onKeyDown);
   activeMobilePrintCleanup = cleanup;
-  window.addEventListener("afterprint", cleanup, { once: true });
-  if (printMql) {
-    if (typeof printMql.addEventListener === "function") {
-      printMql.addEventListener("change", onPrintMediaChange);
-    } else {
-      printMql.addListener?.(onPrintMediaChange);
-    }
-  }
-  armPointerTimer = setTimeout(() => {
-    window.addEventListener("pointerdown", cleanup, { once: true });
-  }, 1200);
-  fallbackTimer = setTimeout(cleanup, 60000);
 
-  // Must invoke synchronously inside the user tap gesture for iOS Safari / Android Chrome!
-  try {
-    window.print();
-  } catch {
-    cleanup();
+  const printBtn = container.querySelector('[data-sophea-act="print"]');
+  const shareBtn = container.querySelector('[data-sophea-act="share"]');
+  const closeBtn = container.querySelector('[data-sophea-act="close"]');
+
+  if (closeBtn) closeBtn.addEventListener("click", cleanup);
+
+  if (printBtn) {
+    printBtn.addEventListener("click", () => {
+      try {
+        window.print();
+      } catch {
+        // Ignore unsupported standalone print error
+      }
+    });
+  }
+
+  if (shareBtn) {
+    shareBtn.addEventListener("click", async () => {
+      const fullHtml = buildStandalonePrintHtmlDocument({ pageCss, bodyCss, html, docTitle });
+      const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8;" });
+      const safeName = `sokleang-document-${Date.now().toString().slice(-6)}.html`;
+      try {
+        const file = new File([blob], safeName, { type: "text/html" });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: docTitle, files: [file] });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = safeName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    });
+  }
+
+  // On regular mobile browsers (Safari/Chrome), immediately open native print sheet too
+  if (!isStandalonePwa) {
+    try {
+      window.print();
+    } catch {
+      // Preview remains visible so user can still tap Print or Share/PDF
+    }
   }
 }
 
 /**
  * Prints self-contained HTML with exact @page dimensions.
- * Uses synchronous top-level print on smartphones/PWAs (iOS Safari & Android Chrome
- * ignore hidden iframe prints), and an isolated iframe on desktop browsers.
+ * Uses a Full-Screen Mobile Print & Share Preview on smartphones/iOS PWAs
+ * (since iOS Home Screen PWAs silently block raw window.print()), and an isolated iframe on desktop.
  */
-export function printHtmlIsolated({ pageCss = "@page { margin: 0; }", bodyCss = "", html = "" }) {
+export function printHtmlIsolated({
+  pageCss = "@page { margin: 0; }",
+  bodyCss = "",
+  html = "",
+  docTitle = "ឯកសារបោះពុម្ព",
+}) {
   if (typeof document === "undefined") return;
 
   if (isMobilePrintEnvironment()) {
-    printHtmlSynchronousTopLevel({ pageCss, bodyCss, html });
+    printHtmlSynchronousTopLevel({ pageCss, bodyCss, html, docTitle });
     return;
   }
 

@@ -26,6 +26,8 @@ import {
   FiGrid,
   FiSliders,
   FiLayers,
+  FiMessageSquare,
+  FiCheck,
 } from "react-icons/fi";
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -55,6 +57,7 @@ import {
 } from "../../utils/depot";
 import {
   printDepotOrderDocument,
+  formatDepotOrderPlainText,
   formatDepotOrderTelegram,
   shareOrDownloadDepotOrderImage,
 } from "../../utils/depotPrinter";
@@ -93,6 +96,7 @@ export default function DepotInvoicesTab({
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 15;
   const [sendingTgId, setSendingTgId] = useState(null);
+  const [copiedTextId, setCopiedTextId] = useState(null);
   const [sharingPngId, setSharingPngId] = useState(null);
   const [codOpen, setCodOpen] = useState(false);
 
@@ -690,6 +694,23 @@ export default function DepotInvoicesTab({
     );
   };
 
+  const handleCopyOrderText = async (order) => {
+    try {
+      const text = formatDepotOrderPlainText(order, { depotSettings });
+      await navigator.clipboard.writeText(text);
+      setCopiedTextId(order.id);
+      setTimeout(() => setCopiedTextId((cur) => (cur === order.id ? null : cur)), 1800);
+      triggerToast?.(
+        isKm
+          ? `បានចម្លងសង្ខេបវិក្កយបត្រ #${order.id} (អាចបិទភ្ជាប់ក្នុង Messenger / Telegram)`
+          : `Copied Khmer invoice text for #${order.id}!`,
+        "success",
+      );
+    } catch {
+      triggerToast?.(isKm ? "មិនអាចចម្លងអត្ថបទបានទេ" : "Clipboard unavailable", "error");
+    }
+  };
+
   const handleSendOrderTelegram = async (order) => {
     if (sendingTgId) return;
     setSendingTgId(order.id);
@@ -1224,7 +1245,8 @@ export default function DepotInvoicesTab({
                         <Button
                           small
                           variant="secondary"
-                          disabled={markingDeliveredId === order.id}
+                          loading={markingDeliveredId === order.id}
+                          loadingText={isKm ? "កំពុងរក្សាទុក..." : "Saving..."}
                           onClick={async () => {
                             setMarkingDeliveredId(order.id);
                             const { error } = await depotApi.updateOrderDeliveryStatus(
@@ -1250,11 +1272,34 @@ export default function DepotInvoicesTab({
                       <Button
                         small
                         variant="secondary"
-                        disabled={sharingPngId === order.id}
+                        loading={sharingPngId === order.id}
+                        loadingText={isKm ? "កំពុងបង្កើត..." : "PNG..."}
                         onClick={() => handleShareOrderPng(order)}
                       >
-                        <FiImage size={13} />{" "}
-                        {sharingPngId === order.id ? "..." : isKm ? "រូបភាព" : "PNG"}
+                        <FiImage size={13} /> {isKm ? "រូបភាព" : "PNG"}
+                      </Button>
+                      <Button
+                        small
+                        variant="secondary"
+                        onClick={() => handleCopyOrderText(order)}
+                        title={
+                          isKm
+                            ? "ចម្លងសង្ខេបវិក្កយបត្រខ្មែរសម្រាប់ផ្ញើ Messenger / Telegram"
+                            : "Copy Khmer invoice text for Messenger / Telegram"
+                        }
+                      >
+                        {copiedTextId === order.id ? (
+                          <FiCheck size={13} className="text-emerald-600" />
+                        ) : (
+                          <FiMessageSquare size={13} />
+                        )}{" "}
+                        {copiedTextId === order.id
+                          ? isKm
+                            ? "បានចម្លង"
+                            : "Copied"
+                          : isKm
+                            ? "ចម្លងអត្ថបទ"
+                            : "Copy Text"}
                       </Button>
                       <Button
                         small
@@ -1278,6 +1323,7 @@ export default function DepotInvoicesTab({
                         small
                         variant="secondary"
                         loading={sendingTgId === order.id}
+                        loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                         onClick={() => handleSendOrderTelegram(order)}
                       >
                         <FiSend size={13} /> Telegram
@@ -2205,6 +2251,7 @@ export default function DepotInvoicesTab({
               <Button
                 variant="success"
                 loading={payBusy}
+                loadingText={isKm ? "កំពុងរក្សាទុក..." : "Recording..."}
                 onClick={async () => {
                   setPayBusy(true);
                   const { error } = await depotApi.recordPayment({
@@ -2326,6 +2373,7 @@ export default function DepotInvoicesTab({
               <Button
                 variant="success"
                 loading={convertBusy}
+                loadingText={isKm ? "កំពុងបម្លែង..." : "Converting..."}
                 onClick={async () => {
                   setConvertBusy(true);
                   const { error } = await depotApi.convertQuotationToInvoice(convertQuote, {

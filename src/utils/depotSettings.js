@@ -4,6 +4,14 @@ import { loadLocalKhqrConfig } from "./storePrefs.js";
 
 const DEPOT_SETTINGS_KEY = "sokleang_depot_settings_v1";
 
+export function sanitizeInvoicePrefix(raw, fallback = "DP") {
+  const cleaned = String(raw || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 6);
+  return cleaned.length >= 2 ? cleaned : fallback;
+}
+
 export const DEFAULT_DEPOT_SETTINGS = {
   depot_name_km: "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង",
   depot_name_en: "SOKLEANG DEPOT",
@@ -11,6 +19,8 @@ export const DEFAULT_DEPOT_SETTINGS = {
   address: "ខេត្តព្រៃវែង, កម្ពុជា",
   tagline: "ស៊ីម៉ង់ត៍ • ដែកសំណង់ • ខ្សាច់ • ថ្ម • ឥដ្ឋ • ស័ង្កសី • ថ្នាំលាប • គ្រឿងសំណង់គ្រប់ប្រភេទ",
   receipt_footer: "សូមពិនិត្យទំនិញឱ្យបានត្រឹមត្រូវមុនទទួល — សូមអរគុណ!",
+  invoice_prefix: "DP",
+  bank_account_text: "",
   hide_prices_on_driver_slip: true,
   show_cod_on_driver_slip: true,
   khqr: {
@@ -66,6 +76,8 @@ export function normalizeDepotSettings(raw) {
     receipt_footer:
       String(src.receipt_footer ?? DEFAULT_DEPOT_SETTINGS.receipt_footer).trim() ||
       DEFAULT_DEPOT_SETTINGS.receipt_footer,
+    invoice_prefix: sanitizeInvoicePrefix(src.invoice_prefix, "DP"),
+    bank_account_text: String(src.bank_account_text || "").trim().slice(0, 120),
     hide_prices_on_driver_slip:
       src.hide_prices_on_driver_slip !== undefined
         ? Boolean(src.hide_prices_on_driver_slip)
