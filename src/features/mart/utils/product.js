@@ -47,6 +47,231 @@ export function normalizeTagText(value) {
   return normalizeTagList(value).join(", ");
 }
 
+/**
+ * Formats product `sizes` and `variants` fields to match the live PostgreSQL column types
+ * (`text[]` array vs plain `text`), preventing `22P02: malformed array literal: ""` 400 errors.
+ */
+export function formatProductPayloadForDb(
+  payload = {},
+  caps = {},
+  forceArrayTags = false,
+) {
+  const next = { ...payload };
+  if (Object.prototype.hasOwnProperty.call(next, "sizes")) {
+    next.sizes =
+      forceArrayTags || caps?.sizes_is_array
+        ? normalizeTagList(next.sizes)
+        : normalizeTagText(next.sizes);
+  }
+  if (Object.prototype.hasOwnProperty.call(next, "variants")) {
+    next.variants =
+      forceArrayTags || caps?.variants_is_array
+        ? normalizeTagList(next.variants)
+        : normalizeTagText(next.variants);
+  }
+  return next;
+}
+
+export function extractMartCreditPhone(itemsDesc) {
+  if (!itemsDesc || typeof itemsDesc !== "string") return "";
+  const match = itemsDesc.match(/\[TEL:([^\]]+)\]/i);
+  return match ? match[1].trim() : "";
+}
+
+export function stripMartCreditMeta(itemsDesc) {
+  if (!itemsDesc || typeof itemsDesc !== "string") return "";
+  return itemsDesc
+    .replace(/\s*\[TEL:[^\]]+\]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function composeMartCreditDesc(rawDesc = "", phone = "") {
+  const cleanDesc = stripMartCreditMeta(rawDesc);
+  const cleanPhone = String(phone || "").replace(/[\[\]]/g, "").trim();
+  if (!cleanPhone) return cleanDesc;
+  return cleanDesc ? `${cleanDesc} [TEL:${cleanPhone}]` : `[TEL:${cleanPhone}]`;
+}
+
+export function getMartCreditOverdueInfo(credit, todayKey = toCambodiaDateKey(new Date())) {
+  const dueStr = credit?.due_date ? String(credit.due_date).trim().slice(0, 10) : "";
+  if (credit?.status === "Paid") {
+    return { isOverdue: false, overdueDays: 0, dueDate: dueStr, bucket: "paid" };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueStr) || !/^\d{4}-\d{2}-\d{2}$/.test(todayKey)) {
+    return { isOverdue: false, overdueDays: 0, dueDate: dueStr, bucket: "upcoming" };
+  }
+  const diffDays = Math.round(
+    (new Date(`${todayKey}T00:00:00`).getTime() - new Date(`${dueStr}T00:00:00`).getTime()) /
+      86400000,
+  );
+  if (diffDays > 0) {
+    return { isOverdue: true, overdueDays: diffDays, dueDate: dueStr, bucket: "overdue" };
+  }
+  if (diffDays === 0) {
+    return { isOverdue: false, overdueDays: 0, dueDate: dueStr, bucket: "due_today" };
+  }
+  return { isOverdue: false, overdueDays: 0, dueDate: dueStr, bucket: "upcoming" };
+}
+
+export function groupMartCreditsByCustomer(
+  credits = [],
+  todayKey = toCambodiaDateKey(new Date()),
+) {
+  const map = new Map();
+  for (const c of credits || []) {
+    if (!c) continue;
+    const displayName = String(c.customer_name || "Walk-in").trim() || "Walk-in";
+    const key = displayName.toLowerCase();
+    const phone = extractMartCreditPhone(c.items_desc);
+    const amount = Math.max(0, Number(c.total_usd || 0));
+    const overdueInfo = getMartCreditOverdueInfo(c, todayKey);
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        customerName: displayName,
+        phone: phone || "",
+        unpaidTotalUsd: 0,
+        paidTotalUsd: 0,
+        unpaidCount: 0,
+        paidCount: 0,
+        overdueCount: 0,
+        maxOverdueDays: 0,
+        nearestDueDate: "",
+        latestActivityAt: c.created_at || "",
+        records: [],
+      });
+    }
+
+    const group = map.get(key);
+    if (!group.phone && phone) group.phone = phone;
+    if (c.created_at && (!group.latestActivityAt || c.created_at > group.latestActivityAt)) {
+      group.latestActivityAt = c.created_at;
+    }
+
+    if (c.status === "Paid") {
+      group.paidTotalUsd = Math.round((group.paidTotalUsd + amount) * 100) / 100;
+      group.paidCount += 1;
+    } else {
+      group.unpaidTotalUsd = Math.round((group.unpaidTotalUsd + amount) * 100) / 100;
+      group.unpaidCount += 1;
+      if (overdueInfo.isOverdue) {
+        group.overdueCount += 1;
+        group.maxOverdueDays = Math.max(group.maxOverdueDays, overdueInfo.overdueDays);
+      }
+      if (
+        overdueInfo.dueDate &&
+        (!group.nearestDueDate || overdueInfo.dueDate < group.nearestDueDate)
+      ) {
+        group.nearestDueDate = overdueInfo.dueDate;
+      }
+    }
+
+    group.records.push({
+      ...c,
+      phone,
+      cleanDesc: stripMartCreditMeta(c.items_desc),
+      overdueInfo,
+    });
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.unpaidTotalUsd !== a.unpaidTotalUsd) return b.unpaidTotalUsd - a.unpaidTotalUsd;
+    if (b.maxOverdueDays !== a.maxOverdueDays) return b.maxOverdueDays - a.maxOverdueDays;
+    return String(b.latestActivityAt || "").localeCompare(String(a.latestActivityAt || ""));
+  });
+}
+
+/**
+ * Pure calculator for Sophea Mart Bulk Category Price Updates (USD amount or Percent + rounding).
+ * Also supports proportional wholesale `case_price` updates and detects below-cost margin alerts.
+ */
+export function computeMartBulkPriceUpdates(
+  products = [],
+  {
+    category = "All",
+    mode = "amount_usd", // "amount_usd" | "percent"
+    value = 0,
+    roundingStep = 0.05,
+    includeCasePrice = true,
+  } = {},
+) {
+  const numVal = Number(value);
+  if (!Number.isFinite(numVal) || numVal === 0) {
+    return { updates: [], affectedCount: 0, belowCostCount: 0 };
+  }
+
+  const safeStep = Number(roundingStep) > 0 ? Number(roundingStep) : 0.01;
+  const roundToStep = (raw) => {
+    const clamped = Math.max(0.05, raw);
+    const rounded = Math.round(clamped / safeStep) * safeStep;
+    return Math.max(0.05, Math.round(rounded * 100) / 100);
+  };
+
+  const updates = [];
+  let belowCostCount = 0;
+
+  for (const p of products || []) {
+    if (!p?.id) continue;
+    if (category && category !== "All") {
+      const cat = String(p.category || "").trim() || "__uncategorized__";
+      if (cat !== category) continue;
+    }
+
+    const oldPrice = Math.max(0, Number(p.price || 0));
+    if (oldPrice <= 0 && mode === "percent") continue;
+
+    const rawNext =
+      mode === "percent" ? oldPrice * (1 + numVal / 100) : oldPrice + numVal;
+    const nextPrice = roundToStep(rawNext);
+    const deltaUsd = Math.round((nextPrice - oldPrice) * 100) / 100;
+
+    let nextCasePrice = null;
+    const oldCasePrice =
+      p.case_price !== null && p.case_price !== undefined && Number(p.case_price) > 0
+        ? Number(p.case_price)
+        : null;
+    const packQty = Math.max(1, Number(p.case_pack_qty || 1));
+
+    if (includeCasePrice && oldCasePrice !== null && packQty > 1) {
+      const rawCase =
+        mode === "percent"
+          ? oldCasePrice * (1 + numVal / 100)
+          : oldCasePrice + numVal * packQty;
+      nextCasePrice = roundToStep(rawCase);
+    }
+
+    const priceChanged = Math.abs(nextPrice - oldPrice) >= 0.005;
+    const caseChanged =
+      nextCasePrice !== null && Math.abs(nextCasePrice - oldCasePrice) >= 0.005;
+    if (!priceChanged && !caseChanged) continue;
+
+    const cost = Number(p.cost_price || 0);
+    const isBelowCost = cost > 0 && nextPrice < cost;
+    if (isBelowCost) belowCostCount += 1;
+
+    updates.push({
+      id: p.id,
+      name: p.name || `#${p.id}`,
+      category: p.category || "",
+      costPrice: cost > 0 ? cost : null,
+      oldPrice,
+      nextPrice,
+      deltaUsd,
+      oldCasePrice,
+      nextCasePrice: caseChanged ? nextCasePrice : null,
+      isBelowCost,
+    });
+  }
+
+  return {
+    updates,
+    affectedCount: updates.length,
+    belowCostCount,
+  };
+}
+
 export function getStockHealth(product) {
   const qty = Math.max(0, Number(product?.stock ?? 0) || 0);
   const inStock = product?.in_stock !== false;

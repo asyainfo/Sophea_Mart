@@ -15,12 +15,19 @@ import {
   normalizeImageUrl,
   normalizeTagList,
   normalizeTagText,
+  formatProductPayloadForDb,
+  extractMartCreditPhone,
+  stripMartCreditMeta,
+  composeMartCreditDesc,
+  getMartCreditOverdueInfo,
+  groupMartCreditsByCustomer,
   getStockHealth,
   getProfitMetrics,
   getExpiryHealth,
   extractLinkedOrderId,
   computeClearancePrice,
   computeMartExpiryAndSlowMovers,
+  computeMartBulkPriceUpdates,
 } from "../src/features/mart/utils/product.js";
 import {
   getBackupReminderStatus,
@@ -2658,4 +2665,232 @@ test("Clean dual-system folder architecture (shared / mart / depot), resilience 
       }
     }
   }
+});
+
+test("Mart Product text[] array payload guard, 400/404 console fixes, legacy alert sound removal & upgraded Mart Credit Book", () => {
+  // 1. formatProductPayloadForDb prevents PostgreSQL 22P02 malformed array literal: "" on text[] columns
+  const arrPayload = formatProductPayloadForDb(
+    { name: "Apsara Tea", sizes: "500g", variants: "" },
+    { sizes_is_array: true, variants_is_array: true },
+  );
+  assert.deepEqual(arrPayload.sizes, ["500g"]);
+  assert.deepEqual(arrPayload.variants, []);
+
+  const forcedArr = formatProductPayloadForDb(
+    { name: "Drink", sizes: "330ml, 500ml", variants: "  " },
+    {},
+    true,
+  );
+  assert.deepEqual(forcedArr.sizes, ["330ml", "500ml"]);
+  assert.deepEqual(forcedArr.variants, []);
+
+  const textPayload = formatProductPayloadForDb(
+    { name: "Snack", sizes: ["500g"], variants: "" },
+    { sizes_is_array: false, variants_is_array: false },
+  );
+  assert.equal(textPayload.sizes, "500g");
+  assert.equal(textPayload.variants, "");
+
+  // adminApi auto-retries on malformed array literal (22P02) & ProductFormModal uses pinned footer
+  const adminApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/adminApi.js"),
+    "utf8",
+  );
+  assert.ok(adminApiSrc.includes("isMalformedArrayError") && adminApiSrc.includes("markProductTagArraysSupported"));
+  const prodFormSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/ProductFormModal.jsx"),
+    "utf8",
+  );
+  assert.ok(prodFormSrc.includes('form="mart-product-form"') && prodFormSrc.includes("footer={"));
+
+  // 2. Eliminated Mart 400/404 queries (order_items.created_at & missing optional Orders columns)
+  const expModalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/MartExpiryMarkdownModal.jsx"),
+    "utf8",
+  );
+  assert.equal(expModalSrc.includes('.select("product_id, created_at")'), false);
+
+  const analyticsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/analyticsApi.js"),
+    "utf8",
+  );
+  assert.ok(analyticsSrc.includes('.select("*", { count: "exact" })'));
+  assert.ok(analyticsSrc.includes("sophea_rpc_dash_missing"));
+
+  // 3. Obsolete online-storefront GlobalAudioAlerts & audio files removed cleanly
+  for (const removed of [
+    "src/shared/components/system/GlobalAudioAlerts.jsx",
+    "public/admin-alert.wav",
+    "public/customer-alert.mp3",
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, removed)), false, `Legacy audio file should stay removed: ${removed}`);
+  }
+  const appSrc = fs.readFileSync(path.join(ROOT, "src/App.jsx"), "utf8");
+  assert.equal(appSrc.includes("GlobalAudioAlerts"), false);
+
+  // 4. Upgraded Sophea Mart Credit Book helpers: phone metadata, overdue aging & customer grouping
+  const descWithPhone = composeMartCreditDesc("2x Rice 5kg [POS-1001]", "012 345 678");
+  assert.equal(extractMartCreditPhone(descWithPhone), "012 345 678");
+  assert.equal(stripMartCreditMeta(descWithPhone), "2x Rice 5kg [POS-1001]");
+  assert.equal(extractLinkedOrderId(descWithPhone), "POS-1001");
+
+  const overdue = getMartCreditOverdueInfo(
+    { status: "Unpaid", due_date: "2026-12-20" },
+    "2026-12-24",
+  );
+  assert.equal(overdue.isOverdue, true);
+  assert.equal(overdue.overdueDays, 4);
+  assert.equal(overdue.bucket, "overdue");
+
+  const dueToday = getMartCreditOverdueInfo(
+    { status: "Unpaid", due_date: "2026-12-24" },
+    "2026-12-24",
+  );
+  assert.equal(dueToday.isOverdue, false);
+  assert.equal(dueToday.bucket, "due_today");
+
+  const groups = groupMartCreditsByCustomer(
+    [
+      {
+        id: 1,
+        customer_name: "Sokha",
+        items_desc: composeMartCreditDesc("Rice 5kg", "012 111 222"),
+        total_usd: 15,
+        due_date: "2026-12-20",
+        status: "Unpaid",
+        created_at: "2026-12-10T05:00:00Z",
+      },
+      {
+        id: 2,
+        customer_name: "sokha",
+        items_desc: "Water 1 case",
+        total_usd: 5,
+        due_date: "2026-12-28",
+        status: "Unpaid",
+        created_at: "2026-12-22T05:00:00Z",
+      },
+      {
+        id: 3,
+        customer_name: "Dara",
+        items_desc: "Milk",
+        total_usd: 10,
+        due_date: "2026-12-24",
+        status: "Paid",
+        created_at: "2026-12-15T05:00:00Z",
+      },
+    ],
+    "2026-12-24",
+  );
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].customerName, "Sokha");
+  assert.equal(groups[0].phone, "012 111 222");
+  assert.equal(groups[0].unpaidTotalUsd, 20);
+  assert.equal(groups[0].unpaidCount, 2);
+  assert.equal(groups[0].overdueCount, 1);
+  assert.equal(groups[0].maxOverdueDays, 4);
+  assert.equal(groups[1].customerName, "Dara");
+  assert.equal(groups[1].paidTotalUsd, 10);
+
+  // 5. CustomerCredits.jsx is mobile-first (cards on <lg), supports grouped FIFO, printable receipt & zero raw emojis
+  const credSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/CustomerCredits.jsx"),
+    "utf8",
+  );
+  assert.ok(credSrc.includes("groupMartCreditsByCustomer"));
+  assert.ok(credSrc.includes("lg:hidden") && credSrc.includes("hidden lg:block"));
+  assert.ok(credSrc.includes("printMartCustomerStatement") && credSrc.includes("printMartPaymentReceipt"));
+  assert.ok(credSrc.includes("openGroupSettlement") && credSrc.includes("handleSendUnpaidSummaryTelegram"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(credSrc), false, "CustomerCredits.jsx must stay emoji-free");
+});
+
+test("Mart Mobile Order Cards, Quick Photo Assistant & Bulk Category Price Updater", () => {
+  // 1. Bulk Category Price Updater math (USD amount, Percent, Case Price scaling & below-cost alerts)
+  const sampleProds = [
+    {
+      id: 1,
+      name: "Angkor Beer 330ml",
+      category: "ភេសជ្ជៈ",
+      price: 0.75,
+      cost_price: 0.55,
+      case_pack_qty: 24,
+      case_price: 16.5,
+    },
+    {
+      id: 2,
+      name: "Apsara Tea 500g",
+      category: "កាហ្វេ និងតែ",
+      price: 5.0,
+      cost_price: 4.5,
+      case_pack_qty: 1,
+      case_price: null,
+    },
+  ];
+
+  const drinkUp = computeMartBulkPriceUpdates(sampleProds, {
+    category: "ភេសជ្ជៈ",
+    mode: "amount_usd",
+    value: 0.1,
+    roundingStep: 0.05,
+    includeCasePrice: true,
+  });
+  assert.equal(drinkUp.affectedCount, 1);
+  assert.equal(drinkUp.belowCostCount, 0);
+  assert.equal(drinkUp.updates[0].nextPrice, 0.85);
+  assert.equal(drinkUp.updates[0].nextCasePrice, 18.9); // 16.5 + 0.10 * 24
+
+  const pctDrop = computeMartBulkPriceUpdates(sampleProds, {
+    category: "កាហ្វេ និងតែ",
+    mode: "percent",
+    value: -20,
+    roundingStep: 0.05,
+  });
+  assert.equal(pctDrop.affectedCount, 1);
+  assert.equal(pctDrop.updates[0].nextPrice, 4.0);
+  assert.equal(pctDrop.belowCostCount, 1); // $4.00 < $4.50 cost!
+  assert.equal(pctDrop.updates[0].isBelowCost, true);
+
+  // 2. OrdersTab has responsive Mobile-First Cards (<lg) + Desktop Table (>=lg)
+  const ordersSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/OrdersTab.jsx"),
+    "utf8",
+  );
+  assert.ok(ordersSrc.includes("lg:hidden divide-y") && ordersSrc.includes("hidden lg:block overflow-x-auto"));
+
+  // 3. MartQuickPhotoModal & MartBulkPriceModal exist with pinned footers, camera capture & zero emojis
+  const photoSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/MartQuickPhotoModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    photoSrc.includes('capture="environment"') &&
+      photoSrc.includes("adminApi.uploadProductImage") &&
+      photoSrc.includes("footer={footer}"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(photoSrc), false, "MartQuickPhotoModal must stay emoji-free");
+
+  const bulkSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/modals/MartBulkPriceModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    bulkSrc.includes("computeMartBulkPriceUpdates") &&
+      bulkSrc.includes("footer={footer}") &&
+      bulkSrc.includes("belowCostCount"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bulkSrc), false, "MartBulkPriceModal must stay emoji-free");
+
+  // 4. Both modals are lazy-loaded in MartWorkspace & triggered from ProductsTable
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/MartWorkspace.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    wsSrc.includes('import("./modals/MartQuickPhotoModal")') &&
+      wsSrc.includes('import("./modals/MartBulkPriceModal")'),
+  );
+  const ptSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/ProductsTable.jsx"),
+    "utf8",
+  );
+  assert.ok(ptSrc.includes("onOpenQuickPhotos") && ptSrc.includes("onOpenBulkPrices"));
 });

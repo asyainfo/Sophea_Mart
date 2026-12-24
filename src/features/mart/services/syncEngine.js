@@ -12,6 +12,25 @@ const META_LAST_SYNC = "products_last_synced_at";
 const META_LAST_FULL = "products_last_full_at";
 const META_SCHEMA_CAPS = "products_schema_caps";
 const FULL_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes between fallback full refreshes
+const DELTA_RPC_UNSUPPORTED_KEY = "sophea_delta_rpc_unsupported_v1";
+
+function isDeltaRpcKnownUnsupported() {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem(DELTA_RPC_UNSUPPORTED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markDeltaRpcUnsupported() {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(DELTA_RPC_UNSUPPORTED_KEY, "1");
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
 
 const OPTIONAL_V2_COLUMNS = [
   "cost_price",
@@ -27,6 +46,11 @@ let cachedSchemaCaps = null;
 export function inferSchemaCapabilities(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return cachedSchemaCaps;
   const sample = rows[0];
+  const sizesIsArray =
+    rows.some((r) => Array.isArray(r?.sizes)) || Boolean(cachedSchemaCaps?.sizes_is_array);
+  const variantsIsArray =
+    rows.some((r) => Array.isArray(r?.variants)) || Boolean(cachedSchemaCaps?.variants_is_array);
+
   const caps = {
     cost_price: Object.prototype.hasOwnProperty.call(sample, "cost_price"),
     expiry_date: Object.prototype.hasOwnProperty.call(sample, "expiry_date"),
@@ -35,10 +59,22 @@ export function inferSchemaCapabilities(rows = []) {
     case_pack_qty: Object.prototype.hasOwnProperty.call(sample, "case_pack_qty"),
     case_price: Object.prototype.hasOwnProperty.call(sample, "case_price"),
     updated_at: Object.prototype.hasOwnProperty.call(sample, "updated_at"),
+    sizes_is_array: sizesIsArray,
+    variants_is_array: variantsIsArray,
   };
   cachedSchemaCaps = caps;
   idbStorage.setMeta(META_SCHEMA_CAPS, caps).catch(() => {});
   return caps;
+}
+
+export function markProductTagArraysSupported() {
+  cachedSchemaCaps = {
+    ...(cachedSchemaCaps || {}),
+    sizes_is_array: true,
+    variants_is_array: true,
+  };
+  idbStorage.setMeta(META_SCHEMA_CAPS, cachedSchemaCaps).catch(() => {});
+  return cachedSchemaCaps;
 }
 
 export async function getSchemaCapabilities() {
@@ -88,10 +124,21 @@ export async function syncProductsFromServer({ forceFull = false } = {}) {
 
   // 1. Try Delta Sync RPC if we already have a local snapshot and aren't forcing a full rebuild
   if (!forceFull && lastSyncedAt && localProducts.length > 0) {
-    const { data: deltaData, error: deltaErr } = await supabase.rpc(
-      "get_products_delta",
-      { p_since: lastSyncedAt },
-    );
+    let deltaData = null;
+    let deltaErr = null;
+    if (!isDeltaRpcKnownUnsupported()) {
+      const res = await supabase.rpc("get_products_delta", { p_since: lastSyncedAt });
+      deltaData = res.data;
+      deltaErr = res.error;
+      if (
+        deltaErr &&
+        (deltaErr.code === "PGRST202" ||
+          deltaErr.code === "42883" ||
+          String(deltaErr.message || "").toLowerCase().includes("could not find the function"))
+      ) {
+        markDeltaRpcUnsupported();
+      }
+    }
 
     if (!deltaErr && deltaData) {
       const changed = Array.isArray(deltaData.upserted) ? deltaData.upserted : [];

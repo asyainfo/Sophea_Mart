@@ -307,8 +307,22 @@ export default function ProductFormModal({
               : t("product_form.title_add", "Add New Product")
         }
         size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="secondary" onClick={onClose} disabled={isBusy}>
+              {t("product_form.btn_cancel", "Cancel")}
+            </Button>
+            <Button type="submit" form="mart-product-form" loading={isBusy}>
+              {isBusy
+                ? t("product_form.btn_saving", "Saving...")
+                : isEditMode
+                  ? t("product_form.btn_update", "Update Product")
+                  : t("product_form.btn_save", "Save Product")}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id="mart-product-form" onSubmit={handleSubmit} className="space-y-4">
           {/* Image Drag & Drop + Preview */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
@@ -543,7 +557,7 @@ export default function ProductFormModal({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+            <div className="min-w-0 overflow-hidden">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                 {t("product_form.lbl_expiry", "Expiry Date (Optional)")}
               </label>
@@ -551,7 +565,7 @@ export default function ProductFormModal({
                 type="date"
                 value={expiryDate}
                 onChange={(e) => setExpiryDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                className="w-full max-w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
               />
             </div>
             <div>
@@ -688,18 +702,6 @@ export default function ProductFormModal({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button variant="secondary" onClick={onClose} disabled={isBusy}>
-              {t("product_form.btn_cancel", "Cancel")}
-            </Button>
-            <Button type="submit" disabled={isBusy}>
-              {isBusy
-                ? t("product_form.btn_saving", "Saving...")
-                : isEditMode
-                  ? t("product_form.btn_update", "Update Product")
-                  : t("product_form.btn_save", "Save Product")}
-            </Button>
-          </div>
         </form>
       </Modal>
 

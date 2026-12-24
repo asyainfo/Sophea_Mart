@@ -5,8 +5,25 @@ import { supabase } from "../../../shared/services/supabase";
 import { toCambodiaDateKey, extractLinkedOrderId } from "../utils/product";
 import { findOrphanedStorageFiles } from "../../../shared/utils/storageAudit";
 
-let dailyRpcUnsupported = false;
-let dashboardRpcUnsupported = false;
+function readRpcFlag(key) {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeRpcFlag(key) {
+  try {
+    if (typeof sessionStorage !== "undefined") sessionStorage.setItem(key, "1");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let dailyRpcUnsupported = readRpcFlag("sophea_rpc_daily_missing");
+let dashboardRpcUnsupported = readRpcFlag("sophea_rpc_dash_missing");
+let financialRpcUnsupported = readRpcFlag("sophea_rpc_fin_missing");
 let dashboardSummaryCache = { data: null, timestamp: 0 };
 const DASHBOARD_CACHE_TTL_MS = 45 * 1000;
 
@@ -74,6 +91,7 @@ export const analyticsApi = {
       }
       if (rpcErr && isMissingRpcError(rpcErr)) {
         dashboardRpcUnsupported = true;
+        writeRpcFlag("sophea_rpc_dash_missing");
       }
     }
 
@@ -185,41 +203,48 @@ export const analyticsApi = {
     const from = (safePage - 1) * pageSize;
     const to = from + pageSize - 1;
 
-    let query = supabase
-      .from("Orders")
-      .select(
-        "id, created_at, total_usd, total_items, status, payment_method, bank_name, phone_number, receipt_url, payment_proof_url, user_id",
-        { count: "exact" },
-      )
-      .order("created_at", { ascending: false });
+    const buildOrdersQuery = (useMinimalSearch = false) => {
+      let query = supabase
+        .from("Orders")
+        .select("*", { count: "exact" })
+        .order("created_at", { ascending: false });
 
-    if (paymentFilter !== "all") {
-      query = query.eq("payment_method", paymentFilter);
-    }
-    if (statusFilter !== "all") {
-      query = query.eq("status", statusFilter);
-    }
-    if (dateFilter === "today") {
-      const todayIso = `${toCambodiaDateKey(new Date())}T00:00:00+07:00`;
-      query = query.gte("created_at", todayIso);
-    } else if (dateFilter === "7d") {
-      const d = new Date();
-      d.setDate(d.getDate() - 6);
-      query = query.gte("created_at", `${toCambodiaDateKey(d)}T00:00:00+07:00`);
-    } else if (dateFilter === "30d") {
-      const d = new Date();
-      d.setDate(d.getDate() - 29);
-      query = query.gte("created_at", `${toCambodiaDateKey(d)}T00:00:00+07:00`);
-    }
+      if (paymentFilter !== "all") {
+        query = query.eq("payment_method", paymentFilter);
+      }
+      if (statusFilter !== "all") {
+        query = query.eq("status", statusFilter);
+      }
+      if (dateFilter === "today") {
+        const todayIso = `${toCambodiaDateKey(new Date())}T00:00:00+07:00`;
+        query = query.gte("created_at", todayIso);
+      } else if (dateFilter === "7d") {
+        const d = new Date();
+        d.setDate(d.getDate() - 6);
+        query = query.gte("created_at", `${toCambodiaDateKey(d)}T00:00:00+07:00`);
+      } else if (dateFilter === "30d") {
+        const d = new Date();
+        d.setDate(d.getDate() - 29);
+        query = query.gte("created_at", `${toCambodiaDateKey(d)}T00:00:00+07:00`);
+      }
 
-    const q = searchQuery.trim().replace(/[%_,()]/g, "");
-    if (q) {
-      query = query.or(
-        `id.ilike.%${q}%,phone_number.ilike.%${q}%,bank_name.ilike.%${q}%`,
-      );
-    }
+      const q = searchQuery.trim().replace(/[%_,()]/g, "");
+      if (q) {
+        query = useMinimalSearch
+          ? query.ilike("id", `%${q}%`)
+          : query.or(`id.ilike.%${q}%,phone_number.ilike.%${q}%,bank_name.ilike.%${q}%`);
+      }
 
-    const { data, count, error } = await query.range(from, to);
+      return query.range(from, to);
+    };
+
+    let { data, count, error } = await buildOrdersQuery(false);
+    if (error && searchQuery.trim()) {
+      const retry = await buildOrdersQuery(true);
+      data = retry.data;
+      count = retry.count;
+      error = retry.error;
+    }
     if (error) return { rows: [], totalCount: 0, error };
 
     return {
@@ -258,6 +283,7 @@ export const analyticsApi = {
       rpcErr = res.error;
       if (rpcErr && isMissingRpcError(rpcErr)) {
         dailyRpcUnsupported = true;
+        writeRpcFlag("sophea_rpc_daily_missing");
       }
     }
 
@@ -549,13 +575,20 @@ export const analyticsApi = {
     endDate = null,
     products = [],
   } = {}) {
-    const { data: rpcData, error: rpcError } = await supabase.rpc(
-      "get_financial_report",
-      {
+    let rpcData = null;
+    let rpcError = null;
+    if (!financialRpcUnsupported) {
+      const res = await supabase.rpc("get_financial_report", {
         p_start_date: startDate || null,
         p_end_date: endDate || null,
-      },
-    );
+      });
+      rpcData = res.data;
+      rpcError = res.error;
+      if (rpcError && isMissingRpcError(rpcError)) {
+        financialRpcUnsupported = true;
+        writeRpcFlag("sophea_rpc_fin_missing");
+      }
+    }
 
     if (!rpcError && rpcData) {
       return { data: rpcData, source: "rpc", error: null };
@@ -1254,8 +1287,7 @@ export const analyticsApi = {
         supabase.from("customer_credits").select("image_url").limit(2000),
         supabase
           .from("Orders")
-          .select("receipt_url, payment_proof_url")
-          .or("receipt_url.not.is.null,payment_proof_url.not.is.null")
+          .select("*")
           .limit(2000),
         supabase
           .from("depot_materials")

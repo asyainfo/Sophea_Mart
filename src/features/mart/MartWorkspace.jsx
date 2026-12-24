@@ -41,6 +41,12 @@ const StocktakeModal = lazyWithRetry(() => import("./modals/StocktakeModal"));
 const MartExpiryMarkdownModal = lazyWithRetry(
   () => import("./modals/MartExpiryMarkdownModal"),
 );
+const MartQuickPhotoModal = lazyWithRetry(
+  () => import("./modals/MartQuickPhotoModal"),
+);
+const MartBulkPriceModal = lazyWithRetry(
+  () => import("./modals/MartBulkPriceModal"),
+);
 
 const ORDERS_PAGE_SIZE = 25;
 
@@ -99,6 +105,8 @@ export default function MartWorkspace({
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
   const [expiryAssistantOpen, setExpiryAssistantOpen] = useState(false);
+  const [quickPhotoOpen, setQuickPhotoOpen] = useState(false);
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
   const [exchangeRate, setExchangeRate] = useState(() => loadLocalExchangeRate());
   const [khqrConfig, setKhqrConfig] = useState(() => loadLocalKhqrConfig());
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
@@ -403,11 +411,6 @@ export default function MartWorkspace({
           const { eventType, new: nextRow, old: oldRow } = payload || {};
           if (eventType === "INSERT" && nextRow) {
             const isLocalPos = localPosOrderIdsRef.current.has(nextRow.id);
-            if (!String(nextRow.id || "").startsWith("POS-")) {
-              window.dispatchEvent(
-                new CustomEvent("sophea-new-external-order", { detail: nextRow }),
-              );
-            }
             if (!isLocalPos && nextRow.status === "pending") {
               setPendingOrdersBadge((c) => c + 1);
             }
@@ -1050,6 +1053,8 @@ export default function MartWorkspace({
             receiveOpen ||
             stocktakeOpen ||
             expiryAssistantOpen ||
+            quickPhotoOpen ||
+            bulkPriceOpen ||
             ownerDashboardOpen
           }
           onAddNew={() => {
@@ -1077,6 +1082,8 @@ export default function MartWorkspace({
           onOpenReceiveStock={() => setReceiveOpen(true)}
           onOpenStocktake={() => setStocktakeOpen(true)}
           onOpenExpiryAssistant={isAdmin ? () => setExpiryAssistantOpen(true) : undefined}
+          onOpenQuickPhotos={isAdmin ? () => setQuickPhotoOpen(true) : undefined}
+          onOpenBulkPrices={isAdmin ? () => setBulkPriceOpen(true) : undefined}
           onDelete={handleDeleteProduct}
           onToggleStock={handleToggleStock}
           onQuickStockChange={handleQuickStockChange}
@@ -1370,6 +1377,35 @@ export default function MartWorkspace({
           <MartExpiryMarkdownModal
             open={expiryAssistantOpen}
             onClose={() => setExpiryAssistantOpen(false)}
+            products={dbProducts}
+            actorEmail={user?.email || ""}
+            onApplied={async () => {
+              await syncProductsDelta?.();
+            }}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy Sophea Mart Quick Batch Photo Assistant */}
+      {quickPhotoOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <MartQuickPhotoModal
+            open={quickPhotoOpen}
+            onClose={() => setQuickPhotoOpen(false)}
+            products={dbProducts}
+            actorEmail={user?.email || ""}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy Sophea Mart Bulk Category Price Updater */}
+      {bulkPriceOpen && isAdmin && (
+        <Suspense fallback={null}>
+          <MartBulkPriceModal
+            open={bulkPriceOpen}
+            onClose={() => setBulkPriceOpen(false)}
             products={dbProducts}
             actorEmail={user?.email || ""}
             onApplied={async () => {

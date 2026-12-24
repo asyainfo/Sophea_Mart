@@ -14,7 +14,6 @@ import { AuthProvider } from "./shared/context/AuthContext";
 import { StoreProvider } from "./shared/context/StoreContext";
 import { useAuth } from "./shared/hooks/useAuth";
 
-import GlobalAudioAlerts from "./shared/components/system/GlobalAudioAlerts";
 import { ToastProvider, useToast } from "./shared/components/ui/Toast";
 import Button from "./shared/components/ui/Button";
 import ErrorBoundary from "./shared/components/ui/ErrorBoundary";
@@ -148,7 +147,6 @@ export default function App() {
           <AuthProvider>
             <StoreProvider>
               <BrowserRouter>
-                <GlobalAudioAlerts />
                 <ProtectedPortal />
               </BrowserRouter>
             </StoreProvider>

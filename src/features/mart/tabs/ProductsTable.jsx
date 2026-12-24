@@ -24,6 +24,8 @@ import {
   FiPackage,
   FiClipboard,
   FiPercent,
+  FiCamera,
+  FiDollarSign,
 } from "react-icons/fi";
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../shared/utils/currency";
 import {
@@ -58,6 +60,8 @@ export default function ProductsTable({
   onOpenReceiveStock,
   onOpenStocktake,
   onOpenExpiryAssistant,
+  onOpenQuickPhotos,
+  onOpenBulkPrices,
   onToggleStock,
   onQuickStockChange,
   onQuickPriceChange,
@@ -446,6 +450,41 @@ export default function ProductsTable({
               {healthCounts.expiring > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
                   {healthCounts.expiring}
+                </span>
+              )}
+            </Button>
+          )}
+          {isAdmin && onOpenBulkPrices && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenBulkPrices}
+              title={
+                lang.startsWith("km")
+                  ? "កែតម្លៃតាមប្រភេទទំនិញរហ័ស"
+                  : "Bulk Category Price Update"
+              }
+            >
+              <FiDollarSign size={14} className="text-blue-600 dark:text-blue-400" />
+              {lang.startsWith("km") ? "កែតម្លៃប្រភេទ" : "Bulk Prices"}
+            </Button>
+          )}
+          {isAdmin && onOpenQuickPhotos && (
+            <Button
+              small
+              variant="secondary"
+              onClick={onOpenQuickPhotos}
+              title={
+                lang.startsWith("km")
+                  ? "ថតរូបផលិតផលរហ័សជាបន្តបន្ទាប់"
+                  : "Quick Product Photo Assistant"
+              }
+            >
+              <FiCamera size={14} className="text-blue-600 dark:text-blue-400" />
+              {lang.startsWith("km") ? "ថតរូបរហ័ស" : "Quick Photos"}
+              {healthCounts.no_photo > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
+                  {healthCounts.no_photo}
                 </span>
               )}
             </Button>

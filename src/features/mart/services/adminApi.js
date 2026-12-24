@@ -5,9 +5,12 @@ import {
   syncProductsFromServer,
   loadLocalProductsSnapshot,
   getSchemaCapabilities,
+  inferSchemaCapabilities,
+  markProductTagArraysSupported,
   stripUnsupportedProductFields,
   clearLocalCatalogCache,
 } from "./syncEngine";
+import { formatProductPayloadForDb } from "../utils/product";
 import { validateImageFile, recordAdminActivity } from "../../../shared/utils/security";
 
 const cache = {
@@ -87,6 +90,15 @@ function isMissingColumnError(error) {
     error?.code === "42703" ||
     msg.includes("could not find") ||
     msg.includes("column")
+  );
+}
+
+function isMalformedArrayError(error) {
+  const msg = String(error?.message || "").toLowerCase();
+  return (
+    error?.code === "22P02" ||
+    msg.includes("malformed array literal") ||
+    msg.includes("array value must start with")
   );
 }
 
@@ -275,20 +287,51 @@ export const adminApi = {
 
   addProduct: async (productData, actorEmail = "") => {
     try {
-      const caps = await getSchemaCapabilities();
-      let payload = stripUnsupportedProductFields(productData, caps);
+      let caps = await getSchemaCapabilities();
+      if (Array.isArray(cache.products.data) && cache.products.data.length > 0) {
+        caps = inferSchemaCapabilities(cache.products.data) || caps;
+      }
+      let payload = formatProductPayloadForDb(
+        stripUnsupportedProductFields(productData, caps),
+        caps,
+      );
 
       let { data, error } = await supabase
         .from("products")
         .insert([payload])
         .select();
 
+      // Auto-convert sizes/variants to Postgres text[] array when schema uses array columns
+      if (error && isMalformedArrayError(error)) {
+        caps = markProductTagArraysSupported();
+        const arrayPayload = formatProductPayloadForDb(
+          stripUnsupportedProductFields(productData, caps),
+          caps,
+          true,
+        );
+        const retryArr = await supabase.from("products").insert([arrayPayload]).select();
+        data = retryArr.data;
+        error = retryArr.error;
+      }
+
       // Safety retry if DB lacks optional v2 columns
       if (error && isMissingColumnError(error)) {
-        const corePayload = stripUnsupportedProductFields(productData, {});
+        const corePayload = formatProductPayloadForDb(
+          stripUnsupportedProductFields(productData, {}),
+          caps,
+        );
         const retry = await supabase.from("products").insert([corePayload]).select();
         data = retry.data;
         error = retry.error;
+        if (error && isMalformedArrayError(error)) {
+          caps = markProductTagArraysSupported();
+          const retryCoreArr = await supabase
+            .from("products")
+            .insert([formatProductPayloadForDb(stripUnsupportedProductFields(productData, {}), caps, true)])
+            .select();
+          data = retryCoreArr.data;
+          error = retryCoreArr.error;
+        }
       }
 
       if (error) throw error;
@@ -318,8 +361,14 @@ export const adminApi = {
 
   updateProduct: async (id, productData, actorEmail = "") => {
     try {
-      const caps = await getSchemaCapabilities();
-      let payload = stripUnsupportedProductFields(productData, caps);
+      let caps = await getSchemaCapabilities();
+      if (Array.isArray(cache.products.data) && cache.products.data.length > 0) {
+        caps = inferSchemaCapabilities(cache.products.data) || caps;
+      }
+      let payload = formatProductPayloadForDb(
+        stripUnsupportedProductFields(productData, caps),
+        caps,
+      );
 
       let { data, error } = await supabase
         .from("products")
@@ -327,8 +376,28 @@ export const adminApi = {
         .eq("id", id)
         .select();
 
+      // Auto-convert sizes/variants to Postgres text[] array when schema uses array columns
+      if (error && isMalformedArrayError(error)) {
+        caps = markProductTagArraysSupported();
+        const arrayPayload = formatProductPayloadForDb(
+          stripUnsupportedProductFields(productData, caps),
+          caps,
+          true,
+        );
+        const retryArr = await supabase
+          .from("products")
+          .update(arrayPayload)
+          .eq("id", id)
+          .select();
+        data = retryArr.data;
+        error = retryArr.error;
+      }
+
       if (error && isMissingColumnError(error)) {
-        const corePayload = stripUnsupportedProductFields(productData, {});
+        const corePayload = formatProductPayloadForDb(
+          stripUnsupportedProductFields(productData, {}),
+          caps,
+        );
         const retry = await supabase
           .from("products")
           .update(corePayload)
@@ -336,6 +405,16 @@ export const adminApi = {
           .select();
         data = retry.data;
         error = retry.error;
+        if (error && isMalformedArrayError(error)) {
+          caps = markProductTagArraysSupported();
+          const retryCoreArr = await supabase
+            .from("products")
+            .update(formatProductPayloadForDb(stripUnsupportedProductFields(productData, {}), caps, true))
+            .eq("id", id)
+            .select();
+          data = retryCoreArr.data;
+          error = retryCoreArr.error;
+        }
       }
 
       if (error) throw error;

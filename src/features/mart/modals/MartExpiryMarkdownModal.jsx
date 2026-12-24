@@ -51,18 +51,24 @@ export default function MartExpiryMarkdownModal({
 
     (async () => {
       try {
-        let { data, error } = await supabase
-          .from("order_items")
-          .select("product_id, created_at")
+        // Query Orders by created_at first (order_items has no created_at column in base schema)
+        const { data: recentOrders } = await supabase
+          .from("Orders")
+          .select("id")
           .gte("created_at", cutoffIso)
-          .limit(600);
+          .neq("status", "voided")
+          .order("created_at", { ascending: false })
+          .limit(200);
 
-        if (error) {
-          const fallback = await supabase
+        const recentOrderIds = (recentOrders || []).map((o) => o.id).filter(Boolean);
+        let data = [];
+        if (recentOrderIds.length > 0) {
+          const itemsRes = await supabase
             .from("order_items")
             .select("product_id")
-            .limit(400);
-          data = fallback.data;
+            .in("order_id", recentOrderIds)
+            .limit(1000);
+          data = itemsRes.data || [];
         }
 
         if (!alive) return;

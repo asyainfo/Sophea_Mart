@@ -250,7 +250,171 @@ export default function OrdersTab({
           )}
         </div>
 
-        <div className="overflow-x-auto custom-scroll">
+        {/* Mobile-First Order Cards (Zero Horizontal Scroll on Smartphones) */}
+        <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {loading && orders.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-400">
+              {t("admin.orders_tab.loading_page", "Loading paginated orders from Supabase...")}
+            </div>
+          ) : orders.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-400">
+              {t("admin.orders_tab.no_match", "No orders match your filters.")}
+            </div>
+          ) : (
+            orders.map((o) => {
+              const receiptUrl = o.receipt_url || o.payment_proof_url || null;
+              const isChecked = validSelectedIds.includes(o.id);
+              const isVoided = o.status === "voided";
+              const payMethodLabel =
+                o.payment_method === "bank"
+                  ? isKm
+                    ? "ABA KHQR / ធនាគារ"
+                    : "ABA KHQR / Bank"
+                  : o.payment_method === "credit"
+                    ? isKm
+                      ? "ជំពាក់ (Credit)"
+                      : "Credit"
+                    : isKm
+                      ? "សាច់ប្រាក់"
+                      : "Cash";
+
+              return (
+                <div
+                  key={o.id}
+                  className={`p-4 space-y-2.5 transition-colors ${
+                    isChecked ? "bg-rose-50/60 dark:bg-rose-500/10" : ""
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectRow(o.id)}
+                          className="mt-0.5 text-slate-400 hover:text-blue-600 cursor-pointer shrink-0"
+                          aria-label={`Select order ${o.id}`}
+                        >
+                          {isChecked ? (
+                            <FiCheckSquare size={17} className="text-blue-600" />
+                          ) : (
+                            <FiSquare size={17} />
+                          )}
+                        </button>
+                      )}
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onInspectOrder?.(o.id)}
+                          className={`text-sm font-extrabold text-blue-600 dark:text-blue-400 hover:underline text-left break-all cursor-pointer ${
+                            isVoided ? "line-through opacity-60" : ""
+                          }`}
+                        >
+                          {o.id}
+                        </button>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {o.created_at ? toCambodiaDateKey(o.created_at) : "-"} • {o.total_items}{" "}
+                          {t("admin.overview_table.items", "items")}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-base font-extrabold text-slate-900 dark:text-white tabular-nums ${
+                          isVoided ? "line-through opacity-60" : ""
+                        }`}
+                      >
+                        {fmt(o.total_usd)}
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        {fmtKHR(o.total_usd)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                        {payMethodLabel}
+                        {o.bank_name ? ` (${o.bank_name})` : ""}
+                      </span>
+                      {o.payment_method === "bank" && receiptUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onViewReceipt?.(receiptUrl)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold cursor-pointer"
+                        >
+                          <FiImage size={11} />{" "}
+                          {t("admin.overview_table.view_receipt", "Receipt")}
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={processingId === o.id || isVoided}
+                      onClick={() =>
+                        onToggleOrderStatus?.(o.id, o.status, o.user_id, o.total_usd, o)
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold capitalize ${
+                        isVoided
+                          ? "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 cursor-not-allowed"
+                          : o.status === "completed"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 cursor-pointer"
+                      }`}
+                    >
+                      {processingId === o.id
+                        ? "..."
+                        : isVoided
+                          ? t("admin.orders_tab.voided", "Voided")
+                          : t(`order_modal.status_val.${o.status}`, o.status)}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => onInspectOrder?.(o.id)}
+                      className="flex-1 py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 text-xs font-bold cursor-pointer text-center"
+                    >
+                      {t("admin.orders_tab.view_items", "View Items")}
+                    </button>
+
+                    {isAdmin &&
+                      (o.status === "completed" || o.status === "pending") &&
+                      onVoidOrder && (
+                        <button
+                          type="button"
+                          disabled={processingId === o.id}
+                          onClick={() => onVoidOrder(o)}
+                          title={t("admin.orders_tab.void_restock", "Void & Restock Items")}
+                          className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-40"
+                        >
+                          <FiRotateCcw size={15} />
+                        </button>
+                      )}
+
+                    {isAdmin && onDeleteOrder && (
+                      <button
+                        type="button"
+                        disabled={processingId === o.id}
+                        onClick={() => onDeleteOrder(o)}
+                        title={t("admin.confirm_delete.confirm", "Delete")}
+                        className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer disabled:opacity-40"
+                      >
+                        <FiTrash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Full Table */}
+        <div className="hidden lg:block overflow-x-auto custom-scroll">
           <table className="w-full text-left border-collapse text-sm min-w-[820px]">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
