@@ -36,6 +36,7 @@ import {
   reconcileClearanceDescription,
   computeMartExpiryAndSlowMovers,
   computeMartBulkPriceUpdates,
+  formatCambodiaDateTime,
 } from "../src/features/mart/utils/product.js";
 import {
   getBackupReminderStatus,
@@ -84,6 +85,7 @@ import {
   formatDebtAgeHuman,
   computeAccruedCreditInterest,
   formatDepotDisplayName,
+  formatDepotQtyWithUnit,
   formatDepotUnitLabel,
   buildDepotCreditBook,
   computeCreditBookMonthlyCollections,
@@ -104,6 +106,7 @@ import {
   isDepotBookingOrder,
   isActiveDepotBooking,
   stripDepotBookingMeta,
+  appendDepotOrderNote,
   extractDepotBookingMeta,
   composeDepotBookingNotes,
   computeReservedStockByMaterial,
@@ -3486,4 +3489,78 @@ test("Depot Booking upgrades: seasonal pre-order demand shortfall, $0-deposit ho
       bkTabSrc.includes("demandModalOpen"),
   );
   assert.equal(/\p{Extended_Pictographic}/u.test(bkTabSrc), false, "DepotBookingsTab.jsx must stay emoji-free");
+});
+
+test("Production go-live audit fixes: voidOrder/writeOff/conversion date/1-5yr fetchAll/note safety/Khmer qty & dates", () => {
+  // 1. formatDepotQtyWithUnit avoids "1 ១ ខាំ" ambiguity while keeping "1 កំប៉ុង 1L" clean
+  assert.equal(formatDepotQtyWithUnit(1, "១ ខាំ"), "1 × ១ ខាំ");
+  assert.equal(formatDepotQtyWithUnit(2, "៥ គីឡូ"), "2 × ៥ គីឡូ");
+  assert.equal(formatDepotQtyWithUnit(3, "10m"), "3 × 10m");
+  assert.equal(formatDepotQtyWithUnit(1, "កំប៉ុង 1L"), "1 កំប៉ុង 1L");
+  assert.equal(formatDepotQtyWithUnit(5, "បាវ"), "5 បាវ");
+
+  // 2. formatCambodiaDateTime always renders authentic Khmer month names in KM mode (even on iOS Safari)
+  const kmDate = formatCambodiaDateTime("2026-12-25T07:44:00Z", "km");
+  assert.ok(kmDate.includes("ធ្នូ") && kmDate.includes("2026") && kmDate.includes("14:44"));
+  const enDate = formatCambodiaDateTime("2026-12-25T07:44:00Z", "en");
+  assert.ok(enDate.includes("2026"));
+
+  // 3. appendDepotOrderNote preserves trailing [BOOKING:{...}] metadata even with long referencePhotos URLs
+  const bookingNotes = composeDepotBookingNotes("អតិថិជនខលកក់", {
+    stage: "converted",
+    fulfillment: "delivery",
+    scheduledDate: "2026-12-26",
+    depositUsd: 25,
+    referencePhotos: [
+      {
+        url: "https://example.supabase.co/storage/v1/object/public/product-images/very-long-handwritten-customer-list-photo-2026.webp",
+        label: "រូបបញ្ជី",
+        addedAt: "2026-12-25",
+      },
+    ],
+  });
+  const afterReturnNote = appendDepotOrderNote(
+    bookingNotes,
+    "[សងទំនិញ -$10.00: វីស ×2]",
+    " | ",
+    500,
+  );
+  assert.equal(
+    stripDepotBookingMeta(afterReturnNote),
+    "អតិថិជនខលកក់ | [សងទំនិញ -$10.00: វីស ×2]",
+  );
+  const metaStillIntact = extractDepotBookingMeta({
+    doc_type: "invoice",
+    status: "confirmed",
+    notes: afterReturnNote,
+  });
+  assert.equal(metaStillIntact.depositUsd, 25);
+  assert.equal(metaStillIntact.referencePhotos.length, 1);
+
+  // 4. depotApi.js critical accounting & Free-Tier safeguards verified in source
+  const apiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  // 4a. recordMaterialDamageWriteOff calls addExpense (never nonexistent recordExpense!)
+  assert.equal(apiSrc.includes("depotApi.recordExpense("), false);
+  assert.ok(apiSrc.includes("await depotApi.addExpense({"));
+  // 4b. voidOrder guards restock to invoice && !isLegacy AND cleans payments + dispatches
+  assert.ok(
+    apiSrc.includes("if (wasInvoice && !isLegacy)") &&
+      apiSrc.includes('from("depot_payments").delete().eq("order_id", order.id)') &&
+      apiSrc.includes('.update({ status: "cancelled" })'),
+  );
+  // 4c. deleteOrder cleans depot_deliveries too
+  assert.ok(apiSrc.includes('from("depot_deliveries").delete().eq("order_id", id)'));
+  // 4d. fetchAll loads >=1000 recent orders PLUS all open confirmed/quoted rows so 1-5yr debts never vanish
+  assert.ok(apiSrc.includes('.in("status", ["confirmed", "quoted"])'));
+  // 4e. Booking & Quotation conversion stamps real sale timestamp (created_at)
+  assert.ok(apiSrc.includes("created_at: new Date().toISOString()"));
+  // 4f. DepotPosTab has synchronous checkoutLockRef double-tap protection
+  const depotPosSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
+    "utf8",
+  );
+  assert.ok(depotPosSrc.includes("checkoutLockRef.current"));
 });

@@ -2634,6 +2634,33 @@ export function stripDepotBookingMeta(notes = "") {
   return `${str.slice(0, span.removeStart)}${str.slice(span.end)}`.trim();
 }
 
+/**
+ * Safely appends human notes (e.g. driver note, return credit tag, follow-up note) while
+ * keeping any embedded [BOOKING:{...}] metadata 100% intact (never sliced/corrupted).
+ */
+export function appendDepotOrderNote(existingNotes = "", addition = "", sep = " • ", maxUserChars = 400) {
+  const addClean = String(addition || "").trim();
+  const str = String(existingNotes || "");
+  if (!addClean) return str;
+  const span = findBookingMetaSpan(str);
+  const humanPart = stripDepotBookingMeta(str);
+  const mergedHuman = [humanPart, addClean].filter(Boolean).join(sep).slice(0, maxUserChars);
+  if (!span) return mergedHuman;
+  const bookingTag = `[BOOKING:${span.jsonText}]`;
+  return mergedHuman ? `${mergedHuman}\n${bookingTag}` : bookingTag;
+}
+
+/**
+ * Prevents visual ambiguity like "1 ១ ខាំ" (which looks like "11 ខាំ") when a unit label
+ * already begins with a Khmer or Arabic numeral ("១ ខាំ", "៥ គីឡូ", "10m").
+ */
+export function formatDepotQtyWithUnit(qty, unitLabel = "") {
+  const q = qty ?? 0;
+  const u = String(unitLabel || "").trim();
+  if (!u) return String(q);
+  return /^[០-៩0-9]/.test(u) ? `${q} × ${u}` : `${q} ${u}`;
+}
+
 export function extractDepotBookingMeta(order) {
   const fallbackFulfillment = order?.delivery_status === "pickup" ? "pickup" : "delivery";
   const base = {

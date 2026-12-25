@@ -47,6 +47,7 @@ import {
   DEPOT_BOOKING_TIME_SLOTS,
   extractDepotBookingMeta,
   formatDepotDisplayName,
+  formatDepotQtyWithUnit,
   formatDepotUnitLabel,
   getDepotBookingExpiryInfo,
   getDepotBookingUrgency,
@@ -1476,8 +1477,10 @@ export default function DepotBookingsTab({
 
                           <div className="text-right shrink-0 tabular-nums">
                             <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                              {it.qty_ordered}{" "}
-                              {formatDepotUnitLabel(it.sale_unit || it.base_unit || "", isKm)}
+                              {formatDepotQtyWithUnit(
+                                it.qty_ordered,
+                                formatDepotUnitLabel(it.sale_unit || it.base_unit || "", isKm),
+                              )}
                             </div>
                             <div className="text-[10.5px] font-semibold text-slate-400">
                               {fmt(it.line_total_usd)}
@@ -2672,7 +2675,10 @@ export default function DepotBookingsTab({
                           >
                             {bk.customerName}:{" "}
                             <strong>
-                              {bk.qtyOrdered} {formatDepotUnitLabel(bk.saleUnit, isKm)}
+                              {formatDepotQtyWithUnit(
+                                bk.qtyOrdered,
+                                formatDepotUnitLabel(bk.saleUnit, isKm),
+                              )}
                             </strong>
                             {bk.scheduledDate ? ` (${bk.scheduledDate.slice(5)})` : ""}
                           </span>

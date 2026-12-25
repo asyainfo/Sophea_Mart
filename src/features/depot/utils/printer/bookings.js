@@ -6,6 +6,7 @@ import {
   buildDepotBookingSummary,
   DEPOT_BOOKING_TIME_SLOTS,
   extractDepotBookingMeta,
+  formatDepotQtyWithUnit,
   getDepotBookingUrgency,
   round2,
   stripDepotBookingMeta,
@@ -66,7 +67,7 @@ export function printDepotBookingSlip(booking, { depotSettings = null } = {}) {
             <strong>${escapePrintHtml(khName(it.name || ""))}</strong>
             ${it.spec ? `<div class="sub">${escapePrintHtml(it.spec)}</div>` : ""}
           </td>
-          <td class="num"><strong>${it.qty_ordered ?? 0} ${escapePrintHtml(khUnit(it.sale_unit || it.base_unit || ""))}</strong></td>
+          <td class="num"><strong>${escapePrintHtml(formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")))}</strong></td>
           <td class="num">${escapePrintHtml(fmt(it.unit_price_usd))}</td>
           <td class="num"><strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong></td>
         </tr>
@@ -313,7 +314,7 @@ export async function shareOrDownloadDepotBookingImage(booking, { depotSettings 
     ctx.fillStyle = "#334155";
     ctx.font = '600 15px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(
-      `${it.qty_ordered ?? 0} ${khUnit(it.sale_unit || it.base_unit || "")}`,
+      formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")),
       W - PAD - 195,
       y + 31,
     );
@@ -477,7 +478,7 @@ export function formatDepotBookingTelegram(booking, depotSettings = null) {
     const mark = packedSet.has(idx) ? "[✓]" : "[ ]";
     const specTxt = it.spec ? ` (${escTg(it.spec)})` : "";
     lines.push(
-      `  ${mark} ${idx + 1}. ${escTg(khName(it.name || ""))}${specTxt} × <b>${it.qty_ordered} ${escTg(khUnit(it.sale_unit || it.base_unit || ""))}</b> (${fmt(it.line_total_usd)})`,
+      `  ${mark} ${idx + 1}. ${escTg(khName(it.name || ""))}${specTxt} — <b>${escTg(formatDepotQtyWithUnit(it.qty_ordered, khUnit(it.sale_unit || it.base_unit || "")))}</b> (${fmt(it.line_total_usd)})`,
     );
   });
   if (items.length > 30) lines.push(`  • ...និង ${items.length - 30} មុខទៀត`);
@@ -520,7 +521,7 @@ export function formatDepotBookingCustomerText(booking, depotSettings = null) {
     `--------------------------------`,
     ...items.map(
       (it, idx) =>
-        `${idx + 1}. ${khName(it.name || "")} × ${it.qty_ordered} ${khUnit(it.sale_unit || it.base_unit || "")} = ${fmt(it.line_total_usd)}`,
+        `${idx + 1}. ${khName(it.name || "")} (${formatDepotQtyWithUnit(it.qty_ordered, khUnit(it.sale_unit || it.base_unit || ""))}) = ${fmt(it.line_total_usd)}`,
     ),
     `--------------------------------`,
     Number(booking.delivery_fee_usd || 0) > 0
@@ -562,7 +563,7 @@ export function formatDepotBookingReadyNotifyText(booking, depotSettings = null)
     `ចំនួនទំនិញ៖ ${items.length} មុខ`,
     ...items.slice(0, 12).map(
       (it, idx) =>
-        `  ${idx + 1}. ${khName(it.name || "")} × ${it.qty_ordered} ${khUnit(it.sale_unit || it.base_unit || "")}`,
+        `  ${idx + 1}. ${khName(it.name || "")} (${formatDepotQtyWithUnit(it.qty_ordered, khUnit(it.sale_unit || it.base_unit || ""))})`,
     ),
     items.length > 12 ? `  • ...និង ${items.length - 12} មុខទៀត` : null,
     `--------------------------------`,

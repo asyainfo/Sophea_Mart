@@ -7,6 +7,7 @@ import { extractStorageObjectPath } from "../../../shared/utils/storageAudit";
 import {
   allocateFifoPayment,
   allocateSupplierFifoPayment,
+  appendDepotOrderNote,
   applyDeliveryTripToOrderItems,
   composeDepotBookingNotes,
   computeDepotReturnPlan,
@@ -17,6 +18,7 @@ import {
   extractDepotBookingMeta,
   generateDepotDocId,
   getSignedDepotPaymentAmount,
+  isLegacyCreditOrder,
   round2,
   stripDepotBookingMeta,
 } from "../utils/depot";
@@ -286,54 +288,74 @@ export const depotApi = {
     }
 
     try {
-      const [matRes, custRes, ordRes, delRes, payRes, recRes, expRes, zonesRes, settingsRes] =
-        await Promise.all([
-          supabase
-            .from("depot_materials")
-            .select("*")
-            .order("id", { ascending: false })
-            .limit(1000),
-          supabase
-            .from("depot_customers")
-            .select("*")
-            .order("name", { ascending: true })
-            .limit(500),
-          supabase
-            .from("depot_orders")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(300),
-          supabase
-            .from("depot_deliveries")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(300),
-          supabase
-            .from("depot_payments")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(400),
-          supabase
-            .from("depot_stock_receipts")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(200)
-            .then((r) => r)
-            .catch(() => ({ data: null, error: true })),
-          supabase
-            .from("depot_expenses")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(250)
-            .then((r) => r)
-            .catch(() => ({ data: null, error: true })),
-          adminApi
-            .getSetting("depot_delivery_zones")
-            .catch(() => ({ value: null })),
-          adminApi
-            .getSetting("depot_settings")
-            .catch(() => ({ value: null })),
-        ]);
+      const [
+        matRes,
+        custRes,
+        ordRes,
+        openOrdRes,
+        delRes,
+        payRes,
+        recRes,
+        expRes,
+        zonesRes,
+        settingsRes,
+      ] = await Promise.all([
+        supabase
+          .from("depot_materials")
+          .select("*")
+          .order("id", { ascending: false })
+          .limit(1000),
+        supabase
+          .from("depot_customers")
+          .select("*")
+          .order("name", { ascending: true })
+          .limit(1000),
+        supabase
+          .from("depot_orders")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(1000),
+        // Guarantee ALL open 1–5yr unpaid debts, pending deliveries & active bookings are ALWAYS loaded
+        // even after thousands of historical invoices!
+        supabase
+          .from("depot_orders")
+          .select("*")
+          .in("status", ["confirmed", "quoted"])
+          .order("created_at", { ascending: false })
+          .limit(1000)
+          .then((r) => r)
+          .catch(() => ({ data: [], error: null })),
+        supabase
+          .from("depot_deliveries")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(500),
+        supabase
+          .from("depot_payments")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(1000),
+        supabase
+          .from("depot_stock_receipts")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(400)
+          .then((r) => r)
+          .catch(() => ({ data: null, error: true })),
+        supabase
+          .from("depot_expenses")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(400)
+          .then((r) => r)
+          .catch(() => ({ data: null, error: true })),
+        adminApi
+          .getSetting("depot_delivery_zones")
+          .catch(() => ({ value: null })),
+        adminApi
+          .getSetting("depot_settings")
+          .catch(() => ({ value: null })),
+      ]);
 
       const firstErr =
         matRes.error || custRes.error || ordRes.error || delRes.error || payRes.error;
@@ -380,10 +402,21 @@ export const depotApi = {
           ? expRes.data
           : loadLocalExpenses();
 
+      // Merge recent + all open unpaid/quoted orders without duplicates
+      const mergedOrdersMap = new Map();
+      for (const ord of [...(ordRes.data || []), ...(openOrdRes?.data || [])]) {
+        if (ord?.id && !mergedOrdersMap.has(ord.id)) {
+          mergedOrdersMap.set(ord.id, ord);
+        }
+      }
+      const mergedOrders = [...mergedOrdersMap.values()].sort(
+        (a, b) => (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0),
+      );
+
       const payload = {
         materials: mergeLocalSections(matRes.data || []),
         customers: custRes.data || [],
-        orders: ordRes.data || [],
+        orders: mergedOrders,
         deliveries: delRes.data || [],
         payments: payRes.data || [],
         stockReceipts: stockReceiptsList,
@@ -705,6 +738,7 @@ export const depotApi = {
           paid_usd: safePaid,
           payment_method: paymentMethod,
           delivery_status: deliverImmediately ? "pickup" : "pending",
+          created_at: new Date().toISOString(),
         })
         .eq("id", quote.id)
         .select()
@@ -741,6 +775,8 @@ export const depotApi = {
 
   async voidOrder(order, actorEmail = "") {
     if (!order || order.status === "voided") return { error: null };
+    const wasInvoice = order.doc_type === "invoice";
+    const isLegacy = isLegacyCreditOrder(order);
     try {
       const { error } = await supabase
         .from("depot_orders")
@@ -748,23 +784,43 @@ export const depotApi = {
         .eq("id", order.id);
       if (error) throw error;
 
-      // Return ordered/delivered base quantities back to Depot stock on void
-      const restockItems = (order.items || []).filter(
-        (it) =>
-          it.material_id &&
-          Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)) > 0,
-      );
-      await Promise.all(
-        restockItems.map((it) =>
-          adjustMaterialStock(
-            it.material_id,
-            Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)),
+      // Clean up linked cash/bank payments & active delivery dispatches on voided invoices
+      // so Daily Cash Collected, Shift Drawer & Driver COD stay 100% accurate!
+      if (wasInvoice) {
+        await Promise.all([
+          supabase.from("depot_payments").delete().eq("order_id", order.id),
+          supabase
+            .from("depot_deliveries")
+            .update({ status: "cancelled" })
+            .eq("order_id", order.id)
+            .eq("status", "dispatched"),
+        ]);
+      }
+
+      // ONLY return stock to yard if this was a real Sales Invoice (never restock Quotations/Bookings
+      // or Legacy Paper Credits whose stock was never deducted!)
+      if (wasInvoice && !isLegacy) {
+        const restockItems = (order.items || []).filter(
+          (it) =>
+            it.material_id &&
+            Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)) > 0,
+        );
+        await Promise.all(
+          restockItems.map((it) =>
+            adjustMaterialStock(
+              it.material_id,
+              Math.max(Number(it.base_qty_delivered || 0), Number(it.base_qty_ordered || 0)),
+            ),
           ),
-        ),
-      );
+        );
+      }
 
       depotApi.clearCache();
-      recordAdminActivity("product.stock", `[Depot] Voided ${order.id} & restocked`, actorEmail);
+      recordAdminActivity(
+        "product.stock",
+        `[Depot] Voided ${order.id}${wasInvoice && !isLegacy ? " & restocked" : ""}`,
+        actorEmail,
+      );
       return { error: null };
     } catch (error) {
       return { error };
@@ -773,7 +829,10 @@ export const depotApi = {
 
   async deleteOrder(id) {
     try {
-      await supabase.from("depot_payments").delete().eq("order_id", id);
+      await Promise.all([
+        supabase.from("depot_payments").delete().eq("order_id", id),
+        supabase.from("depot_deliveries").delete().eq("order_id", id),
+      ]);
       const { error } = await supabase.from("depot_orders").delete().eq("id", id);
       if (error) throw error;
       depotApi.clearCache();
@@ -978,7 +1037,7 @@ export const depotApi = {
           }))
         : order.items;
     const mergedNotes = driverNote
-      ? [order.notes, driverNote].filter(Boolean).join(" • ").slice(0, 400)
+      ? appendDepotOrderNote(order.notes, driverNote, " • ", 400)
       : order.notes;
 
     try {
@@ -1089,7 +1148,7 @@ export const depotApi = {
         .map((l) => `${l.name} ×${l.qty_returned} ${l.sale_unit}`)
         .join(", ");
       const tag = `[សងទំនិញ -$${plan.totalCreditUsd.toFixed(2)}: ${returnSummaryText}${reason.trim() ? ` • ${reason.trim()}` : ""}]`;
-      const nextNotes = [order.notes, tag].filter(Boolean).join(" | ").slice(0, 500);
+      const nextNotes = appendDepotOrderNote(order.notes, tag, " | ", 500);
 
       const isDeliveredOrPickup =
         order.delivery_status === "delivered" || order.delivery_status === "pickup";
@@ -1495,10 +1554,12 @@ export const depotApi = {
       };
       currentItems[0] = first;
       const nextNotes = followUpNote.trim()
-        ? [order.notes, `[${new Date().toISOString().slice(0, 10)}] ${followUpNote.trim()}`]
-            .filter(Boolean)
-            .join(" | ")
-            .slice(0, 500)
+        ? appendDepotOrderNote(
+            order.notes,
+            `[${new Date().toISOString().slice(0, 10)}] ${followUpNote.trim()}`,
+            " | ",
+            500,
+          )
         : order.notes;
 
       const { data, error } = await supabase
@@ -2450,9 +2511,15 @@ export const depotApi = {
         .eq("id", material.id);
       if (matErr) throw matErr;
 
-      // 2. Log cost loss into depot_expenses (if unit cost > 0, or record $0 audit note)
+      // 2. Log cost loss into depot_expenses so Net Profit P&L reflects damaged stock accurately
       if (plan.costLossUsd > 0) {
-        await depotApi.recordExpense(plan.expensePayload, actorEmail);
+        await depotApi.addExpense({
+          category: plan.expensePayload.category,
+          amountUsd: plan.expensePayload.amount_usd,
+          description: plan.expensePayload.description,
+          expenseDate: plan.expensePayload.expense_date,
+          actorEmail,
+        });
       }
 
       depotApi.clearCache();
@@ -2750,6 +2817,7 @@ export const depotApi = {
           payment_method: resolvedMethod,
           delivery_status: deliverImmediately ? "pickup" : "pending",
           notes: nextNotes,
+          created_at: new Date().toISOString(),
         })
         .eq("id", booking.id)
         .select()

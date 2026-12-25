@@ -197,6 +197,7 @@ export default function DepotPosTab({
   const [offlineQueue, setOfflineQueue] = useState(() => loadDepotOfflinePosQueue());
   const [syncingOffline, setSyncingOffline] = useState(false);
   const syncingOfflineRef = useRef(false);
+  const checkoutLockRef = useRef(false);
 
   const handleSyncOfflineQueue = async (silent = false) => {
     if (syncingOfflineRef.current) return;
@@ -804,7 +805,7 @@ export default function DepotPosTab({
   };
 
   const executeCheckout = async (methodOverride = null) => {
-    if (!cart.length || checkingOut) return;
+    if (!cart.length || checkingOut || checkoutLockRef.current) return;
     const finalMethod = methodOverride || paymentMethod;
 
     if (finalMethod === "cash" && !cashCalc.isEnoughCash) {
@@ -878,6 +879,7 @@ export default function DepotPosTab({
       );
     };
 
+    checkoutLockRef.current = true;
     setCheckingOut(true);
     try {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -918,6 +920,7 @@ export default function DepotPosTab({
       );
       onReload?.(true);
     } finally {
+      checkoutLockRef.current = false;
       setCheckingOut(false);
     }
   };

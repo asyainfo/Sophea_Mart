@@ -1,7 +1,7 @@
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../../shared/utils/currency.js";
 import { escapePrintHtml, printHtmlIsolated } from "../../../../shared/utils/thermalPrinter.js";
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
-import { round2, stripDepotBookingMeta } from "../depot.js";
+import { formatDepotQtyWithUnit, round2, stripDepotBookingMeta } from "../depot.js";
 import { getEffectiveDepotKhqrConfig } from "../depotSettings.js";
 import { formatKhmerDateTime, khName, khUnit, resolveOrderInterestInfo, escTg, BASE_DOC_CSS, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
 
@@ -415,7 +415,10 @@ export async function shareOrDownloadDriverPickListImage(
     ctx.textAlign = "right";
     ctx.fillStyle = "#0f172a";
     ctx.font = boldFont;
-    const qtyText = `${it.qty_ordered ?? 0} ${khUnit(it.sale_unit || it.base_unit || "")}`;
+    const qtyText = formatDepotQtyWithUnit(
+      it.qty_ordered ?? 0,
+      khUnit(it.sale_unit || it.base_unit || ""),
+    );
     ctx.fillText(
       hidePrices ? qtyText : `${qtyText} • ${fmt(it.line_total_usd)}`,
       W - PAD - 14,
@@ -673,7 +676,7 @@ export async function shareOrDownloadDepotOrderImage(
     ctx.fillStyle = "#334155";
     ctx.font = '600 15.5px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(
-      `${it.qty_ordered ?? 0} ${khUnit(it.sale_unit || it.base_unit || "")}`,
+      formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")),
       W - PAD - 210,
       y + 31,
     );

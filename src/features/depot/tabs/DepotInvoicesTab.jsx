@@ -49,6 +49,7 @@ import {
   computeDepotOrderTotals,
   createCustomDepotLineItem,
   formatDepotDisplayName,
+  formatDepotQtyWithUnit,
   formatDepotUnitLabel,
   getMaterialSaleOptions,
   isActiveDepotBooking,
@@ -1204,7 +1205,10 @@ export default function DepotInvoicesTab({
                         >
                           {formatDepotDisplayName(it.name, isKm)}:{" "}
                           <strong>
-                            {it.qty_ordered} {formatDepotUnitLabel(it.sale_unit, isKm)}
+                            {formatDepotQtyWithUnit(
+                              it.qty_ordered,
+                              formatDepotUnitLabel(it.sale_unit, isKm),
+                            )}
                           </strong>
                         </span>
                       ))}

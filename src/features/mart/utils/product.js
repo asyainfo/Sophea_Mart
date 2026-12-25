@@ -342,10 +342,40 @@ export function extractLinkedOrderId(itemsDesc) {
   return match ? match[1].trim() : null;
 }
 
+const KM_MONTH_NAMES = [
+  "មករា",
+  "កុម្ភៈ",
+  "មីនា",
+  "មេសា",
+  "ឧសភា",
+  "មិថុនា",
+  "កក្កដា",
+  "សីហា",
+  "កញ្ញា",
+  "តុលា",
+  "វិច្ឆិកា",
+  "ធ្នូ",
+];
+
 export function formatCambodiaDateTime(dateInput, lang = "en") {
   try {
     const d = dateInput ? new Date(dateInput) : new Date();
-    return d.toLocaleString(lang?.startsWith("km") ? "km-KH" : "en-US", {
+    if (Number.isNaN(d.getTime())) return "";
+    if (String(lang || "").toLowerCase().startsWith("km")) {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Phnom_Penh",
+        day: "numeric",
+        month: "numeric",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).formatToParts(d);
+      const get = (t) => parts.find((p) => p.type === t)?.value || "";
+      const mIdx = Math.max(0, Math.min(11, Number(get("month") || 1) - 1));
+      return `${get("day")} ${KM_MONTH_NAMES[mIdx]} ${get("year")} • ${get("hour")}:${get("minute")}`;
+    }
+    return d.toLocaleString("en-US", {
       timeZone: "Asia/Phnom_Penh",
       dateStyle: "medium",
       timeStyle: "short",
