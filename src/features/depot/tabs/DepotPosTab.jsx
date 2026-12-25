@@ -48,6 +48,7 @@ import {
   getMaterialSaleOptions,
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
+  parseDepotNumber,
   round2,
 } from "../utils/depot";
 import {
@@ -556,26 +557,26 @@ export default function DepotPosTab({
     }
   };
 
-  const updateCartLine = (idx, patch) => {
+  const updateCartLine = (idx, patch, { removeIfZero = false } = {}) => {
     setCart((prev) =>
       prev
         .map((line, i) => {
           if (i !== idx) return line;
-          const nextQty =
-            patch.qty_ordered !== undefined ? Number(patch.qty_ordered) : line.qty_ordered;
-          if (nextQty <= 0) return null;
+          const rawQty =
+            patch.qty_ordered !== undefined ? patch.qty_ordered : line.qty_ordered;
+          const nextQty = rawQty === "" ? 0 : Math.max(0, parseDepotNumber(rawQty, 0));
+          if (removeIfZero && nextQty <= 0) return null;
 
           // Custom one-off item (not linked to catalog material)
           if (!line.material_id || line.is_custom) {
-            const nextPrice =
-              patch.unit_price_usd !== undefined
-                ? Math.max(0, Number(patch.unit_price_usd || 0))
-                : Number(line.unit_price_usd || 0);
+            const rawPrice =
+              patch.unit_price_usd !== undefined ? patch.unit_price_usd : line.unit_price_usd;
+            const nextPrice = rawPrice === "" ? 0 : Math.max(0, parseDepotNumber(rawPrice, 0));
             return {
               ...line,
-              qty_ordered: round2(nextQty),
+              qty_ordered: rawQty === "" ? "" : round2(nextQty),
               base_qty_ordered: round2(nextQty),
-              unit_price_usd: nextPrice,
+              unit_price_usd: rawPrice === "" ? "" : nextPrice,
               line_total_usd: round2(nextQty * nextPrice),
             };
           }
@@ -586,19 +587,25 @@ export default function DepotPosTab({
           const secChanged =
             patch.section_id !== undefined &&
             String(patch.section_id) !== String(line.section_id ?? line.unit_mode);
-          return computeDepotLineItem({
+          const rawPrice =
+            patch.unit_price_usd !== undefined
+              ? patch.unit_price_usd
+              : secChanged
+                ? null
+                : line.unit_price_usd;
+          const computed = computeDepotLineItem({
             material: mat,
             unitMode: nextSecId,
             sectionId: nextSecId,
             qty: nextQty,
             priceTier,
-            customUnitPrice:
-              patch.unit_price_usd !== undefined
-                ? patch.unit_price_usd
-                : secChanged
-                  ? null
-                  : line.unit_price_usd,
+            customUnitPrice: rawPrice === "" ? 0 : rawPrice,
           });
+          return {
+            ...computed,
+            ...(rawQty === "" ? { qty_ordered: "" } : {}),
+            ...(rawPrice === "" ? { unit_price_usd: "" } : {}),
+          };
         })
         .filter(Boolean),
     );
@@ -826,6 +833,31 @@ export default function DepotPosTab({
       return;
     }
 
+    const normalizedCart = cart
+      .map((line) => {
+        const qty = Math.max(0, round2(parseDepotNumber(line.qty_ordered, 0)));
+        const price = Math.max(0, parseDepotNumber(line.unit_price_usd, 0));
+        const conv = Math.max(0.0001, Number(line.conversion || 1));
+        const baseQty = round2(qty * conv);
+        return {
+          ...line,
+          qty_ordered: qty,
+          base_qty_ordered: baseQty,
+          unit_price_usd: price,
+          line_total_usd: round2(qty * price),
+          line_cost_usd: round2(baseQty * Math.max(0, Number(line.base_cost_usd || 0))),
+        };
+      })
+      .filter((l) => l.qty_ordered > 0);
+
+    if (!normalizedCart.length) {
+      triggerToast?.(
+        isKm ? "សូមបញ្ចូលចំនួនទំនិញលើសពី ០!" : "Please enter quantity greater than 0!",
+        "warning",
+      );
+      return;
+    }
+
     const paidNow =
       finalMethod === "credit"
         ? Math.min(orderTotals.totalUsd, Math.max(0, round2(Number(creditDepositUsd || 0))))
@@ -838,7 +870,7 @@ export default function DepotPosTab({
       customer_phone: customerPhone.trim(),
       site_location: needsDelivery ? siteLocation.trim() : "",
       price_tier: priceTier,
-      items: cart,
+      items: normalizedCart,
       subtotal_usd: orderTotals.subtotalUsd,
       discount_usd: orderTotals.discountUsd,
       delivery_fee_usd: orderTotals.deliveryFeeUsd,
@@ -1481,9 +1513,11 @@ export default function DepotPosTab({
                         <button
                           type="button"
                           onClick={() =>
-                            updateCartLine(idx, {
-                              qty_ordered: round2(Number(line.qty_ordered) - 1),
-                            })
+                            updateCartLine(
+                              idx,
+                              { qty_ordered: round2(Number(line.qty_ordered || 0) - 1) },
+                              { removeIfZero: true },
+                            )
                           }
                           className="w-7 h-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
                         >
@@ -1492,11 +1526,16 @@ export default function DepotPosTab({
                         <input
                           type="number"
                           step="any"
-                          min="0.1"
+                          min="0.01"
                           value={line.qty_ordered}
                           onChange={(e) =>
                             updateCartLine(idx, { qty_ordered: e.target.value })
                           }
+                          onBlur={() => {
+                            if (!line.qty_ordered || Number(line.qty_ordered) <= 0) {
+                              updateCartLine(idx, { qty_ordered: 1 });
+                            }
+                          }}
                           className="w-12 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-center font-extrabold"
                         />
                         <button

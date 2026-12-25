@@ -857,7 +857,8 @@ export default function DepotSupplierPayablesSection({
       <ConfirmModal
         open={Boolean(deleteTarget)}
         onClose={() => !deleteBusy && setDeleteTarget(null)}
-        danger
+        variant="danger"
+        iconType="danger"
         loading={deleteBusy}
         title={isKm ? "លុបវិក្កយបត្រអ្នកផ្គត់ផ្គង់?" : "Delete Supplier Bill?"}
         message={

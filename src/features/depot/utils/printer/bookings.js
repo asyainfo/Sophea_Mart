@@ -1,6 +1,7 @@
 // Sokleang Depot — Phone Call / Advance Booking Printers (A5 Packing Slip, 2x PNG, Khmer Telegram & SMS)
 // Clean monochrome slate + warm amber executive design; zero raw OS emojis.
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../../shared/utils/currency.js";
+import { getCustomerKhqrPresentation } from "../../../../shared/utils/khqr.js";
 import { escapePrintHtml, printHtmlIsolated } from "../../../../shared/utils/thermalPrinter.js";
 import {
   buildDepotBookingSummary,
@@ -689,4 +690,543 @@ export function formatDepotBookingDemandTelegram(demandReport, depotSettings = n
 
 export function formatDepotBookingDemandPlainText(demandReport, depotSettings = null) {
   return formatDepotBookingDemandTelegram(demandReport, depotSettings).replace(/<[^>]*>/g, "");
+}
+
+/**
+ * Formats a polite, official Khmer Deposit Confirmation text ready to send back
+ * via Messenger / Telegram / SMS once the customer transfers or hands over a booking deposit.
+ */
+export function formatDepotBookingDepositText(booking, depotSettings = null) {
+  if (!booking) return "";
+  const info = getHeaderInfo(depotSettings);
+  const meta = extractDepotBookingMeta(booking);
+  const items = Array.isArray(booking.items) ? booking.items : [];
+  const totalUsd = round2(Number(booking.total_usd || 0));
+  const depositUsd = round2(Number(meta.depositUsd || 0));
+  const balanceUsd = round2(Math.max(0, totalUsd - depositUsd));
+  const rate = getRuntimeExchangeRate();
+  const isDelivery = meta.fulfillment === "delivery";
+  const methodKm = meta.depositMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់";
+
+  const lines = [
+    `${info.nameKm} (${info.phone})`,
+    `បង្កាន់ដៃបញ្ជាក់ទទួលប្រាក់កក់ • លេខ #${booking.id}`,
+    `កាលបរិច្ឆេទ៖ ${formatKhmerDateTime(booking.created_at || new Date().toISOString())}`,
+    `អតិថិជន៖ ${booking.customer_name || "អតិថិជន"}${booking.customer_phone ? ` (${booking.customer_phone})` : ""}`,
+    `ណាត់ទទួល៖ ${formatBookingScheduleKm(meta)} • ${isDelivery ? "ដេប៉ូដឹកជញ្ជូន" : "មកយកផ្ទាល់"}`,
+    isDelivery && booking.site_location ? `ទីតាំងដឹក៖ ${booking.site_location}` : null,
+    `--------------------------------`,
+    ...items.slice(0, 15).map(
+      (it, idx) =>
+        `${idx + 1}. ${khName(it.name || "")} (${formatDepotQtyWithUnit(it.qty_ordered, khUnit(it.sale_unit || it.base_unit || ""))}) = ${fmt(it.line_total_usd)}`,
+    ),
+    items.length > 15 ? `• ...និង ${items.length - 15} មុខទៀត` : null,
+    `--------------------------------`,
+    `សរុបប៉ាន់ស្មាន៖ ${fmt(totalUsd)} (${fmtKHR(totalUsd, rate)})`,
+    `ប្រាក់កក់បានទទួល (${methodKm})៖ ${fmt(depositUsd)} (${fmtKHR(depositUsd, rate)})`,
+    balanceUsd > 0.009
+      ? `នៅត្រូវទូទាត់ពេលទទួល៖ ${fmt(balanceUsd)} (${fmtKHR(balanceUsd, rate)})`
+      : `ស្ថានភាព៖ បានបង់កក់ពេញ ១០០% រួចរាល់`,
+    info.bankAccountText && balanceUsd > 0.009 ? `គណនីធនាគារ៖ ${info.bankAccountText}` : null,
+    `សូមរក្សាសារនេះសម្រាប់បង្ហាញពេលមកទទួលទំនិញ — សូមអរគុណ!`,
+  ].filter(Boolean);
+
+  return lines.join("\n");
+}
+
+/**
+ * Prints an Official Khmer Phone Booking Deposit Receipt (80mm Thermal OR A5 Paper)
+ * proving deposit payment, method, booked items, and remaining balance due on pickup/delivery.
+ */
+export function printDepotBookingDepositReceipt(
+  booking,
+  { depotSettings = null, paper = "80mm" } = {},
+) {
+  if (!booking) return;
+  const info = getHeaderInfo(depotSettings);
+  const meta = extractDepotBookingMeta(booking);
+  const items = Array.isArray(booking.items) ? booking.items : [];
+  const totalUsd = round2(Number(booking.total_usd || 0));
+  const depositUsd = round2(Number(meta.depositUsd || 0));
+  const balanceUsd = round2(Math.max(0, totalUsd - depositUsd));
+  const rate = getRuntimeExchangeRate();
+  const isDelivery = meta.fulfillment === "delivery";
+  const methodKm = meta.depositMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់";
+
+  if (paper === "A5") {
+    const rowsHtml = items
+      .map(
+        (it, idx) => `
+        <tr>
+          <td class="center">${idx + 1}</td>
+          <td>
+            <strong>${escapePrintHtml(khName(it.name || ""))}</strong>
+            ${it.spec ? `<div class="sub">${escapePrintHtml(it.spec)}</div>` : ""}
+          </td>
+          <td class="num"><strong>${escapePrintHtml(formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")))}</strong></td>
+          <td class="num">${escapePrintHtml(fmt(it.unit_price_usd))}</td>
+          <td class="num"><strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong></td>
+        </tr>
+      `,
+      )
+      .join("");
+
+    const html = `
+      <div class="doc">
+        <div class="head">
+          <div>
+            <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+            <div class="sub">អាសយដ្ឋាន៖ ${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ <strong>${escapePrintHtml(info.phone)}</strong></div>
+          </div>
+          <div>
+            <div class="doc-title" style="color:#047857;">បង្កាន់ដៃទទួលប្រាក់កក់</div>
+            <div class="doc-code">លេខកក់៖ #${escapePrintHtml(booking.id)}</div>
+            <div class="sub" style="text-align:right;margin-top:2px;">${escapePrintHtml(formatKhmerDateTime(booking.created_at || new Date().toISOString()))}</div>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div>
+            <div><strong>អតិថិជន៖</strong> ${escapePrintHtml(booking.customer_name || "អតិថិជនទូទៅ")}</div>
+            ${booking.customer_phone ? `<div><strong>ទូរស័ព្ទ៖</strong> <strong>${escapePrintHtml(booking.customer_phone)}</strong></div>` : ""}
+            <div><strong>ទីតាំង៖</strong> ${escapePrintHtml(isDelivery ? booking.site_location || "—" : "មកយកនៅដេប៉ូផ្ទាល់")}</div>
+          </div>
+          <div>
+            <div><strong>វិធីទទួល៖</strong> <strong>${isDelivery ? "ដេប៉ូដឹកជញ្ជូន" : "អតិថិជនមកយកផ្ទាល់"}</strong></div>
+            <div><strong>ថ្ងៃ/ម៉ោងណាត់៖</strong> <strong>${escapePrintHtml(formatBookingScheduleKm(meta))}</strong></div>
+            <div><strong>វិធីកក់ប្រាក់៖</strong> <strong>${escapePrintHtml(methodKm)}</strong></div>
+          </div>
+        </div>
+
+        <div style="margin:8px 0 10px;padding:9px 12px;border:1.5px solid #059669;border-radius:6px;background:#ecfdf5;display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <div style="font-size:10.5px;font-weight:700;color:#065f46;">ប្រាក់កក់បានទទួលរួច (${escapePrintHtml(methodKm)})</div>
+            <div style="font-size:10px;color:#047857;">ទំនិញត្រូវបានកក់ទុកសុវត្ថិភាពជូនអតិថិជន</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:16px;font-weight:800;color:#047857;">${escapePrintHtml(fmt(depositUsd))}</div>
+            <div style="font-size:10.5px;font-weight:700;color:#065f46;">${escapePrintHtml(fmtKHR(depositUsd, rate))}</div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th class="center" style="width:28px;">ល.រ</th>
+              <th>បរិយាយមុខទំនិញបានកក់</th>
+              <th class="num">ចំនួន</th>
+              <th class="num">តម្លៃរាយ</th>
+              <th class="num">សរុប ($)</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+
+        <div class="totals">
+          <div class="t-row"><span>សរុបប៉ាន់ស្មាន (${items.length} មុខ)៖</span><strong>${escapePrintHtml(fmt(totalUsd))}</strong></div>
+          <div class="t-row" style="color:#047857;"><span>ប្រាក់កក់បានទទួល (${escapePrintHtml(methodKm)})៖</span><strong>-${escapePrintHtml(fmt(depositUsd))}</strong></div>
+          <div class="t-row due"><span>នៅត្រូវទូទាត់ពេលទទួល៖</span><span>${escapePrintHtml(fmt(balanceUsd))} (${escapePrintHtml(fmtKHR(balanceUsd, rate))})</span></div>
+        </div>
+
+        <div class="sigs" style="grid-template-columns:repeat(2,1fr);">
+          <div><div class="sig-line">អ្នកទទួលប្រាក់កក់ (ដេប៉ូ)</div></div>
+          <div><div class="sig-line">អតិថិជនប្រគល់ប្រាក់កក់</div></div>
+        </div>
+        <div class="foot-note">សូមរក្សាបង្កាន់ដៃនេះសម្រាប់បង្ហាញពេលមកទទួលទំនិញ — សូមអរគុណ!</div>
+      </div>
+    `;
+
+    printHtmlIsolated({
+      pageCss: "@page { size: A5 portrait; margin: 6mm; }",
+      bodyCss: BASE_DOC_CSS,
+      html,
+      docTitle: `បង្កាន់ដៃប្រាក់កក់-${booking.id}`,
+    });
+    return;
+  }
+
+  // 80mm Thermal Counter Deposit Receipt
+  const rowsHtml = items
+    .map(
+      (it) => `
+      <div class="it">
+        <div class="it-name">${escapePrintHtml(khName(it.name || ""))}</div>
+        <div class="it-line">
+          <span>${escapePrintHtml(formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")))} × ${escapePrintHtml(fmt(it.unit_price_usd))}</span>
+          <strong>${escapePrintHtml(fmt(it.line_total_usd))}</strong>
+        </div>
+      </div>
+    `,
+    )
+    .join("");
+
+  const receiptCss = `
+    .pos-rc { width: 72mm; margin: 0 auto; color: #000; font-size: 11px; line-height: 1.4; }
+    .c { text-align: center; }
+    .brand { font-size: 14px; font-weight: 800; }
+    .badge { display: inline-block; margin-top: 4px; padding: 2px 8px; border: 1.5px solid #000; border-radius: 4px; font-size: 11px; font-weight: 800; }
+    .sub { font-size: 10px; color: #222; }
+    .hr { border-top: 1px dashed #000; margin: 6px 0; }
+    .it { margin-bottom: 4px; }
+    .it-name { font-weight: 700; }
+    .it-line { display: flex; justify-content: space-between; font-size: 10.5px; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+    .row.big { font-size: 13px; font-weight: 800; margin-top: 4px; }
+    .box { border: 1.5px solid #000; padding: 5px 6px; margin: 6px 0; border-radius: 4px; }
+    .foot { margin-top: 8px; text-align: center; font-size: 10px; }
+  `;
+
+  const html = `
+    <div class="pos-rc">
+      <div class="c">
+        <div class="brand">${escapePrintHtml(info.nameKm)}</div>
+        <div class="sub">${escapePrintHtml(info.address)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        <div class="badge">បង្កាន់ដៃទទួលប្រាក់កក់</div>
+      </div>
+      <div class="hr"></div>
+      <div class="row"><span>លេខកក់៖ <strong>#${escapePrintHtml(booking.id)}</strong></span><span>${escapePrintHtml(formatKhmerDateTime(booking.created_at || new Date().toISOString()))}</span></div>
+      <div class="row"><span>អតិថិជន៖ <strong>${escapePrintHtml(booking.customer_name || "អតិថិជនទូទៅ")}</strong></span><span>${escapePrintHtml(booking.customer_phone || "")}</span></div>
+      <div class="row"><span>ណាត់ទទួល៖ ${escapePrintHtml(formatBookingScheduleKm(meta))}</span></div>
+      <div class="row"><span>វិធីទទួល៖ ${isDelivery ? "ដេប៉ូដឹកជញ្ជូន" : "មកយកផ្ទាល់"}</span></div>
+      <div class="hr"></div>
+      ${rowsHtml}
+      <div class="hr"></div>
+      <div class="row"><span>សរុបប៉ាន់ស្មាន</span><strong>${escapePrintHtml(fmt(totalUsd))}</strong></div>
+      <div class="box">
+        <div class="row big" style="margin-top:0;"><span>ប្រាក់កក់បានទទួល</span><span>${escapePrintHtml(fmt(depositUsd))}</span></div>
+        <div class="row"><span>វិធីបង់៖ ${escapePrintHtml(methodKm)}</span><strong>${escapePrintHtml(fmtKHR(depositUsd, rate))}</strong></div>
+      </div>
+      <div class="row big"><span>នៅត្រូវទូទាត់</span><span>${escapePrintHtml(fmt(balanceUsd))}</span></div>
+      <div class="row"><span>គិតជារៀល (1$=${rate.toLocaleString()}៛)</span><strong>${escapePrintHtml(fmtKHR(balanceUsd, rate))}</strong></div>
+      <div class="hr"></div>
+      <div class="foot">សូមរក្សាបង្កាន់ដៃនេះសម្រាប់បង្ហាញពេលមកទទួលទំនិញ — សូមអរគុណ!</div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    docTitle: `បង្កាន់ដៃប្រាក់កក់-${booking.id}`,
+    pageCss: "@page { size: 80mm auto; margin: 2mm; }",
+    bodyCss: receiptCss,
+    html,
+  });
+}
+
+/**
+ * Generates a crisp 2x Retina Official Khmer Deposit Receipt PNG (with customer-safe KHQR
+ * for the remaining balance due) so the owner can 1-tap share back via Messenger / Telegram.
+ */
+export async function shareOrDownloadDepotBookingDepositReceiptImage(
+  booking,
+  { depotSettings = null } = {},
+) {
+  if (!booking || typeof document === "undefined") return { shared: false, downloaded: false };
+  const info = getHeaderInfo(depotSettings);
+  const meta = extractDepotBookingMeta(booking);
+  const items = Array.isArray(booking.items) ? booking.items : [];
+  const totalUsd = round2(Number(booking.total_usd || 0));
+  const depositUsd = round2(Number(meta.depositUsd || 0));
+  const balanceUsd = round2(Math.max(0, totalUsd - depositUsd));
+  const rate = getRuntimeExchangeRate();
+  const isDelivery = meta.fulfillment === "delivery";
+  const methodKm = meta.depositMethod === "bank" ? "ABA / KHQR" : "សាច់ប្រាក់";
+
+  const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
+  const khqrPres = getCustomerKhqrPresentation(khqrCfg, info.nameEn || "SOKLEANG DEPOT");
+  const qrAsset =
+    balanceUsd > 0.009
+      ? await buildQrCanvasForInvoice(khqrCfg, {
+          amountUsd: balanceUsd,
+          billNumber: booking.id,
+          customerName: booking.customer_name || "",
+          depotPhone: info.phone,
+        })
+      : null;
+
+  const W = 780;
+  const PAD = 34;
+  const rowH = 46;
+  const bottomH = qrAsset ? 248 : 178;
+  const H = 488 + Math.max(1, items.length) * rowH + bottomH + 46;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W * 2;
+  canvas.height = H * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  // Executive Dark Slate Header + Verified Emerald Stripe
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, W, 122);
+  ctx.fillStyle = "#059669";
+  ctx.fillRect(0, 122, W, 6);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '800 24px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(info.nameKm, PAD, 46, 445);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`អាសយដ្ឋាន៖ ${info.address}`, PAD, 76, 445);
+  ctx.fillText(`ទូរស័ព្ទ៖ ${info.phone}`, PAD, 102, 445);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#34d399";
+  ctx.font = '800 19.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("បង្កាន់ដៃទទួលប្រាក់កក់", W - PAD, 46);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "700 16px ui-monospace, monospace";
+  ctx.fillText(`លេខ #${booking.id}`, W - PAD, 75);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(formatKhmerDateTime(booking.created_at || new Date().toISOString()), W - PAD, 102);
+  ctx.textAlign = "left";
+
+  // Prominent Emerald Verified Deposit Paid Hero Card
+  let y = 148;
+  ctx.fillStyle = "#ecfdf5";
+  ctx.strokeStyle = "#10b981";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, 92, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#065f46";
+  ctx.font = '800 15px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(`ប្រាក់កក់បានទទួលរួចរាល់ (${methodKm})`, PAD + 20, y + 34);
+  ctx.fillStyle = "#047857";
+  ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("ទំនិញត្រូវបានកក់ទុកសុវត្ថិភាពជូនអតិថិជនតាមការណាត់", PAD + 20, y + 62);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#047857";
+  ctx.font = "900 32px system-ui, sans-serif";
+  ctx.fillText(fmt(depositUsd), W - PAD - 20, y + 44);
+  ctx.fillStyle = "#065f46";
+  ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(fmtKHR(depositUsd, rate), W - PAD - 20, y + 72);
+  ctx.textAlign = "left";
+
+  // Customer + Schedule Info Card
+  y += 110;
+  ctx.fillStyle = "#f8fafc";
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(PAD, y, W - PAD * 2, 104, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = '800 17.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `អតិថិជន៖ ${booking.customer_name || "អតិថិជនទូទៅ"}${booking.customer_phone ? `  •  ${booking.customer_phone}` : ""}`,
+    PAD + 18,
+    y + 32,
+    W - PAD * 2 - 36,
+  );
+  ctx.fillStyle = "#334155";
+  ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `${isDelivery ? "ដេប៉ូដឹកជញ្ជូន" : "អតិថិជនមកយកផ្ទាល់"}  •  ណាត់៖ ${formatBookingScheduleKm(meta)}`,
+    PAD + 18,
+    y + 62,
+    W - PAD * 2 - 36,
+  );
+  ctx.fillStyle = "#64748b";
+  ctx.font = '500 14px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    `ទីតាំង៖ ${isDelivery ? booking.site_location || "—" : "មកយកនៅដេប៉ូផ្ទាល់"}`,
+    PAD + 18,
+    y + 88,
+    W - PAD * 2 - 36,
+  );
+
+  // Items Table Header
+  y += 124;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(PAD, y, W - PAD * 2, 38);
+  ctx.fillStyle = "#475569";
+  ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText("ល.រ   មុខទំនិញដែលបានកក់", PAD + 14, y + 25);
+  ctx.textAlign = "right";
+  ctx.fillText("ចំនួន", W - PAD - 190, y + 25);
+  ctx.fillText("តម្លៃរាយ", W - PAD - 98, y + 25);
+  ctx.fillText("សរុប", W - PAD - 14, y + 25);
+  ctx.textAlign = "left";
+  y += 38;
+
+  items.forEach((it, idx) => {
+    if (idx % 2 === 1) {
+      ctx.fillStyle = "#fafafa";
+      ctx.fillRect(PAD, y, W - PAD * 2, rowH);
+    }
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(PAD, y + rowH);
+    ctx.lineTo(W - PAD, y + rowH);
+    ctx.stroke();
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '600 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+    const label = `${idx + 1}. ${khName(it.name || "")}${it.spec ? ` (${it.spec})` : ""}`;
+    ctx.fillText(label, PAD + 14, y + 29, W - PAD * 2 - 295);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#334155";
+    ctx.font = '600 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")),
+      W - PAD - 190,
+      y + 29,
+    );
+    ctx.fillText(fmt(it.unit_price_usd), W - PAD - 98, y + 29);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(fmt(it.line_total_usd), W - PAD - 14, y + 29);
+    ctx.textAlign = "left";
+    y += rowH;
+  });
+
+  // Bottom Totals + Official Customer-Safe KHQR Card for Remaining Balance
+  y += 22;
+  const leftW = 248;
+  if (qrAsset) {
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(PAD, y, leftW, 228, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#E1232E";
+    ctx.beginPath();
+    ctx.roundRect(PAD, y, leftW, 32, [14, 14, 0, 0]);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 13.5px system-ui, sans-serif";
+    ctx.fillText(`KHQR • ${khqrPres.bankLabel}`, PAD + 14, y + 21, leftW - 28);
+
+    ctx.drawImage(qrAsset.canvas, PAD + (leftW - 134) / 2, y + 38, 134, 134);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '800 13px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(khqrPres.merchantName, PAD + leftW / 2, y + 190, leftW - 20);
+    ctx.fillStyle = "#b45309";
+    ctx.font = '700 13px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`ស្កេនបង់នៅសល់៖ ${fmt(balanceUsd)}`, PAD + leftW / 2, y + 212, leftW - 20);
+    ctx.textAlign = "left";
+  }
+
+  const totX = qrAsset ? PAD + leftW + 24 : PAD;
+  const totW = W - PAD - totX;
+  let ty = y + 24;
+  const drawRow = (label, val, opts = {}) => {
+    ctx.fillStyle = opts.labelColor || "#475569";
+    ctx.font = opts.bold
+      ? '800 17px "Noto Sans Khmer", system-ui, sans-serif'
+      : '600 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(label, totX, ty, totW - 125);
+    ctx.textAlign = "right";
+    ctx.fillStyle = opts.valColor || "#0f172a";
+    ctx.font = opts.bold
+      ? '800 19px "Noto Sans Khmer", system-ui, sans-serif'
+      : '700 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(val, totX + totW, ty);
+    ctx.textAlign = "left";
+    ty += opts.gap || 28;
+  };
+
+  drawRow(`សរុបទំនិញ (${items.length} មុខ)`, fmt(booking.subtotal_usd));
+  if (Number(booking.discount_usd || 0) > 0) {
+    drawRow("បញ្ចុះតម្លៃ", `-${fmt(booking.discount_usd)}`);
+  }
+  if (Number(booking.delivery_fee_usd || 0) > 0) {
+    drawRow("ថ្លៃដឹកជញ្ជូន", fmt(booking.delivery_fee_usd));
+  }
+  drawRow("សរុបប៉ាន់ស្មាន", fmt(totalUsd), { bold: true, gap: 28 });
+  drawRow(`ប្រាក់កក់បានទទួល (${methodKm})`, `-${fmt(depositUsd)}`, {
+    labelColor: "#047857",
+    valColor: "#047857",
+    gap: 28,
+  });
+
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(totX, ty - 12);
+  ctx.lineTo(totX + totW, ty - 12);
+  ctx.stroke();
+  ty += 12;
+
+  if (balanceUsd > 0.009) {
+    drawRow("នៅត្រូវទូទាត់ពេលទទួល", fmt(balanceUsd), {
+      bold: true,
+      labelColor: "#b45309",
+      valColor: "#b45309",
+      gap: 26,
+    });
+    drawRow("គិតជារៀល", fmtKHR(balanceUsd, rate), {
+      labelColor: "#64748b",
+      valColor: "#334155",
+      gap: 24,
+    });
+  } else {
+    drawRow("ស្ថានភាពទូទាត់", "បង់កក់ពេញ ១០០%", {
+      bold: true,
+      labelColor: "#047857",
+      valColor: "#047857",
+      gap: 26,
+    });
+  }
+
+  if (info.bankAccountText && balanceUsd > 0.009) {
+    ctx.fillStyle = "#475569";
+    ctx.font = '600 12.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(`គណនី៖ ${info.bankAccountText}`, totX, ty + 8, totW);
+  }
+
+  ctx.fillStyle = "#64748b";
+  ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText(
+    "សូមរក្សាបង្កាន់ដៃនេះសម្រាប់បង្ហាញពេលមកទទួលទំនិញ — សូមអរគុណ!",
+    W / 2,
+    H - 18,
+    W - PAD * 2,
+  );
+  ctx.textAlign = "left";
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return { shared: false, downloaded: false };
+  const fileName = `deposit-receipt-${booking.id}.png`;
+
+  try {
+    const file = new File([blob], fileName, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `${info.nameKm} — បង្កាន់ដៃប្រាក់កក់ #${booking.id}`,
+        text: `បង្កាន់ដៃទទួលប្រាក់កក់ ${fmt(depositUsd)} • ${booking.customer_name || ""} • នៅសល់ ${fmt(balanceUsd)}`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return { shared: false, downloaded: false };
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { shared: false, downloaded: true };
 }

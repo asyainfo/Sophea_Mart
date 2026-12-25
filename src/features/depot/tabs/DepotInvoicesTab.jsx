@@ -41,6 +41,7 @@ import DriverPickListModal from "../modals/DriverPickListModal";
 const DepotReturnModal = lazy(() => import("../modals/DepotReturnModal"));
 const DepotDriverCodModal = lazy(() => import("../modals/DepotDriverCodModal"));
 const DepotBundlesModal = lazy(() => import("../modals/DepotBundlesModal"));
+const DepotPromoteCustomItemModal = lazy(() => import("../modals/DepotPromoteCustomItemModal"));
 import { DEPOT_CATEGORIES } from "../data/depotCategories";
 import {
   buildContractorPriceMemory,
@@ -57,6 +58,7 @@ import {
   isLegacyCreditOrder,
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
+  parseDepotNumber,
   round2,
 } from "../utils/depot";
 import {
@@ -121,6 +123,7 @@ export default function DepotInvoicesTab({
   const [customLineUnit, setCustomLineUnit] = useState("ដុំ");
   const [customLineQty, setCustomLineQty] = useState("1");
   const [customLinePrice, setCustomLinePrice] = useState("");
+  const [promoteTarget, setPromoteTarget] = useState(null); // { idx, line }
   const [draftLines, setDraftLines] = useState([]);
   const [discountUsd, setDiscountUsd] = useState("0");
   const [deliveryFeeUsd, setDeliveryFeeUsd] = useState("0");
@@ -181,6 +184,11 @@ export default function DepotInvoicesTab({
     setMatchedZoneBadge(null);
     setPriceTier("retail");
     setMatSearch("");
+    setShowBuilderCustom(false);
+    setCustomLineName("");
+    setCustomLineUnit("ដុំ");
+    setCustomLineQty("1");
+    setCustomLinePrice("");
     setDraftLines([]);
     setDiscountUsd("0");
     setDeliveryFeeUsd("0");
@@ -204,6 +212,11 @@ export default function DepotInvoicesTab({
     setMatchedZoneBadge(null);
     setPriceTier(nextTier);
     setMatSearch("");
+    setShowBuilderCustom(false);
+    setCustomLineName("");
+    setCustomLineUnit("ដុំ");
+    setCustomLineQty("1");
+    setCustomLinePrice("");
     setDraftLines(rebuiltLines);
     setDiscountUsd(String(sourceOrder.discount_usd || 0));
     setDeliveryFeeUsd(String(sourceOrder.delivery_fee_usd || 0));
@@ -375,19 +388,16 @@ export default function DepotInvoicesTab({
       prev.map((line, i) => {
         if (i !== idx) return line;
         if (!line.material_id || line.is_custom) {
-          const nextQty =
-            patch.qty_ordered !== undefined
-              ? Math.max(0.01, Number(patch.qty_ordered || 0))
-              : Number(line.qty_ordered || 1);
-          const nextPrice =
-            patch.unit_price_usd !== undefined
-              ? Math.max(0, Number(patch.unit_price_usd || 0))
-              : Number(line.unit_price_usd || 0);
+          const rawQty = patch.qty_ordered !== undefined ? patch.qty_ordered : line.qty_ordered;
+          const rawPrice =
+            patch.unit_price_usd !== undefined ? patch.unit_price_usd : line.unit_price_usd;
+          const nextQty = Math.max(0, parseDepotNumber(rawQty, 0));
+          const nextPrice = Math.max(0, parseDepotNumber(rawPrice, 0));
           return {
             ...line,
-            qty_ordered: round2(nextQty),
+            qty_ordered: rawQty === "" ? "" : round2(nextQty),
             base_qty_ordered: round2(nextQty),
-            unit_price_usd: nextPrice,
+            unit_price_usd: rawPrice === "" ? "" : nextPrice,
             line_total_usd: round2(nextQty * nextPrice),
             ...(patch.spec !== undefined ? { spec: patch.spec } : {}),
           };
@@ -448,30 +458,83 @@ export default function DepotInvoicesTab({
       .slice(0, 18);
   }, [materials, matSearch, builderCatFilter]);
 
-  const handleAddBuilderCustomLine = () => {
-    if (!customLineName.trim()) return;
-    const item = createCustomDepotLineItem({
-      name: customLineName.trim(),
+  const buildPendingBuilderCustomLine = () => {
+    const cleanName = customLineName.trim();
+    if (!cleanName) return null;
+    return createCustomDepotLineItem({
+      name: cleanName,
       unit: customLineUnit.trim() || "ដុំ",
-      qty: Number(customLineQty || 1),
-      priceUsd: Number(customLinePrice || 0),
+      qty: customLineQty,
+      priceUsd: customLinePrice,
     });
+  };
+
+  const handleAddBuilderCustomLine = () => {
+    const item = buildPendingBuilderCustomLine();
+    if (!item) {
+      triggerToast?.(
+        isKm ? "សូមបញ្ចូលឈ្មោះទំនិញផ្សេងជាមុនសិន!" : "Please enter custom item name first!",
+        "warning",
+      );
+      return;
+    }
     setDraftLines((prev) => [...prev, item]);
     setCustomLineName("");
     setCustomLineQty("1");
     setCustomLinePrice("");
     setShowBuilderCustom(false);
+    triggerToast?.(
+      isKm
+        ? `បានបន្ថែម «${item.name}» ចូលបញ្ជីទំនិញ!`
+        : `Added "${item.name}" to line items!`,
+      "success",
+    );
+  };
+
+  const handleCustomLineKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleAddBuilderCustomLine();
+    }
   };
 
   const handleSaveOrder = async (e) => {
     e.preventDefault();
-    if (!draftLines.length) {
+    const pendingCustom = showBuilderCustom ? buildPendingBuilderCustomLine() : null;
+    const mergedRawLines = pendingCustom ? [...draftLines, pendingCustom] : draftLines;
+    const normalizedLines = mergedRawLines
+      .map((line) => {
+        const qty = Math.max(0, round2(parseDepotNumber(line.qty_ordered, 0)));
+        const price = Math.max(0, parseDepotNumber(line.unit_price_usd, 0));
+        const conv = Math.max(0.0001, Number(line.conversion || 1));
+        const baseQty = round2(qty * conv);
+        return {
+          ...line,
+          qty_ordered: qty,
+          base_qty_ordered: baseQty,
+          unit_price_usd: price,
+          line_total_usd: round2(qty * price),
+          line_cost_usd: round2(baseQty * Math.max(0, Number(line.base_cost_usd || 0))),
+        };
+      })
+      .filter((l) => l.qty_ordered > 0);
+
+    if (!normalizedLines.length) {
       triggerToast?.(
         isKm ? "សូមជ្រើសរើសសម្ភារៈយ៉ាងហោចណាស់ ១ មុខ!" : "Add at least 1 material item!",
         "error",
       );
       return;
     }
+
+    const finalTotals = computeDepotOrderTotals({
+      items: normalizedLines,
+      discountUsd: Number(discountUsd || 0),
+      deliveryFeeUsd: Number(deliveryFeeUsd || 0),
+      paidUsd: docType === "quotation" ? 0 : Number(paidUsd || 0),
+    });
+
     setSavingOrder(true);
     try {
       const { data, error } = await depotApi.createOrder(
@@ -482,14 +545,14 @@ export default function DepotInvoicesTab({
           customer_phone: customerPhone.trim(),
           site_location: siteLocation.trim(),
           price_tier: priceTier,
-          items: draftLines,
-          subtotal_usd: builderTotals.subtotalUsd,
-          discount_usd: builderTotals.discountUsd,
-          delivery_fee_usd: builderTotals.deliveryFeeUsd,
-          total_usd: builderTotals.totalUsd,
-          paid_usd: docType === "quotation" ? 0 : builderTotals.paidUsd,
+          items: normalizedLines,
+          subtotal_usd: finalTotals.subtotalUsd,
+          discount_usd: finalTotals.discountUsd,
+          delivery_fee_usd: finalTotals.deliveryFeeUsd,
+          total_usd: finalTotals.totalUsd,
+          paid_usd: docType === "quotation" ? 0 : finalTotals.paidUsd,
           payment_method:
-            builderTotals.balanceDueUsd > 0 && builderTotals.paidUsd === 0
+            finalTotals.balanceDueUsd > 0 && finalTotals.paidUsd === 0
               ? "credit"
               : paymentMethod,
           notes: orderNotes.trim(),
@@ -502,6 +565,12 @@ export default function DepotInvoicesTab({
       if (error) {
         triggerToast?.(error.message || "Failed to save document", "error");
         return;
+      }
+      if (pendingCustom) {
+        setCustomLineName("");
+        setCustomLineQty("1");
+        setCustomLinePrice("");
+        setShowBuilderCustom(false);
       }
       setBuilderOpen(false);
       triggerToast?.(
@@ -1630,33 +1699,55 @@ export default function DepotInvoicesTab({
             </div>
 
             {showBuilderCustom && (
-              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-5 gap-2 items-end text-xs">
-                <div className="col-span-2">
+              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 grid grid-cols-2 sm:grid-cols-12 gap-2 items-end text-xs">
+                <div className="col-span-2 sm:col-span-4">
                   <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
-                    {isKm ? "ឈ្មោះទំនិញ" : "Item Name"}
+                    {isKm ? "ឈ្មោះទំនិញ *" : "Item Name *"}
                   </label>
                   <input
                     type="text"
                     value={customLineName}
                     onChange={(e) => setCustomLineName(e.target.value)}
+                    onKeyDown={handleCustomLineKeyDown}
                     placeholder={isKm ? "ឧ. ខ្សែភ្លើង / សោ..." : "Item name..."}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-semibold"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-semibold outline-none"
                   />
                 </div>
-                <div>
+                <div className="col-span-1 sm:col-span-2">
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                    {isKm ? "ឯកតា" : "Unit"}
+                  </label>
+                  <input
+                    type="text"
+                    list="depot-invoice-custom-units"
+                    value={customLineUnit}
+                    onChange={(e) => setCustomLineUnit(e.target.value)}
+                    onKeyDown={handleCustomLineKeyDown}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
+                  />
+                  <datalist id="depot-invoice-custom-units">
+                    {["ដុំ", "បាវ", "គីឡូ", "ម៉ែត្រ", "ដើម", "កេស", "ប្រអប់", "ដប", "ឡាន", "m³"].map(
+                      (u) => (
+                        <option key={u} value={u} />
+                      ),
+                    )}
+                  </datalist>
+                </div>
+                <div className="col-span-1 sm:col-span-2">
                   <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
                     {isKm ? "ចំនួន" : "Qty"}
                   </label>
                   <input
                     type="number"
                     step="any"
-                    min="0.1"
+                    min="0.01"
                     value={customLineQty}
                     onChange={(e) => setCustomLineQty(e.target.value)}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold"
+                    onKeyDown={handleCustomLineKeyDown}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
                   />
                 </div>
-                <div>
+                <div className="col-span-1 sm:col-span-2">
                   <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
                     {isKm ? "តម្លៃ ($)" : "Price ($)"}
                   </label>
@@ -1666,14 +1757,15 @@ export default function DepotInvoicesTab({
                     min="0"
                     value={customLinePrice}
                     onChange={(e) => setCustomLinePrice(e.target.value)}
+                    onKeyDown={handleCustomLineKeyDown}
                     placeholder="0.00"
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold"
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={handleAddBuilderCustomLine}
-                  className="col-span-2 sm:col-span-1 py-1.5 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-extrabold text-xs cursor-pointer"
+                  className="col-span-1 sm:col-span-2 py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 font-extrabold text-xs cursor-pointer transition"
                 >
                   + {isKm ? "បន្ថែម" : "Add"}
                 </button>
@@ -1795,8 +1887,30 @@ export default function DepotInvoicesTab({
                     return (
                       <tr key={`${line.material_id}-${activeSectionId}-${idx}`}>
                         <td className="p-2.5">
-                          <div className="font-bold text-slate-900 dark:text-white">
-                            {formatDepotDisplayName(line.name, isKm)}
+                          <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                            <span>{formatDepotDisplayName(line.name, isKm)}</span>
+                            {(!line.material_id || line.is_custom) && (
+                              <>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 text-[9.5px] font-extrabold">
+                                  {isKm ? "ក្រៅបញ្ជី" : "Custom"}
+                                </span>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPromoteTarget({ idx, line })}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-200 dark:text-slate-900 text-[9.5px] font-extrabold cursor-pointer transition"
+                                    title={
+                                      isKm
+                                        ? "រក្សាទំនិញនេះចូលបញ្ជីស្តុកដេប៉ូអចិន្ត្រៃយ៍"
+                                        : "Save this custom item to Depot catalog"
+                                    }
+                                  >
+                                    <FiPlus size={10} />
+                                    {isKm ? "ចូលស្តុកដេប៉ូ" : "Save to Catalog"}
+                                  </button>
+                                )}
+                              </>
+                            )}
                           </div>
                           {line.spec && (
                             <div className="text-[10px] text-slate-500">{line.spec}</div>
@@ -1909,7 +2023,7 @@ export default function DepotInvoicesTab({
                           <input
                             type="number"
                             step="any"
-                            min="0.1"
+                            min="0.01"
                             value={line.qty_ordered}
                             onChange={(e) =>
                               updateLine(idx, { qty_ordered: e.target.value })
@@ -2542,6 +2656,37 @@ export default function DepotInvoicesTab({
             isAdmin={isAdmin}
             actorEmail={actorEmail}
             onApplyLines={handleApplyBundleLines}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded 1-Tap Promote Custom Item -> Permanent Depot Catalog */}
+      {promoteTarget && (
+        <Suspense fallback={null}>
+          <DepotPromoteCustomItemModal
+            open={Boolean(promoteTarget)}
+            onClose={() => setPromoteTarget(null)}
+            customItem={promoteTarget?.line || null}
+            actorEmail={actorEmail}
+            onPromoted={(createdMat) => {
+              const targetIdx = promoteTarget?.idx;
+              setDraftLines((prev) =>
+                prev.map((l, i) =>
+                  i === targetIdx
+                    ? computeDepotLineItem({
+                        material: createdMat,
+                        unitMode: "base",
+                        sectionId: "base",
+                        qty: Math.max(0.01, parseDepotNumber(l.qty_ordered, 1)),
+                        priceTier,
+                        customUnitPrice: parseDepotNumber(l.unit_price_usd, createdMat.retail_price_usd),
+                      })
+                    : l,
+                ),
+              );
+              onReload?.(true);
+            }}
             triggerToast={triggerToast}
           />
         </Suspense>

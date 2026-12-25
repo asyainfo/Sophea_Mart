@@ -87,6 +87,9 @@ import {
   formatDepotDisplayName,
   formatDepotQtyWithUnit,
   formatDepotUnitLabel,
+  guessDepotCategoryFromName,
+  parseDepotNumber,
+  reconcileBookingPackingState,
   buildDepotCreditBook,
   computeCreditBookMonthlyCollections,
   roundPriceStep,
@@ -116,6 +119,7 @@ import {
   computeBookingDemandByMaterial,
 } from "../src/features/depot/utils/depot.js";
 import {
+  formatDepotBookingDepositText,
   formatDepotBookingReadyNotifyText,
   formatDepotDailyBookingsDigestTelegram,
   formatDepotBookingDemandTelegram,
@@ -3563,4 +3567,195 @@ test("Production go-live audit fixes: voidOrder/writeOff/conversion date/1-5yr f
     "utf8",
   );
   assert.ok(depotPosSrc.includes("checkoutLockRef.current"));
+});
+
+test("Workflow audit: custom item Enter/Save capture, Khmer digits, packing reconcile, prop contracts & adminApi.updateSetting", () => {
+  // 1. parseDepotNumber & createCustomDepotLineItem handle Khmer numerals & commas cleanly
+  assert.equal(parseDepotNumber("៣០"), 30);
+  assert.equal(parseDepotNumber("១,២៥០.៥"), 1250.5);
+  assert.equal(parseDepotNumber("", 1), 1);
+  const khCustom = createCustomDepotLineItem({
+    name: "ស្វាយ",
+    unit: "បាវ",
+    qty: "២",
+    priceUsd: "៣០",
+  });
+  assert.equal(khCustom.name, "ស្វាយ");
+  assert.equal(khCustom.sale_unit, "បាវ");
+  assert.equal(khCustom.qty_ordered, 2);
+  assert.equal(khCustom.unit_price_usd, 30);
+  assert.equal(khCustom.line_total_usd, 60);
+  assert.equal(khCustom.is_custom, true);
+  assert.equal(khCustom.material_id, null);
+
+  // 2. reconcileBookingPackingState clamps stale indexes and downgrades "ready" when a new item is added
+  const afterAdd = reconcileBookingPackingState([{ name: "ជី" }, { name: "ស្វាយ" }], [0], "ready");
+  assert.deepEqual(afterAdd.packedIndexes, [0]);
+  assert.equal(afterAdd.stage, "packing");
+
+  const afterRemove = reconcileBookingPackingState([{ name: "ជី" }], [0, 1, 2], "packing");
+  assert.deepEqual(afterRemove.packedIndexes, [0]);
+  assert.equal(afterRemove.stage, "ready");
+
+  const afterClear = reconcileBookingPackingState([{ name: "ស្វាយ" }], [2], "ready");
+  assert.deepEqual(afterClear.packedIndexes, []);
+  assert.equal(afterClear.stage, "pending");
+
+  // 3. DepotBookingsTab custom item Enter-key + auto-include on Save + exact CambodiaLocationPicker & DriverPickListModal props
+  const bkSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(bkSrc.includes("buildPendingCustomItem") && bkSrc.includes("handleCustomInputKeyDown"));
+  assert.ok(bkSrc.includes("onSelectMeta={") && !bkSrc.includes("onDistrictSelected="));
+  assert.ok(bkSrc.includes("onOrderUpdated={() => onReload?.(true)}") && !bkSrc.includes("onMarkedSent="));
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkSrc), false);
+
+  // 4. DepotInvoicesTab custom item has Unit input, Enter-key capture & auto-include on Save
+  const invSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    invSrc.includes("buildPendingBuilderCustomLine") &&
+      invSrc.includes("handleCustomLineKeyDown") &&
+      invSrc.includes("setCustomLineUnit"),
+  );
+
+  // 5. depotApi.js NEVER calls nonexistent adminApi.setSetting (must use adminApi.updateSetting)
+  const depotApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  assert.equal(/adminApi\s*\.\s*setSetting\b/.test(depotApiSrc), false);
+  assert.ok(depotApiSrc.includes("reconcileBookingPackingState"));
+
+  // 6. ConfirmModal & DepotMaterialsTab prop/catalog cleanups
+  const supSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/components/DepotSupplierPayablesSection.jsx"),
+    "utf8",
+  );
+  const credSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"),
+    "utf8",
+  );
+  const matSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"),
+    "utf8",
+  );
+  assert.equal(/\bdanger\n/.test(supSrc), false);
+  assert.equal(/\bdanger\n/.test(credSrc), false);
+  assert.ok(matSrc.includes("DEPOT_STARTER_CATALOG.length") && !matSrc.includes("(84)"));
+});
+
+test("Pre-deploy upgrades: 1-tap Promote Custom Item to Catalog & Official Phone Booking Deposit Receipts", () => {
+  // 1. Category inference works accurately across Agriculture, Livestock & Construction Khmer/EN keywords
+  assert.equal(guessDepotCategoryFromName("ពូជស្រូវសែនក្រអូប"), "Rice Seeds & Crop Seeds");
+  assert.equal(guessDepotCategoryFromName("ជីអ៊ុយរ៉េ 46-0-0"), "Fertilizers & Soil");
+  assert.equal(guessDepotCategoryFromName("ថ្នាំស្មៅបាញ់មុនដុះ"), "Herbicides & Insecticides");
+  assert.equal(guessDepotCategoryFromName("ចំណីមាន់ស្រែ CP"), "Animal & Poultry Feed");
+  assert.equal(guessDepotCategoryFromName("ធុងបាញ់ថ្នាំអគ្គិសនី 20L"), "Farming Tools & Sprayers");
+  assert.equal(guessDepotCategoryFromName("ស៊ីម៉ង់ត៍ SCG"), "Cement & Mortar");
+  assert.equal(guessDepotCategoryFromName("ដែកសំណង់ 12mm"), "Steel & Rebar");
+  assert.equal(guessDepotCategoryFromName("ទុយោ PVC 90mm"), "Plumbing & PVC Pipes");
+  assert.equal(guessDepotCategoryFromName("វីសបាញ់ស័ង្កសី"), "Hardware, Nails & Locks");
+  assert.equal(guessDepotCategoryFromName("ដែកគោល 5 ហ៊ុន"), "Hardware, Nails & Locks");
+
+  // 2. Official Khmer Deposit Receipt text formats partial & 100%-paid deposits cleanly with zero emojis
+  const partialDepositBooking = {
+    id: "BK-20261225-77777",
+    doc_type: "quotation",
+    status: "quoted",
+    customer_name: "ពូ សុខា",
+    customer_phone: "012 888 999",
+    site_location: "ភូមិជូនកឹង, ឃុំជូនកឹង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+    subtotal_usd: 150,
+    delivery_fee_usd: 5,
+    total_usd: 155,
+    created_at: "2026-12-25T09:00:00Z",
+    items: [
+      {
+        name: "ជីអ៊ុយរ៉េ 46-0-0",
+        qty_ordered: 5,
+        sale_unit: "បាវ",
+        unit_price_usd: 30,
+        line_total_usd: 150,
+      },
+    ],
+    notes: composeDepotBookingNotes("", {
+      stage: "pending",
+      fulfillment: "delivery",
+      scheduledDate: "2026-12-26",
+      timeSlot: "morning",
+      depositUsd: 50,
+      depositMethod: "bank",
+    }),
+  };
+  const depositTxt = formatDepotBookingDepositText(partialDepositBooking, {
+    depot_name_km: "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង",
+    phone: "012 239 140",
+    bank_account_text: "ABA: 000 123 456 (SOK LEANG)",
+  });
+  assert.ok(depositTxt.includes("បង្កាន់ដៃបញ្ជាក់ទទួលប្រាក់កក់"));
+  assert.ok(depositTxt.includes("#BK-20261225-77777"));
+  assert.ok(depositTxt.includes("ABA / KHQR") && depositTxt.includes("$50.00"));
+  assert.ok(depositTxt.includes("នៅត្រូវទូទាត់ពេលទទួល") && depositTxt.includes("$105.00"));
+  assert.ok(depositTxt.includes("ABA: 000 123 456"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(depositTxt), false);
+
+  const fullDepositBooking = {
+    ...partialDepositBooking,
+    notes: composeDepotBookingNotes("", {
+      stage: "ready",
+      fulfillment: "pickup",
+      scheduledDate: "2026-12-26",
+      timeSlot: "afternoon",
+      depositUsd: 155,
+      depositMethod: "cash",
+    }),
+  };
+  const fullTxt = formatDepotBookingDepositText(fullDepositBooking);
+  assert.ok(fullTxt.includes("បានបង់កក់ពេញ ១០០%"));
+  assert.ok(fullTxt.includes("សាច់ប្រាក់"));
+
+  // 3. Component & printer wiring + zero-emoji checks
+  const promoteModalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/modals/DepotPromoteCustomItemModal.jsx"),
+    "utf8",
+  );
+  assert.ok(promoteModalSrc.includes("depotApi.addMaterial") && promoteModalSrc.includes("guessDepotCategoryFromName"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(promoteModalSrc), false);
+
+  const bkPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/bookings.js"),
+    "utf8",
+  );
+  assert.ok(
+    bkPrinterSrc.includes("export function printDepotBookingDepositReceipt") &&
+      bkPrinterSrc.includes("export async function shareOrDownloadDepotBookingDepositReceiptImage") &&
+      bkPrinterSrc.includes("getCustomerKhqrPresentation"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkPrinterSrc), false);
+
+  const bkTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"),
+    "utf8",
+  );
+  const invTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"),
+    "utf8",
+  );
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    bkTabSrc.includes("DepotPromoteCustomItemModal") &&
+      bkTabSrc.includes("depositReceiptBooking") &&
+      bkTabSrc.includes("shareOrDownloadDepotBookingDepositReceiptImage") &&
+      bkTabSrc.includes("printDepotBookingDepositReceipt"),
+  );
+  assert.ok(invTabSrc.includes("DepotPromoteCustomItemModal"));
+  assert.ok(wsSrc.includes("<DepotBookingsTab") && wsSrc.includes("isAdmin={isAdmin}"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkTabSrc), false);
 });

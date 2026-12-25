@@ -32,6 +32,7 @@ import {
   getDepotCategoryClasses,
   getDepotCategorySearchString,
 } from "../data/depotCategories";
+import { DEPOT_STARTER_CATALOG } from "../data/depotStarterCatalog";
 import {
   computeReservedStockByMaterial,
   formatDepotDisplayName,
@@ -338,7 +339,10 @@ export default function DepotMaterialsTab({
           )}
           {isAdmin && (
             <Button small variant="secondary" onClick={() => setCatalogOpen(true)}>
-              <FiPackage size={14} /> {isKm ? "កាតាឡុកសម្ភារៈ (84)" : "Depot Catalog (84)"}
+              <FiPackage size={14} />{" "}
+              {isKm
+                ? `កាតាឡុកសម្ភារៈ (${DEPOT_STARTER_CATALOG.length})`
+                : `Depot Catalog (${DEPOT_STARTER_CATALOG.length})`}
             </Button>
           )}
           {materials.length > 0 && (

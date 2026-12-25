@@ -144,7 +144,7 @@ export default function DepotBundlesModal({
     if (!resolved.resolvedLines.length) {
       triggerToast?.(
         isKm
-          ? "មិនទាន់មានសម្ភារៈត្រូវគ្នាក្នុងដេប៉ូទេ — សូមបញ្ចូលពីកាតាឡុកសម្ភារៈ (84) ជាមុន!"
+          ? "មិនទាន់មានសម្ភារៈត្រូវគ្នាក្នុងដេប៉ូទេ — សូមបញ្ចូលពីកាតាឡុកសម្ភារៈជាមុន!"
           : "No matching items in your yard yet — import from Starter Catalog first!",
         "error",
       );

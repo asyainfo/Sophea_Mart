@@ -19,6 +19,7 @@ import {
   generateDepotDocId,
   getSignedDepotPaymentAmount,
   isLegacyCreditOrder,
+  reconcileBookingPackingState,
   round2,
   stripDepotBookingMeta,
 } from "../utils/depot";
@@ -2397,7 +2398,7 @@ export const depotApi = {
     } catch {
       // Ignore storage errors
     }
-    await adminApi.setSetting("depot_active_shift", shift).catch(() => {});
+    await adminApi.updateSetting("depot_active_shift", shift, cashierEmail).catch(() => {});
     recordAdminActivity(
       "shift.open",
       `[Sokleang Depot] Opened counter shift ${shift.id} (Float $${shift.opening_float_usd.toFixed(2)})`,
@@ -2433,8 +2434,8 @@ export const depotApi = {
       // Ignore storage errors
     }
     await Promise.all([
-      adminApi.setSetting("depot_active_shift", null).catch(() => {}),
-      adminApi.setSetting("depot_shift_history", nextHistory).catch(() => {}),
+      adminApi.updateSetting("depot_active_shift", null, actorEmail).catch(() => {}),
+      adminApi.updateSetting("depot_shift_history", nextHistory, actorEmail).catch(() => {}),
     ]);
     recordAdminActivity(
       "shift.close",
@@ -2471,15 +2472,15 @@ export const depotApi = {
     } catch {
       // Ignore storage errors
     }
-    const { error } = await adminApi
-      .setSetting("depot_material_bundles", clean)
-      .catch((err) => ({ error: err }));
+    const res = await adminApi
+      .updateSetting("depot_material_bundles", clean, actorEmail)
+      .catch((err) => ({ success: false, error: err }));
     recordAdminActivity(
       "settings.update",
       `[Sokleang Depot] Updated material bundles (${clean.length} kit(s))`,
       actorEmail,
     );
-    return { bundles: clean, synced: !error, error: error || null };
+    return { bundles: clean, synced: Boolean(res?.success), error: res?.error || null };
   },
 
   // ==========================================================================
@@ -2657,9 +2658,22 @@ export const depotApi = {
           ? Math.min(nextTotal, Math.max(0, round2(patch.deposit_usd)))
           : Math.min(nextTotal, prevMeta.depositUsd);
 
+      const nextItemsForPack =
+        patch.items !== undefined ? patch.items : Array.isArray(booking.items) ? booking.items : [];
+      const rawPacked =
+        patch.packed_indexes !== undefined ? patch.packed_indexes : prevMeta.packedIndexes;
+      const reconciledPack =
+        patch.items !== undefined || patch.packed_indexes !== undefined
+          ? reconcileBookingPackingState(
+              nextItemsForPack,
+              rawPacked,
+              patch.stage ?? prevMeta.stage,
+            )
+          : { packedIndexes: prevMeta.packedIndexes, stage: prevMeta.stage };
+
       const nextMeta = {
         ...prevMeta,
-        stage: patch.stage ?? prevMeta.stage,
+        stage: patch.stage ?? reconciledPack.stage,
         fulfillment: nextFulfillment,
         scheduledDate:
           patch.scheduled_date !== undefined
@@ -2677,8 +2691,7 @@ export const depotApi = {
               ? "bank"
               : "cash"
             : prevMeta.depositMethod,
-        packedIndexes:
-          patch.packed_indexes !== undefined ? patch.packed_indexes : prevMeta.packedIndexes,
+        packedIndexes: reconciledPack.packedIndexes,
         driverName:
           patch.driver_name !== undefined
             ? String(patch.driver_name || "").trim()

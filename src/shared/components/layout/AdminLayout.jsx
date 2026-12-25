@@ -219,7 +219,6 @@ export default function AdminLayout({
       >
         <div className={`flex items-center gap-2.5 min-w-0 ${collapsed ? "justify-center" : ""}`}>
           <BrandLogo
-            variant="icon"
             alt={isDepot ? "Sokleang Depot" : "Sophea Mart"}
             className="w-9 h-9 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
           />

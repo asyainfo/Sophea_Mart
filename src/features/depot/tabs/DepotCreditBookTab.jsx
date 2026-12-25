@@ -2799,7 +2799,8 @@ export default function DepotCreditBookTab({
         onClose={() => !deleteBusy && setDeleteConfirm(null)}
         onConfirm={handleConfirmDelete}
         loading={deleteBusy}
-        danger
+        variant="danger"
+        iconType="danger"
         title={deleteConfirm?.title || ""}
         message={deleteConfirm?.message || ""}
         confirmLabel={isKm ? "បញ្ជាក់ការលុប" : "Confirm Delete"}

@@ -13,6 +13,23 @@ export function round4(val) {
   return Math.round(n * 10000) / 10000;
 }
 
+const KHMER_DIGITS = "០១២៣៤៥៦៧៨៩";
+
+/**
+ * Parses numeric user input cleanly, supporting Khmer numerals (០-៩) and thousand commas.
+ */
+export function parseDepotNumber(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  const raw = String(val ?? "").trim();
+  if (!raw) return fallback;
+  const normalized = raw
+    .replace(/[០-៩]/g, (ch) => String(KHMER_DIGITS.indexOf(ch)))
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /**
  * Returns the unit price in USD for a material based on customer tier
  * ('retail' | 'contractor' | 'wholesale') and sale unit mode ('base' | 'bulk').
@@ -681,8 +698,9 @@ export function createCustomDepotLineItem({
 } = {}) {
   const cleanName = String(name || "").trim() || "ទំនិញផ្សេងៗ";
   const cleanUnit = String(unit || "").trim() || "ដុំ";
-  const cleanQty = Math.max(0.01, round2(Number(qty || 1)));
-  const cleanPrice = Math.max(0, round4(Number(priceUsd || 0)));
+  const parsedQty = parseDepotNumber(qty, 1);
+  const cleanQty = Math.max(0.01, round2(parsedQty > 0 ? parsedQty : 1));
+  const cleanPrice = Math.max(0, round4(parseDepotNumber(priceUsd, 0)));
   return {
     material_id: null,
     is_custom: true,
@@ -2661,6 +2679,33 @@ export function formatDepotQtyWithUnit(qty, unitLabel = "") {
   return /^[០-៩0-9]/.test(u) ? `${q} × ${u}` : `${q} ${u}`;
 }
 
+/**
+ * Reconciles a booking's packed item checklist indexes and preparation stage whenever
+ * items are added or removed during editing (prevents stale out-of-range indexes or
+ * falsely keeping "ready" after a new unpacked item is added).
+ */
+export function reconcileBookingPackingState(items = [], packedIndexes = [], prevStage = "pending") {
+  const count = Array.isArray(items) ? items.length : 0;
+  const validPacked = [
+    ...new Set(
+      (Array.isArray(packedIndexes) ? packedIndexes : [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 0 && n < count),
+    ),
+  ].sort((a, b) => a - b);
+
+  if (prevStage === "converted" || prevStage === "cancelled") {
+    return { packedIndexes: validPacked, stage: prevStage };
+  }
+  const stage =
+    count > 0 && validPacked.length >= count
+      ? "ready"
+      : validPacked.length > 0
+        ? "packing"
+        : "pending";
+  return { packedIndexes: validPacked, stage };
+}
+
 export function extractDepotBookingMeta(order) {
   const fallbackFulfillment = order?.delivery_status === "pickup" ? "pickup" : "delivery";
   const base = {
@@ -3014,4 +3059,41 @@ export function computeBookingDemandByMaterial(orders = [], materials = []) {
     totalBookedLines,
     totalEstimatedValueUsd,
   };
+}
+
+/**
+ * Infers the best-matching Sokleang Depot category (across all 17 Construction + Agriculture
+ * & Livestock categories) from Khmer or English item keywords for 1-tap catalog promotion.
+ */
+export function guessDepotCategoryFromName(rawName = "", fallbackCategory = "Cement & Mortar") {
+  const s = String(rawName || "").toLowerCase();
+  if (/ពូជ|ស្រូវ|គ្រាប់|seed|rice|corn|vegetable/.test(s)) return "Rice Seeds & Crop Seeds";
+  if (/ជី|អ៊ុយរ៉េ|dap|npk|urea|fertiliz/.test(s)) return "Fertilizers & Soil";
+  if (/ថ្នាំស្មៅ|ថ្នាំសត្វ|សត្វល្អិត|herbicide|insecticide|pesticide|fungicide/.test(s)) {
+    return "Herbicides & Insecticides";
+  }
+  if (/ចំណី|កន្ទក់|មាន់|ជ្រូក|ចំណីទា|ចំណីគោ|ចំណីត្រី|feed|pellet/.test(s)) {
+    return "Animal & Poultry Feed";
+  }
+  if (/ធុងបាញ់|កន្ត្រៃ|ចប|កាំបិត|បំពង់បាញ់|sprayer|sickle|hoe|farm/.test(s)) {
+    return "Farming Tools & Sprayers";
+  }
+  if (/វីស|សោ|ដែកគោល|ប៊ូឡុង|ហ៊ីង|nail|screw|lock|bolt|hinge/.test(s)) {
+    return "Hardware, Nails & Locks";
+  }
+  if (/ស៊ីម៉ង់ត៍|កំបោរ|cement|mortar|grout/.test(s)) return "Cement & Mortar";
+  if (/ដែក|ទីប|rebar|steel|bar/.test(s)) return "Steel & Rebar";
+  if (/ខ្សាច់|ថ្ម|sand|gravel|stone/.test(s)) return "Sand & Gravel";
+  if (/ឥដ្ឋ|ក្បឿង|brick|block/.test(s)) return "Bricks & Blocks";
+  if (/ស័ង្កសី|ដំបូល|roof|zinc|purlin/.test(s)) return "Roofing & Sheets";
+  if (/ទុយោ|ទឹក|រ៉ូប៊ីណេ|ក្បាលទុយោ|pvc|plumb|valve|pipe/.test(s)) return "Plumbing & PVC Pipes";
+  if (/ខ្សែភ្លើង|អំពូល|ឌីសុងទ័រ|កុងតាក់|wire|cable|led|breaker|electr/.test(s)) {
+    return "Electrical & Lighting";
+  }
+  if (/ថ្នាំលាប|ជក់|រ៉ូឡូ|កាវ|ស៊ីលីកូន|paint|primer|silicone|glue/.test(s)) {
+    return "Paint & Chemicals";
+  }
+  if (/ការ៉ូ|ថ្មម៉ាប|tile|ceramic|marble/.test(s)) return "Tiles & Flooring";
+  if (/ឈើ|ក្ដារ|បន្ទះ|wood|plywood|gypsum/.test(s)) return "Wood & Plywood";
+  return fallbackCategory;
 }

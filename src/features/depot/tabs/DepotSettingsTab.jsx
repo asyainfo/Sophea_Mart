@@ -116,9 +116,28 @@ export default function DepotSettingsTab({
   const handleSaveSettings = async (e) => {
     e?.preventDefault?.();
     if (savingSettings) return;
+    // Never drop a pending driver typed into the Add Driver row if the admin clicks Save directly
+    let payloadToSave = draft;
+    if (newDriver.name.trim()) {
+      const pendingDrv = {
+        id: `drv-${Date.now()}`,
+        name: newDriver.name.trim(),
+        phone: newDriver.phone.trim(),
+        vehicle: newDriver.vehicle.trim(),
+        telegram: newDriver.telegram.trim().replace(/^@/, ""),
+      };
+      payloadToSave = { ...draft, drivers: [...draft.drivers, pendingDrv] };
+      setDraft(payloadToSave);
+      setNewDriver({
+        name: "",
+        phone: "",
+        vehicle: DEPOT_VEHICLES[2].value,
+        telegram: "",
+      });
+    }
     setSavingSettings(true);
     try {
-      const res = await depotApi.saveDepotSettings(draft, actorEmail);
+      const res = await depotApi.saveDepotSettings(payloadToSave, actorEmail);
       onSettingsUpdated?.(res.settings);
       triggerToast?.(
         res.synced
@@ -249,6 +268,19 @@ export default function DepotSettingsTab({
       vehicle: DEPOT_VEHICLES[2].value,
       telegram: "",
     });
+    triggerToast?.(
+      isKm
+        ? `បានបន្ថែមអ្នកដឹក «${item.name}» — សូមចុច «រក្សាទុកការកំណត់ទាំងអស់»`
+        : `Added driver "${item.name}" — click Save All Settings to sync`,
+      "success",
+    );
+  };
+
+  const handleDriverKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAddDriver();
+    }
   };
 
   const handleRemoveDriver = (id) => {
@@ -721,6 +753,7 @@ export default function DepotSettingsTab({
             type="text"
             value={newDriver.name}
             onChange={(e) => setNewDriver({ ...newDriver, name: e.target.value })}
+            onKeyDown={handleDriverKeyDown}
             placeholder={isKm ? "ឈ្មោះអ្នកដឹក (ឧ. បង ធី)" : "Driver name"}
             className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none"
           />
@@ -728,6 +761,7 @@ export default function DepotSettingsTab({
             type="text"
             value={newDriver.phone}
             onChange={(e) => setNewDriver({ ...newDriver, phone: e.target.value })}
+            onKeyDown={handleDriverKeyDown}
             placeholder={isKm ? "លេខទូរស័ព្ទ" : "Phone"}
             className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
           />
@@ -735,6 +769,7 @@ export default function DepotSettingsTab({
             type="text"
             value={newDriver.vehicle}
             onChange={(e) => setNewDriver({ ...newDriver, vehicle: e.target.value })}
+            onKeyDown={handleDriverKeyDown}
             placeholder={isKm ? "ឡាន / ផ្លាកលេខ" : "Truck / Plate"}
             className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
           />
@@ -742,6 +777,7 @@ export default function DepotSettingsTab({
             type="text"
             value={newDriver.telegram}
             onChange={(e) => setNewDriver({ ...newDriver, telegram: e.target.value })}
+            onKeyDown={handleDriverKeyDown}
             placeholder={isKm ? "@telegram (ជម្រើស)" : "@telegram (opt)"}
             className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
           />

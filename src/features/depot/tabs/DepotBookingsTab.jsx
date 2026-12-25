@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiPhoneCall,
@@ -35,6 +35,8 @@ import Modal from "../../../shared/components/ui/Modal";
 import ConfirmModal from "../../../shared/components/ui/ConfirmModal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
 import DriverPickListModal from "../modals/DriverPickListModal";
+
+const DepotPromoteCustomItemModal = lazy(() => import("../modals/DepotPromoteCustomItemModal"));
 import { DEPOT_CATEGORIES } from "../data/depotCategories";
 import {
   buildContractorPriceMemory,
@@ -54,6 +56,7 @@ import {
   getMaterialSaleOptions,
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
+  parseDepotNumber,
   round2,
   stripDepotBookingMeta,
 } from "../utils/depot";
@@ -61,10 +64,13 @@ import {
   formatDepotBookingCustomerText,
   formatDepotBookingDemandPlainText,
   formatDepotBookingDemandTelegram,
+  formatDepotBookingDepositText,
   formatDepotBookingReadyNotifyText,
   formatDepotBookingTelegram,
   formatDepotDailyBookingsDigestTelegram,
+  printDepotBookingDepositReceipt,
   printDepotBookingSlip,
+  shareOrDownloadDepotBookingDepositReceiptImage,
   shareOrDownloadDepotBookingImage,
 } from "../utils/printer/bookings";
 import {
@@ -89,6 +95,7 @@ export default function DepotBookingsTab({
   orders = [],
   deliveryZones = {},
   depotSettings = null,
+  isAdmin = false,
   actorEmail = "",
   onReload,
   triggerToast,
@@ -114,6 +121,10 @@ export default function DepotBookingsTab({
   const [previewPhoto, setPreviewPhoto] = useState(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingCardPhotoId, setUploadingCardPhotoId] = useState(null);
+  const [promoteTarget, setPromoteTarget] = useState(null); // { idx, line }
+  const [depositReceiptBooking, setDepositReceiptBooking] = useState(null);
+  const [sharingDepositPng, setSharingDepositPng] = useState(false);
+  const [copiedDepositText, setCopiedDepositText] = useState(false);
 
   // Builder Modal (Create OR Edit existing Phone Booking)
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -144,6 +155,7 @@ export default function DepotBookingsTab({
   const [userNotes, setUserNotes] = useState("");
   const [referencePhotos, setReferencePhotos] = useState([]);
   const [savingBooking, setSavingBooking] = useState(false);
+  const draftLinesEndRef = useRef(null);
 
   // 1-Tap Convert Booking -> Official Sales Invoice Modal
   const [convertTarget, setConvertTarget] = useState(null);
@@ -272,6 +284,10 @@ export default function DepotBookingsTab({
     setMatSearch("");
     setBuilderCatFilter("all");
     setShowCustomItem(false);
+    setCustomName("");
+    setCustomUnit("បាវ");
+    setCustomQty("1");
+    setCustomPrice("");
     setDraftLines([]);
     setDiscountUsd("0");
     setDeliveryFeeUsd("0");
@@ -300,6 +316,10 @@ export default function DepotBookingsTab({
     setMatSearch("");
     setBuilderCatFilter("all");
     setShowCustomItem(false);
+    setCustomName("");
+    setCustomUnit("បាវ");
+    setCustomQty("1");
+    setCustomPrice("");
     setDraftLines(Array.isArray(booking.items) ? booking.items : []);
     setDiscountUsd(String(booking.discount_usd || 0));
     setDeliveryFeeUsd(String(booking.delivery_fee_usd || 0));
@@ -394,20 +414,20 @@ export default function DepotBookingsTab({
       prev.map((line, i) => {
         if (i !== idx) return line;
         if (!line.material_id || line.is_custom) {
-          const q =
-            patch.qty_ordered !== undefined
-              ? Math.max(0.01, Number(patch.qty_ordered || 0))
-              : Number(line.qty_ordered || 1);
-          const p =
-            patch.unit_price_usd !== undefined
-              ? Math.max(0, Number(patch.unit_price_usd || 0))
-              : Number(line.unit_price_usd || 0);
+          const rawQty = patch.qty_ordered !== undefined ? patch.qty_ordered : line.qty_ordered;
+          const rawPrice =
+            patch.unit_price_usd !== undefined ? patch.unit_price_usd : line.unit_price_usd;
+          const qNum = Math.max(0, parseDepotNumber(rawQty, 0));
+          const pNum = Math.max(0, parseDepotNumber(rawPrice, 0));
           return {
             ...line,
-            qty_ordered: round2(q),
-            base_qty_ordered: round2(q),
-            unit_price_usd: p,
-            line_total_usd: round2(q * p),
+            qty_ordered: rawQty === "" ? "" : round2(qNum),
+            base_qty_ordered: round2(qNum),
+            unit_price_usd: rawPrice === "" ? "" : pNum,
+            line_total_usd: round2(qNum * pNum),
+            ...(patch.sale_unit !== undefined
+              ? { sale_unit: patch.sale_unit, base_unit: patch.sale_unit }
+              : {}),
             ...(patch.spec !== undefined ? { spec: patch.spec } : {}),
           };
         }
@@ -427,28 +447,62 @@ export default function DepotBookingsTab({
           material: mat,
           unitMode: nextSec,
           sectionId: nextSec,
-          qty: nextQty,
+          qty: nextQty === "" ? 0 : nextQty,
           priceTier,
-          customUnitPrice: nextPrice,
+          customUnitPrice: nextPrice === "" ? 0 : nextPrice,
         });
-        return patch.spec !== undefined ? { ...next, spec: patch.spec } : next;
+        return {
+          ...next,
+          ...(nextQty === "" ? { qty_ordered: "" } : {}),
+          ...(nextPrice === "" ? { unit_price_usd: "" } : {}),
+          ...(patch.spec !== undefined ? { spec: patch.spec } : {}),
+        };
       }),
     );
   };
 
-  const handleAddCustomLine = () => {
-    if (!customName.trim()) return;
-    const item = createCustomDepotLineItem({
-      name: customName.trim(),
+  const buildPendingCustomItem = () => {
+    const cleanName = customName.trim();
+    if (!cleanName) return null;
+    return createCustomDepotLineItem({
+      name: cleanName,
       unit: customUnit.trim() || "បាវ",
-      qty: Number(customQty || 1),
-      priceUsd: Number(customPrice || 0),
+      qty: customQty,
+      priceUsd: customPrice,
     });
+  };
+
+  const handleAddCustomLine = () => {
+    const item = buildPendingCustomItem();
+    if (!item) {
+      triggerToast?.(
+        isKm ? "សូមបញ្ចូលឈ្មោះទំនិញក្រៅបញ្ជីជាមុនសិន!" : "Please enter custom item name first!",
+        "warning",
+      );
+      return;
+    }
     setDraftLines((prev) => [...prev, item]);
     setCustomName("");
     setCustomQty("1");
     setCustomPrice("");
     setShowCustomItem(false);
+    triggerToast?.(
+      isKm
+        ? `បានបន្ថែម «${item.name}» (${formatDepotQtyWithUnit(item.qty_ordered, item.sale_unit)}) ចូលបញ្ជីកក់!`
+        : `Added "${item.name}" (${item.qty_ordered} ${item.sale_unit}) to booking!`,
+      "success",
+    );
+    setTimeout(() => {
+      draftLinesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+  };
+
+  const handleCustomInputKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleAddCustomLine();
+    }
   };
 
   const handleSaveBooking = async (e) => {
@@ -460,13 +514,41 @@ export default function DepotBookingsTab({
       );
       return;
     }
-    if (!draftLines.length) {
+    // Never lose a typed custom item if the admin hits Save directly without clicking "+ បន្ថែម" first!
+    const pendingCustom = showCustomItem ? buildPendingCustomItem() : null;
+    const mergedRawLines = pendingCustom ? [...draftLines, pendingCustom] : draftLines;
+    const normalizedLines = mergedRawLines
+      .map((line) => {
+        const qty = Math.max(0, round2(parseDepotNumber(line.qty_ordered, 0)));
+        const price = Math.max(0, parseDepotNumber(line.unit_price_usd, 0));
+        const conv = Math.max(0.0001, Number(line.conversion || 1));
+        const baseQty = round2(qty * conv);
+        return {
+          ...line,
+          qty_ordered: qty,
+          base_qty_ordered: baseQty,
+          unit_price_usd: price,
+          line_total_usd: round2(qty * price),
+          line_cost_usd: round2(baseQty * Math.max(0, Number(line.base_cost_usd || 0))),
+        };
+      })
+      .filter((l) => l.qty_ordered > 0);
+
+    if (!normalizedLines.length) {
       triggerToast?.(
         isKm ? "សូមជ្រើសទំនិញយ៉ាងហោចណាស់ ១ មុខ!" : "Add at least 1 item to the booking!",
         "error",
       );
       return;
     }
+
+    const finalTotals = computeDepotOrderTotals({
+      items: normalizedLines,
+      discountUsd: Number(discountUsd || 0),
+      deliveryFeeUsd: fulfillment === "delivery" ? Number(deliveryFeeUsd || 0) : 0,
+      paidUsd: Number(depositUsd || 0),
+    });
+
     setSavingBooking(true);
     try {
       const payload = {
@@ -480,12 +562,12 @@ export default function DepotBookingsTab({
         time_slot: timeSlot,
         driver_name: driverName.trim(),
         price_tier: priceTier,
-        items: draftLines,
-        subtotal_usd: builderTotals.subtotalUsd,
-        discount_usd: builderTotals.discountUsd,
-        delivery_fee_usd: fulfillment === "delivery" ? builderTotals.deliveryFeeUsd : 0,
-        total_usd: builderTotals.totalUsd,
-        deposit_usd: builderTotals.paidUsd,
+        items: normalizedLines,
+        subtotal_usd: finalTotals.subtotalUsd,
+        discount_usd: finalTotals.discountUsd,
+        delivery_fee_usd: fulfillment === "delivery" ? finalTotals.deliveryFeeUsd : 0,
+        total_usd: finalTotals.totalUsd,
+        deposit_usd: finalTotals.paidUsd,
         deposit_method: depositMethod,
         user_notes: userNotes.trim(),
         reference_photos: referencePhotos,
@@ -498,6 +580,12 @@ export default function DepotBookingsTab({
       if (res.error) {
         triggerToast?.(res.error.message || "Failed to save booking", "error");
         return;
+      }
+      if (pendingCustom) {
+        setCustomName("");
+        setCustomQty("1");
+        setCustomPrice("");
+        setShowCustomItem(false);
       }
       setBuilderOpen(false);
       triggerToast?.(
@@ -1602,6 +1690,19 @@ export default function DepotBookingsTab({
                         >
                           <FiEdit2 size={13} /> {isKm ? "កែប្រែ" : "Edit"}
                         </Button>
+                        {depositUsd > 0.009 && (
+                          <Button
+                            small
+                            variant="secondary"
+                            onClick={() => {
+                              setCopiedDepositText(false);
+                              setDepositReceiptBooking(booking);
+                            }}
+                            className="!border-emerald-300 dark:!border-emerald-500/40 !text-emerald-700 dark:!text-emerald-300 hover:!bg-emerald-50 dark:hover:!bg-emerald-500/15"
+                          >
+                            <FiDollarSign size={13} /> {isKm ? "បង្កាន់ដៃកក់" : "Deposit Receipt"}
+                          </Button>
+                        )}
                         {expiryInfo.isStaleNoDeposit && (
                           <Button
                             small
@@ -1892,11 +1993,31 @@ export default function DepotBookingsTab({
             {fulfillment === "delivery" && (
               <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
                 <CambodiaLocationPicker
+                  compact
+                  defaultProvinceId="prey_veng"
                   value={siteLocation}
                   onChange={(val) => setSiteLocation(val)}
-                  onDistrictSelected={({ districtCode, addressText }) =>
-                    applyAutoZoneFee({ districtCode, addressText })
-                  }
+                  onSelectMeta={({ province, district, formatted }) => {
+                    if (!formatted) {
+                      setMatchedZoneBadge(null);
+                      return;
+                    }
+                    if (district?.c) {
+                      applyAutoZoneFee({
+                        districtCode: district.c,
+                        addressText: formatted,
+                        forceOther: province?.id && province.id !== "prey_veng",
+                      });
+                    } else if (province?.id && province.id !== "prey_veng") {
+                      applyAutoZoneFee({
+                        districtCode: "other",
+                        addressText: formatted,
+                        forceOther: true,
+                      });
+                    } else {
+                      applyAutoZoneFee({ addressText: formatted });
+                    }
+                  }}
                   label={isKm ? "ទីតាំងដឹកជញ្ជូន (ភូមិ/ឃុំ/ស្រុក/ខេត្ត)" : "Delivery Address"}
                 />
                 {matchedZoneBadge && (
@@ -1958,61 +2079,104 @@ export default function DepotBookingsTab({
             </div>
 
             {showCustomItem && (
-              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                <div className="sm:col-span-5">
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                    {isKm ? "ឈ្មោះទំនិញ" : "Item Name"}
-                  </label>
-                  <input
-                    type="text"
-                    value={customName}
-                    onChange={(e) => setCustomName(e.target.value)}
-                    placeholder={isKm ? "ឧ. ពូជស្រូវពិសេស / ថ្នាំស្មៅ..." : "e.g. Custom rice seed..."}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
-                  />
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-400">
+                    {isKm
+                      ? "បញ្ចូលទំនិញក្រៅបញ្ជី (ចុច «+ បន្ថែម» ឬ Enter)"
+                      : "Custom Item (click + Add or press Enter)"}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {["បាវ", "គីឡូ", "ដុំ", "ម៉ែត្រ", "កេស", "ដប"].map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setCustomUnit(u)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border cursor-pointer transition ${
+                          customUnit === u
+                            ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                            : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                    {isKm ? "ឯកតា" : "Unit"}
-                  </label>
-                  <input
-                    type="text"
-                    value={customUnit}
-                    onChange={(e) => setCustomUnit(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                    {isKm ? "ចំនួន" : "Qty"}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={customQty}
-                    onChange={(e) => setCustomQty(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                    {isKm ? "តម្លៃ ($)" : "Price ($)"}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={customPrice}
-                    onChange={(e) => setCustomPrice(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-1">
-                  <Button type="button" small full onClick={handleAddCustomLine}>
-                    <FiPlus size={14} />
-                  </Button>
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+                  <div className="col-span-2 sm:col-span-4">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      {isKm ? "ឈ្មោះទំនិញ *" : "Item Name *"}
+                    </label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      onKeyDown={handleCustomInputKeyDown}
+                      placeholder={isKm ? "ឧ. ពូជស្រូវពិសេស / ថ្នាំស្មៅ..." : "e.g. Custom rice seed..."}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                    />
+                  </div>
+                  <div className="col-span-1 sm:col-span-2">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      {isKm ? "ឯកតា" : "Unit"}
+                    </label>
+                    <input
+                      type="text"
+                      list="depot-booking-custom-units"
+                      value={customUnit}
+                      onChange={(e) => setCustomUnit(e.target.value)}
+                      onKeyDown={handleCustomInputKeyDown}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                    />
+                    <datalist id="depot-booking-custom-units">
+                      {["បាវ", "គីឡូ", "ដុំ", "ប្រអប់", "ម៉ែត្រ", "ដើម", "កេស", "ដប", "កញ្ចប់", "ឡាន", "m³"].map(
+                        (u) => (
+                          <option key={u} value={u} />
+                        ),
+                      )}
+                    </datalist>
+                  </div>
+                  <div className="col-span-1 sm:col-span-2">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      {isKm ? "ចំនួន" : "Qty"}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={customQty}
+                      onChange={(e) => setCustomQty(e.target.value)}
+                      onKeyDown={handleCustomInputKeyDown}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                    />
+                  </div>
+                  <div className="col-span-1 sm:col-span-2">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      {isKm ? "តម្លៃ ($)" : "Price ($)"}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={customPrice}
+                      onChange={(e) => setCustomPrice(e.target.value)}
+                      onKeyDown={handleCustomInputKeyDown}
+                      placeholder="0.00"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                    />
+                  </div>
+                  <div className="col-span-1 sm:col-span-2">
+                    <Button
+                      type="button"
+                      small
+                      full
+                      onClick={handleAddCustomLine}
+                      className="!py-2 !bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+                    >
+                      <FiPlus size={14} /> {isKm ? "បន្ថែម" : "Add"}
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
@@ -2126,8 +2290,32 @@ export default function DepotBookingsTab({
                       className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                          {idx + 1}. {formatDepotDisplayName(line.name, isKm)}
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {idx + 1}. {formatDepotDisplayName(line.name, isKm)}
+                          </span>
+                          {(!line.material_id || line.is_custom) && (
+                            <>
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 text-[9.5px] font-extrabold">
+                                {isKm ? "ក្រៅបញ្ជី" : "Custom"}
+                              </span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPromoteTarget({ idx, line })}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-200 dark:text-slate-900 text-[9.5px] font-extrabold cursor-pointer transition"
+                                  title={
+                                    isKm
+                                      ? "រក្សាទំនិញនេះចូលបញ្ជីស្តុកដេប៉ូអចិន្ត្រៃយ៍"
+                                      : "Save this custom item permanently to Depot catalog"
+                                  }
+                                >
+                                  <FiPlus size={10} />
+                                  {isKm ? "ចូលស្តុកដេប៉ូ" : "Save to Catalog"}
+                                </button>
+                              )}
+                            </>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -2194,6 +2382,7 @@ export default function DepotBookingsTab({
                     </div>
                   );
                 })}
+                <div ref={draftLinesEndRef} />
               </div>
             )}
           </div>
@@ -2504,8 +2693,7 @@ export default function DepotBookingsTab({
         onClose={() => setDriverSlipOrder(null)}
         order={driverSlipOrder}
         depotSettings={depotSettings}
-        actorEmail={actorEmail}
-        onMarkedSent={() => onReload?.(true)}
+        onOrderUpdated={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
 
@@ -2733,6 +2921,195 @@ export default function DepotBookingsTab({
           </div>
         )}
       </Modal>
+
+      {/* OFFICIAL PHONE BOOKING DEPOSIT RECEIPT MODAL (PNG+KHQR, 80mm, A5, Copy) */}
+      <Modal
+        open={Boolean(depositReceiptBooking)}
+        onClose={() => !sharingDepositPng && setDepositReceiptBooking(null)}
+        size="sm"
+        title={isKm ? "បង្កាន់ដៃទទួលប្រាក់កក់ (Deposit Receipt)" : "Booking Deposit Receipt"}
+        subtitle={
+          depositReceiptBooking
+            ? `#${depositReceiptBooking.id} • ${depositReceiptBooking.customer_name || ""}`
+            : ""
+        }
+      >
+        {depositReceiptBooking && (() => {
+          const dMeta = extractDepotBookingMeta(depositReceiptBooking);
+          const dTotal = round2(Number(depositReceiptBooking.total_usd || 0));
+          const dPaid = round2(Number(dMeta.depositUsd || 0));
+          const dBal = round2(Math.max(0, dTotal - dPaid));
+          const methodKm = dMeta.depositMethod === "bank" ? "ABA / KHQR" : isKm ? "សាច់ប្រាក់" : "Cash";
+          return (
+            <div className="space-y-4 text-xs sm:text-sm">
+              <div className="p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-1 tabular-nums">
+                <div className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                  {isKm ? `ប្រាក់កក់បានទទួល (${methodKm})` : `Deposit Received (${methodKm})`}
+                </div>
+                <div className="text-3xl font-black text-emerald-700 dark:text-emerald-300">
+                  {fmt(dPaid)}
+                </div>
+                <div className="text-xs font-bold text-emerald-600/80 dark:text-emerald-400">
+                  {fmtKHR(dPaid)}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs tabular-nums">
+                <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                  <span>{isKm ? "សរុបប៉ាន់ស្មាន" : "Estimated Total"}</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{fmt(dTotal)}</span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>{isKm ? "ប្រាក់កក់បានទទួល" : "Deposit Paid"}</span>
+                  <span className="font-bold">-{fmt(dPaid)}</span>
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-slate-800 font-extrabold">
+                  <span className="text-amber-700 dark:text-amber-400">
+                    {isKm ? "នៅត្រូវទូទាត់ពេលទទួល" : "Remaining Balance"}
+                  </span>
+                  <span className="text-amber-700 dark:text-amber-400">
+                    {fmt(dBal)} ({fmtKHR(dBal)})
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  small
+                  full
+                  loading={sharingDepositPng}
+                  loadingText={isKm ? "កំពុងបង្កើត..." : "Generating..."}
+                  onClick={async () => {
+                    if (sharingDepositPng) return;
+                    setSharingDepositPng(true);
+                    try {
+                      const res = await shareOrDownloadDepotBookingDepositReceiptImage(
+                        depositReceiptBooking,
+                        { depotSettings },
+                      );
+                      if (res.shared) {
+                        triggerToast?.(
+                          isKm ? "បានបើកផ្ទាំងចែករំលែកបង្កាន់ដៃកក់!" : "Opened deposit receipt share sheet!",
+                          "success",
+                        );
+                      } else if (res.downloaded) {
+                        triggerToast?.(
+                          isKm ? "បានទាញយករូបបង្កាន់ដៃកក់ (PNG)!" : "Downloaded deposit receipt PNG!",
+                          "success",
+                        );
+                      }
+                    } finally {
+                      setSharingDepositPng(false);
+                    }
+                  }}
+                  className="col-span-2 !bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+                >
+                  <FiImage size={14} />{" "}
+                  {isKm ? "ផ្ញើរូបបង្កាន់ដៃកក់ (PNG + KHQR)" : "Share Deposit Receipt (PNG + KHQR)"}
+                </Button>
+
+                <Button
+                  small
+                  full
+                  variant="secondary"
+                  onClick={() =>
+                    printDepotBookingDepositReceipt(depositReceiptBooking, {
+                      depotSettings,
+                      paper: "80mm",
+                    })
+                  }
+                >
+                  <FiPrinter size={13} /> {isKm ? "ព្រីន 80mm" : "Print 80mm"}
+                </Button>
+
+                <Button
+                  small
+                  full
+                  variant="secondary"
+                  onClick={() =>
+                    printDepotBookingDepositReceipt(depositReceiptBooking, {
+                      depotSettings,
+                      paper: "A5",
+                    })
+                  }
+                >
+                  <FiPrinter size={13} /> {isKm ? "ព្រីន A5" : "Print A5"}
+                </Button>
+
+                <Button
+                  small
+                  full
+                  variant="secondary"
+                  className="col-span-2"
+                  onClick={async () => {
+                    try {
+                      const txt = formatDepotBookingDepositText(
+                        depositReceiptBooking,
+                        depotSettings,
+                      );
+                      await navigator.clipboard.writeText(txt);
+                      setCopiedDepositText(true);
+                      setTimeout(() => setCopiedDepositText(false), 1800);
+                      triggerToast?.(
+                        isKm
+                          ? "បានចម្លងសារបញ្ជាក់ទទួលប្រាក់កក់ (Messenger / Telegram)!"
+                          : "Copied Khmer deposit confirmation text!",
+                        "success",
+                      );
+                    } catch {
+                      triggerToast?.(isKm ? "មិនអាចចម្លងបានទេ" : "Clipboard unavailable", "error");
+                    }
+                  }}
+                >
+                  {copiedDepositText ? (
+                    <FiCheck size={13} className="text-emerald-600" />
+                  ) : (
+                    <FiCopy size={13} />
+                  )}{" "}
+                  {copiedDepositText
+                    ? isKm
+                      ? "បានចម្លងសារបញ្ជាក់កក់!"
+                      : "Copied Deposit Text!"
+                    : isKm
+                      ? "ចម្លងសារបញ្ជាក់ប្រាក់កក់ (Messenger / SMS)"
+                      : "Copy Deposit Confirmation Text"}
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Lazy-Loaded 1-Tap Promote Custom Item -> Permanent Depot Catalog */}
+      {promoteTarget && (
+        <Suspense fallback={null}>
+          <DepotPromoteCustomItemModal
+            open={Boolean(promoteTarget)}
+            onClose={() => setPromoteTarget(null)}
+            customItem={promoteTarget?.line || null}
+            actorEmail={actorEmail}
+            onPromoted={(createdMat) => {
+              const targetIdx = promoteTarget?.idx;
+              setDraftLines((prev) =>
+                prev.map((l, i) =>
+                  i === targetIdx
+                    ? computeDepotLineItem({
+                        material: createdMat,
+                        unitMode: "base",
+                        sectionId: "base",
+                        qty: Math.max(0.01, parseDepotNumber(l.qty_ordered, 1)),
+                        priceTier,
+                        customUnitPrice: parseDepotNumber(l.unit_price_usd, createdMat.retail_price_usd),
+                      })
+                    : l,
+                ),
+              );
+              onReload?.(true);
+            }}
+            triggerToast={triggerToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
