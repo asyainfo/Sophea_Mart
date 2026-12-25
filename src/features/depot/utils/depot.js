@@ -462,13 +462,15 @@ export function generateDepotDocId(docType = "invoice", customInvoicePrefix = ""
     .slice(0, 6);
   const invPrefix = cleanCustom.length >= 2 ? cleanCustom : "DP";
   const prefix =
-    docType === "quotation"
-      ? "QT"
-      : docType === "delivery"
-        ? "DL"
-        : docType === "receipt"
-          ? "IN"
-          : invPrefix;
+    docType === "booking"
+      ? "BK"
+      : docType === "quotation"
+        ? "QT"
+        : docType === "delivery"
+          ? "DL"
+          : docType === "receipt"
+            ? "IN"
+            : invPrefix;
   return `${prefix}-${y}${m}${d}-${suffix.slice(-5)}`;
 }
 
@@ -2555,5 +2557,434 @@ export function computeDepotWriteOffPlan({
       description: detailParts.join(" • "),
       expense_date: expenseDate || new Date().toISOString().slice(0, 10),
     },
+  };
+}
+
+// ============================================================================
+// PHONE CALL / ADVANCE BOOKING SYSTEM (ការកក់ទំនិញតាមទូរស័ព្ទ — ZERO NEW SQL)
+// Stored inside existing depot_orders table using BK-... prefix + compact [BOOKING:{...}] tag.
+// Active bookings keep doc_type='quotation' & paid_usd=0 so Sales Revenue & Credit Book stay
+// 100% accurate until the booking is 1-tap converted into an official Sales Invoice!
+// ============================================================================
+
+function findBookingMetaSpan(notes = "") {
+  const str = String(notes || "");
+  const marker = "[BOOKING:";
+  const start = str.indexOf(marker);
+  if (start === -1) return null;
+  const jsonStart = start + marker.length;
+  if (str[jsonStart] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = jsonStart; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        if (str[i + 1] !== "]") return null;
+        const removeStart = start > 0 && str[start - 1] === "\n" ? start - 1 : start;
+        return {
+          removeStart,
+          end: i + 2,
+          jsonText: str.slice(jsonStart, i + 1),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export const DEFAULT_BOOKING_UNPAID_HOLD_DAYS = 3;
+
+export const DEPOT_BOOKING_TIME_SLOTS = [
+  { id: "morning", km: "ពេលព្រឹក (07:00–11:30)", en: "Morning (07:00–11:30)" },
+  { id: "afternoon", km: "ពេលរសៀល (13:00–17:00)", en: "Afternoon (13:00–17:00)" },
+  { id: "evening", km: "ពេលល្ងាច (17:00–19:30)", en: "Evening (17:00–19:30)" },
+  { id: "anytime", km: "ពេលណាក៏បាន / ទាក់ទងមុន", en: "Anytime / Call first" },
+];
+
+export function isDepotBookingOrder(order) {
+  if (!order) return false;
+  return (
+    String(order.id || "").startsWith("BK-") ||
+    Boolean(findBookingMetaSpan(order.notes || ""))
+  );
+}
+
+export function isActiveDepotBooking(order) {
+  if (!isDepotBookingOrder(order)) return false;
+  return order.doc_type === "quotation" && order.status !== "voided";
+}
+
+export function stripDepotBookingMeta(notes = "") {
+  const str = String(notes || "");
+  const span = findBookingMetaSpan(str);
+  if (!span) return str.trim();
+  return `${str.slice(0, span.removeStart)}${str.slice(span.end)}`.trim();
+}
+
+export function extractDepotBookingMeta(order) {
+  const fallbackFulfillment = order?.delivery_status === "pickup" ? "pickup" : "delivery";
+  const base = {
+    stage:
+      order?.status === "voided"
+        ? "cancelled"
+        : order?.doc_type === "invoice"
+          ? "converted"
+          : "pending",
+    fulfillment: fallbackFulfillment,
+    scheduledDate: "",
+    scheduledTime: "",
+    timeSlot: "anytime",
+    depositUsd: 0,
+    depositMethod: "cash",
+    packedIndexes: [],
+    driverName: "",
+    bookedVia: "phone",
+    referencePhotos: [],
+  };
+  const span = findBookingMetaSpan(order?.notes || "");
+  if (!span) return base;
+  try {
+    const parsed = JSON.parse(span.jsonText);
+    const rawStage = String(parsed.stage || base.stage);
+    const stage =
+      order?.status === "voided"
+        ? "cancelled"
+        : order?.doc_type === "invoice"
+          ? "converted"
+          : ["pending", "packing", "ready"].includes(rawStage)
+            ? rawStage
+            : "pending";
+    const fulfillment = parsed.fulfillment === "delivery" ? "delivery" : "pickup";
+    const packedIndexes = Array.isArray(parsed.packedIndexes)
+      ? [...new Set(parsed.packedIndexes.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0))]
+      : [];
+    const referencePhotos = Array.isArray(parsed.referencePhotos)
+      ? parsed.referencePhotos
+          .filter((p) => p && typeof p.url === "string" && p.url.trim())
+          .slice(0, 3)
+          .map((p) => ({
+            url: p.url.trim(),
+            label: String(p.label || "").trim(),
+            addedAt: String(p.addedAt || "").trim(),
+          }))
+      : [];
+    return {
+      stage,
+      fulfillment,
+      scheduledDate: String(parsed.scheduledDate || "").slice(0, 10),
+      scheduledTime: String(parsed.scheduledTime || "").slice(0, 5),
+      timeSlot: DEPOT_BOOKING_TIME_SLOTS.some((s) => s.id === parsed.timeSlot)
+        ? parsed.timeSlot
+        : "anytime",
+      depositUsd: Math.max(0, round2(Number(parsed.depositUsd || 0))),
+      depositMethod: parsed.depositMethod === "bank" ? "bank" : "cash",
+      packedIndexes,
+      driverName: String(parsed.driverName || "").trim(),
+      bookedVia: String(parsed.bookedVia || "phone").trim() || "phone",
+      referencePhotos,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function composeDepotBookingNotes(userNotes = "", meta = {}) {
+  const cleanUser = stripDepotBookingMeta(userNotes);
+  const cleanPhotos = Array.isArray(meta.referencePhotos)
+    ? meta.referencePhotos
+        .filter((p) => p && typeof p.url === "string" && p.url.trim())
+        .slice(0, 3)
+        .map((p) => ({
+          url: p.url.trim(),
+          label: String(p.label || "").trim(),
+          addedAt: String(p.addedAt || "").trim(),
+        }))
+    : [];
+  const compact = {
+    stage: ["pending", "packing", "ready", "converted", "cancelled"].includes(meta.stage)
+      ? meta.stage
+      : "pending",
+    fulfillment: meta.fulfillment === "delivery" ? "delivery" : "pickup",
+    scheduledDate: String(meta.scheduledDate || "").slice(0, 10),
+    scheduledTime: String(meta.scheduledTime || "").slice(0, 5),
+    timeSlot: DEPOT_BOOKING_TIME_SLOTS.some((s) => s.id === meta.timeSlot)
+      ? meta.timeSlot
+      : "anytime",
+    depositUsd: Math.max(0, round2(Number(meta.depositUsd || 0))),
+    depositMethod: meta.depositMethod === "bank" ? "bank" : "cash",
+    packedIndexes: Array.isArray(meta.packedIndexes)
+      ? [...new Set(meta.packedIndexes.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0))]
+      : [],
+    driverName: String(meta.driverName || "").trim(),
+    bookedVia: String(meta.bookedVia || "phone").trim() || "phone",
+    ...(cleanPhotos.length > 0 ? { referencePhotos: cleanPhotos } : {}),
+  };
+  const tag = `[BOOKING:${JSON.stringify(compact)}]`;
+  return cleanUser ? `${cleanUser}\n${tag}` : tag;
+}
+
+/**
+ * Computes total reserved base-unit stock per material_id across all active (unconverted) bookings.
+ * Helps admin avoid overselling rice seeds, fertilizer, cement, or rebar already promised by phone!
+ */
+export function computeReservedStockByMaterial(orders = []) {
+  const reserved = new Map();
+  for (const o of orders || []) {
+    if (!isActiveDepotBooking(o)) continue;
+    for (const it of o.items || []) {
+      if (!it?.material_id) continue;
+      const baseQty = round2(
+        Number(
+          it.base_qty_ordered ??
+            Number(it.qty_ordered || 0) * Math.max(0.0001, Number(it.conversion || 1)),
+        ),
+      );
+      if (baseQty <= 0) continue;
+      const key = Number(it.material_id);
+      reserved.set(key, round2((reserved.get(key) || 0) + baseQty));
+    }
+  }
+  return reserved;
+}
+
+function addDaysToIsoKey(isoDateKey, days) {
+  const d = new Date(`${isoDateKey}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return isoDateKey;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export function getDepotBookingUrgency(order, todayKey = "") {
+  if (!order) return "upcoming";
+  if (order.status === "voided") return "cancelled";
+  if (order.doc_type === "invoice") return "converted";
+  const refToday = todayKey || new Date().toISOString().slice(0, 10);
+  const tomorrowKey = addDaysToIsoKey(refToday, 1);
+  const meta = extractDepotBookingMeta(order);
+  const sched = meta.scheduledDate;
+  if (!sched) return "today";
+  if (sched < refToday) return "overdue";
+  if (sched === refToday) return "today";
+  if (sched === tomorrowKey) return "tomorrow";
+  return "upcoming";
+}
+
+export function getDepotBookingExpiryInfo(
+  order,
+  todayKey = "",
+  maxUnpaidHoldDays = DEFAULT_BOOKING_UNPAID_HOLD_DAYS,
+) {
+  const isActive = isActiveDepotBooking(order);
+  const meta = extractDepotBookingMeta(order);
+  const hasDeposit = meta.depositUsd > 0.009;
+  if (!isActive || !meta.scheduledDate) {
+    return {
+      isActive,
+      hasDeposit,
+      daysOverdue: 0,
+      isStaleNoDeposit: false,
+    };
+  }
+  const refToday = todayKey || new Date().toISOString().slice(0, 10);
+  const schedMs = Date.parse(`${meta.scheduledDate}T00:00:00Z`);
+  const todayMs = Date.parse(`${refToday}T00:00:00Z`);
+  const daysOverdue =
+    Number.isFinite(schedMs) && Number.isFinite(todayMs) && todayMs > schedMs
+      ? Math.floor((todayMs - schedMs) / 86400000)
+      : 0;
+  // Cambodian depot rule: ONLY $0-deposit bookings overdue >= maxUnpaidHoldDays are flagged
+  // for stock release; paid-deposit bookings are NEVER flagged for auto-release!
+  const isStaleNoDeposit = !hasDeposit && daysOverdue >= Math.max(1, Number(maxUnpaidHoldDays || 3));
+  return {
+    isActive,
+    hasDeposit,
+    daysOverdue,
+    isStaleNoDeposit,
+  };
+}
+
+export function buildDepotBookingSummary(
+  orders = [],
+  todayKey = "",
+  maxUnpaidHoldDays = DEFAULT_BOOKING_UNPAID_HOLD_DAYS,
+) {
+  const refToday = todayKey || new Date().toISOString().slice(0, 10);
+  const allBookings = (orders || []).filter((o) => isDepotBookingOrder(o));
+
+  let activeCount = 0;
+  let todayCount = 0;
+  let tomorrowCount = 0;
+  let overdueCount = 0;
+  let staleNoDepositCount = 0;
+  let pendingCount = 0;
+  let packingCount = 0;
+  let readyCount = 0;
+  let convertedCount = 0;
+  let cancelledCount = 0;
+  let pickupCount = 0;
+  let deliveryCount = 0;
+  let activeValueUsd = 0;
+  let depositsHeldUsd = 0;
+
+  for (const b of allBookings) {
+    const meta = extractDepotBookingMeta(b);
+    const urgency = getDepotBookingUrgency(b, refToday);
+    if (b.status === "voided") {
+      cancelledCount += 1;
+      continue;
+    }
+    if (b.doc_type === "invoice") {
+      convertedCount += 1;
+      continue;
+    }
+    activeCount += 1;
+    activeValueUsd = round2(activeValueUsd + Number(b.total_usd || 0));
+    depositsHeldUsd = round2(depositsHeldUsd + Number(meta.depositUsd || 0));
+    if (meta.fulfillment === "delivery") deliveryCount += 1;
+    else pickupCount += 1;
+    if (meta.stage === "ready") readyCount += 1;
+    else if (meta.stage === "packing") packingCount += 1;
+    else pendingCount += 1;
+    if (urgency === "overdue") overdueCount += 1;
+    else if (urgency === "today") todayCount += 1;
+    else if (urgency === "tomorrow") tomorrowCount += 1;
+    if (getDepotBookingExpiryInfo(b, refToday, maxUnpaidHoldDays).isStaleNoDeposit) {
+      staleNoDepositCount += 1;
+    }
+  }
+
+  return {
+    allBookings,
+    activeCount,
+    todayCount,
+    tomorrowCount,
+    overdueCount,
+    staleNoDepositCount,
+    pendingCount,
+    packingCount,
+    readyCount,
+    convertedCount,
+    cancelledCount,
+    pickupCount,
+    deliveryCount,
+    activeValueUsd,
+    depositsHeldUsd,
+  };
+}
+
+/**
+ * Aggregates total seasonal/pre-order demand across all active phone bookings per material
+ * and compares directly against live yard stock to pinpoint exact wholesale restock shortfalls!
+ * Essential for rice planting/harvest rushes (seeds, Urea/DAP, herbicides, feed) and building surges.
+ */
+export function computeBookingDemandByMaterial(orders = [], materials = []) {
+  const matMap = new Map((materials || []).map((m) => [Number(m.id), m]));
+  const bucketMap = new Map();
+  let totalBookedLines = 0;
+  let totalEstimatedValueUsd = 0;
+
+  for (const ord of orders || []) {
+    if (!isActiveDepotBooking(ord)) continue;
+    const meta = extractDepotBookingMeta(ord);
+    for (const it of ord.items || []) {
+      const qtyOrdered = round2(Number(it?.qty_ordered || 0));
+      if (qtyOrdered <= 0) continue;
+      totalBookedLines += 1;
+      const lineTotal = round2(Number(it?.line_total_usd || 0));
+      totalEstimatedValueUsd = round2(totalEstimatedValueUsd + lineTotal);
+
+      const matId = it?.material_id ? Number(it.material_id) : null;
+      const liveMat = matId ? matMap.get(matId) || null : null;
+      const key = matId ? `mat:${matId}` : `custom:${String(it?.name || "").trim().toLowerCase()}`;
+      const baseQty = round2(
+        Number(
+          it?.base_qty_ordered ??
+            qtyOrdered * Math.max(0.0001, Number(it?.conversion || 1)),
+        ),
+      );
+
+      if (!bucketMap.has(key)) {
+        bucketMap.set(key, {
+          key,
+          materialId: matId,
+          isCustom: !matId,
+          name: liveMat?.name || it?.name || "Material",
+          sku: liveMat?.sku || "",
+          category: liveMat?.category || "",
+          baseUnit: liveMat?.base_unit || it?.base_unit || it?.sale_unit || "បាវ",
+          currentStockQty: liveMat ? round2(Number(liveMat.stock_qty || 0)) : null,
+          totalReservedBaseQty: 0,
+          estimatedValueUsd: 0,
+          bookingIds: new Set(),
+          bookings: [],
+        });
+      }
+      const entry = bucketMap.get(key);
+      entry.totalReservedBaseQty = round2(entry.totalReservedBaseQty + baseQty);
+      entry.estimatedValueUsd = round2(entry.estimatedValueUsd + lineTotal);
+      entry.bookingIds.add(ord.id);
+      entry.bookings.push({
+        orderId: ord.id,
+        customerName: ord.customer_name || "",
+        scheduledDate: meta.scheduledDate || "",
+        qtyOrdered,
+        saleUnit: it?.sale_unit || it?.base_unit || entry.baseUnit,
+        baseQty,
+      });
+    }
+  }
+
+  const items = [...bucketMap.values()]
+    .map((entry) => {
+      const hasStock = entry.currentStockQty !== null;
+      const netAvailableQty = hasStock
+        ? round2(entry.currentStockQty - entry.totalReservedBaseQty)
+        : null;
+      const shortfallQty = hasStock
+        ? round2(Math.max(0, entry.totalReservedBaseQty - entry.currentStockQty))
+        : 0;
+      return {
+        key: entry.key,
+        materialId: entry.materialId,
+        isCustom: entry.isCustom,
+        name: entry.name,
+        sku: entry.sku,
+        category: entry.category,
+        baseUnit: entry.baseUnit,
+        currentStockQty: entry.currentStockQty,
+        totalReservedBaseQty: entry.totalReservedBaseQty,
+        netAvailableQty,
+        shortfallQty,
+        hasShortfall: shortfallQty > 0.001,
+        bookingCount: entry.bookingIds.size,
+        estimatedValueUsd: entry.estimatedValueUsd,
+        bookings: entry.bookings,
+      };
+    })
+    .sort((a, b) => {
+      if (b.shortfallQty !== a.shortfallQty) return b.shortfallQty - a.shortfallQty;
+      return b.totalReservedBaseQty - a.totalReservedBaseQty;
+    });
+
+  const shortfallItems = items.filter((it) => it.hasShortfall);
+  return {
+    items,
+    shortfallItems,
+    totalShortfallCount: shortfallItems.length,
+    totalBookedLines,
+    totalEstimatedValueUsd,
   };
 }

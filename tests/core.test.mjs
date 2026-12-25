@@ -100,9 +100,28 @@ import {
   lookupContractorRememberedPrice,
   resolveDepotBundleItems,
   computeDepotWriteOffPlan,
+  DEPOT_BOOKING_TIME_SLOTS,
+  isDepotBookingOrder,
+  isActiveDepotBooking,
+  stripDepotBookingMeta,
+  extractDepotBookingMeta,
+  composeDepotBookingNotes,
+  computeReservedStockByMaterial,
+  getDepotBookingUrgency,
+  getDepotBookingExpiryInfo,
+  buildDepotBookingSummary,
+  computeBookingDemandByMaterial,
 } from "../src/features/depot/utils/depot.js";
 import {
+  formatDepotBookingReadyNotifyText,
+  formatDepotDailyBookingsDigestTelegram,
+  formatDepotBookingDemandTelegram,
+  formatDepotBookingDemandPlainText,
+} from "../src/features/depot/utils/printer/bookings.js";
+import {
   DEPOT_CATEGORIES,
+  DEPOT_BASE_UNITS,
+  DEPOT_CATEGORY_PRESETS,
   getDepotCategoryLabel,
   KH_WEIGHT_SECTION_TEMPLATE,
   DEPOT_QUICK_SECTION_TEMPLATES,
@@ -125,6 +144,7 @@ function readDepotPrinterBundle() {
     "common.js",
     "posReceipts.js",
     "invoices.js",
+    "bookings.js",
     "creditBook.js",
     "reportsAndCatalog.js",
   ];
@@ -682,7 +702,7 @@ test("Khmer spelling, promo removal, and Khmer Telegram templates stay clean", (
 });
 
 test("Cambodian Construction Depot multi-unit pricing, partial deliveries & contractor credit logic", () => {
-  assert.equal(DEPOT_CATEGORIES.length, 12);
+  assert.ok(DEPOT_CATEGORIES.length >= 17);
   assert.equal(getDepotCategoryLabel("ស៊ីម៉ង់ត៍ & កំបោរ", "en"), "Cement & Mortar");
   assert.equal(getDepotCategoryLabel("ស៊ីម៉ង់ត៍ & កំបោរ", "km"), "ស៊ីម៉ង់ត៍ & កំបោរ");
 
@@ -3109,4 +3129,361 @@ test("Customer-safe KHQR official card presentation & Executive Financial Report
     false,
     "FinancialReportsTab must use dedicated A4 accounting print instead of raw window.print()",
   );
+});
+
+test("Sokleang Depot Agricultural/Livestock categories, 112-item catalog & Phone Booking workflow", () => {
+  // 1. 5 new Agriculture & Livestock categories + units + presets + starter items (17 categories total)
+  assert.equal(DEPOT_CATEGORIES.length, 17);
+  const agriDbValues = [
+    "ពូជស្រូវ & គ្រាប់ពូជ",
+    "ជីកសិកម្ម & ជីបំប៉ន",
+    "ថ្នាំស្មៅ & ថ្នាំសម្លាប់សត្វល្អិត",
+    "ចំណីសត្វ (មាន់ ទា ជ្រូក ត្រី)",
+    "ឧបករណ៍កសិកម្ម & ធុងបាញ់ថ្នាំ",
+  ];
+  for (const cat of agriDbValues) {
+    assert.ok(DEPOT_CATEGORIES.some((c) => c.dbValue === cat), `Missing category ${cat}`);
+    assert.ok(DEPOT_CATEGORY_PRESETS[cat], `Missing preset for ${cat}`);
+    assert.ok(
+      DEPOT_STARTER_CATALOG.some((item) => item.category === cat),
+      `Missing starter items for ${cat}`,
+    );
+  }
+  assert.ok(DEPOT_BASE_UNITS.some((u) => u.value === "ដប"));
+  assert.ok(DEPOT_BASE_UNITS.some((u) => u.value === "កញ្ចប់"));
+  assert.ok(DEPOT_QUICK_SECTION_TEMPLATES.feed_bag && DEPOT_QUICK_SECTION_TEMPLATES.agri_bottle);
+  assert.ok(DEPOT_STARTER_CATALOG.length >= 112);
+
+  // Chicken feed fractional pricing (1kg / 5kg / 10kg / 1 bag) calculates accurately
+  const chickenFeed = DEPOT_STARTER_CATALOG.find((i) => i.sku === "FD-CHK2");
+  assert.ok(chickenFeed);
+  const fiveKgFeed = computeDepotLineItem({
+    material: chickenFeed,
+    sectionId: "kg5",
+    qty: 2,
+    priceTier: "retail",
+  });
+  assert.equal(fiveKgFeed.base_qty_ordered, 0.33);
+  assert.equal(fiveKgFeed.line_total_usd, 6.5);
+
+  // 2. Phone Booking pure helpers (BK-... prefix, metadata encode/decode/strip, reserved stock, urgency & summary)
+  assert.ok(generateDepotDocId("booking").startsWith("BK-"));
+  assert.equal(DEPOT_BOOKING_TIME_SLOTS.length, 4);
+
+  const composed = composeDepotBookingNotes("ដាក់ពូជស្រូវនៅកន្លែងស្ងួត", {
+    stage: "packing",
+    fulfillment: "delivery",
+    scheduledDate: "2026-12-26",
+    scheduledTime: "15:30",
+    timeSlot: "afternoon",
+    depositUsd: 25,
+    depositMethod: "bank",
+    packedIndexes: [0, 0, 2],
+    driverName: "បង ធី",
+  });
+  assert.equal(stripDepotBookingMeta(composed), "ដាក់ពូជស្រូវនៅកន្លែងស្ងួត");
+
+  const activeBookingToday = {
+    id: "BK-20261225-10001",
+    doc_type: "quotation",
+    status: "quoted",
+    total_usd: 120,
+    delivery_status: "pending",
+    notes: composeDepotBookingNotes("ខលមុនដល់", {
+      stage: "ready",
+      fulfillment: "delivery",
+      scheduledDate: "2026-12-25",
+      depositUsd: 30,
+      packedIndexes: [0],
+    }),
+    items: [{ material_id: 101, qty_ordered: 10, base_qty_ordered: 10 }],
+  };
+  const overdueBooking = {
+    id: "BK-20261224-10002",
+    doc_type: "quotation",
+    status: "quoted",
+    total_usd: 45,
+    delivery_status: "pickup",
+    notes: composeDepotBookingNotes("", {
+      stage: "pending",
+      fulfillment: "pickup",
+      scheduledDate: "2026-12-24",
+      depositUsd: 10,
+    }),
+    items: [{ material_id: 101, qty_ordered: 5, base_qty_ordered: 5 }],
+  };
+  const convertedBooking = {
+    id: "BK-20261223-10003",
+    doc_type: "invoice",
+    status: "completed",
+    total_usd: 80,
+    paid_usd: 80,
+    notes: composeDepotBookingNotes("", { stage: "converted", fulfillment: "pickup", scheduledDate: "2026-12-23" }),
+    items: [{ material_id: 101, qty_ordered: 20, base_qty_ordered: 20 }],
+  };
+  const cancelledBooking = {
+    id: "BK-20261222-10004",
+    doc_type: "quotation",
+    status: "voided",
+    total_usd: 50,
+    notes: composeDepotBookingNotes("", { stage: "cancelled", fulfillment: "pickup", scheduledDate: "2026-12-22" }),
+    items: [{ material_id: 101, qty_ordered: 7, base_qty_ordered: 7 }],
+  };
+
+  assert.equal(isDepotBookingOrder(activeBookingToday), true);
+  assert.equal(isActiveDepotBooking(activeBookingToday), true);
+  assert.equal(isActiveDepotBooking(convertedBooking), false);
+  assert.equal(isActiveDepotBooking(cancelledBooking), false);
+
+  const parsedMeta = extractDepotBookingMeta({ doc_type: "quotation", status: "quoted", notes: composed });
+  assert.equal(parsedMeta.stage, "packing");
+  assert.equal(parsedMeta.fulfillment, "delivery");
+  assert.equal(parsedMeta.depositUsd, 25);
+  assert.deepEqual(parsedMeta.packedIndexes, [0, 2]);
+  assert.equal(parsedMeta.driverName, "បង ធី");
+
+  // Reserved stock counts ONLY active unconverted bookings (10 + 5 = 15, excluding converted 20 & cancelled 7)
+  const reservedMap = computeReservedStockByMaterial([
+    activeBookingToday,
+    overdueBooking,
+    convertedBooking,
+    cancelledBooking,
+  ]);
+  assert.equal(reservedMap.get(101), 15);
+
+  assert.equal(getDepotBookingUrgency(overdueBooking, "2026-12-25"), "overdue");
+  assert.equal(getDepotBookingUrgency(activeBookingToday, "2026-12-25"), "today");
+  assert.equal(getDepotBookingUrgency(convertedBooking, "2026-12-25"), "converted");
+  assert.equal(getDepotBookingUrgency(cancelledBooking, "2026-12-25"), "cancelled");
+
+  const summary = buildDepotBookingSummary(
+    [activeBookingToday, overdueBooking, convertedBooking, cancelledBooking],
+    "2026-12-25",
+  );
+  assert.equal(summary.activeCount, 2);
+  assert.equal(summary.todayCount, 1);
+  assert.equal(summary.overdueCount, 1);
+  assert.equal(summary.readyCount, 1);
+  assert.equal(summary.pickupCount, 1);
+  assert.equal(summary.deliveryCount, 1);
+  assert.equal(summary.convertedCount, 1);
+  assert.equal(summary.cancelledCount, 1);
+  assert.equal(summary.activeValueUsd, 165);
+  assert.equal(summary.depositsHeldUsd, 40);
+
+  // 3. API, Printers (emoji-free + metadata stripped on invoices), & UI Wiring checks
+  const apiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  assert.ok(
+    apiSrc.includes("async createBooking(") &&
+      apiSrc.includes("async updateBooking(") &&
+      apiSrc.includes("async cancelBooking(") &&
+      apiSrc.includes("async convertBookingToInvoice("),
+  );
+
+  const bkPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/bookings.js"),
+    "utf8",
+  );
+  assert.ok(
+    bkPrinterSrc.includes("export function printDepotBookingSlip") &&
+      bkPrinterSrc.includes("export async function shareOrDownloadDepotBookingImage") &&
+      bkPrinterSrc.includes("export function formatDepotBookingTelegram") &&
+      bkPrinterSrc.includes("export function formatDepotBookingCustomerText") &&
+      bkPrinterSrc.includes("[ដេប៉ូ សុខលាង • SOKLEANG DEPOT]"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkPrinterSrc), false, "printer/bookings.js must stay emoji-free");
+
+  const invPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/invoices.js"),
+    "utf8",
+  );
+  assert.ok(invPrinterSrc.includes("stripDepotBookingMeta"));
+
+  const bkTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    bkTabSrc.includes("handleToggleItemPacked") &&
+      bkTabSrc.includes("handleConfirmConvert") &&
+      bkTabSrc.includes("CambodiaLocationPicker") &&
+      bkTabSrc.includes("footer={bookingBuilderFooter}"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkTabSrc), false, "DepotBookingsTab.jsx must stay emoji-free");
+
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"),
+    "utf8",
+  );
+  assert.ok(wsSrc.includes("DepotBookingsTab") && wsSrc.includes("activeBookingsCount"));
+
+  const layoutSrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/components/layout/AdminLayout.jsx"),
+    "utf8",
+  );
+  assert.ok(layoutSrc.includes('id: "depot_bookings"') && layoutSrc.includes("depotActiveBookingsCount"));
+
+  const invTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotInvoicesTab.jsx"),
+    "utf8",
+  );
+  assert.ok(invTabSrc.includes("isActiveDepotBooking") && invTabSrc.includes("onOpenBookings"));
+
+  const matTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotMaterialsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(matTabSrc.includes("computeReservedStockByMaterial"));
+});
+
+test("Depot Booking upgrades: seasonal pre-order demand shortfall, $0-deposit hold expiry, ready notify, list photos & daily Telegram digest", () => {
+  // 1. $0-deposit stale hold expiry rule (paid deposits are NEVER flagged stale!)
+  const staleNoDep = {
+    id: "BK-20261220-001",
+    doc_type: "quotation",
+    status: "quoted",
+    customer_name: "ពូ សុខ",
+    customer_phone: "012 111 222",
+    total_usd: 225,
+    notes: composeDepotBookingNotes("កក់ពូជស្រូវ", {
+      stage: "pending",
+      fulfillment: "pickup",
+      scheduledDate: "2026-12-21",
+      depositUsd: 0,
+    }),
+    items: [{ material_id: 501, name: "ពូជស្រូវ OM5451", sale_unit: "បាវ", base_unit: "បាវ", qty_ordered: 10, base_qty_ordered: 10, line_total_usd: 225 }],
+  };
+  const paidOverdue = {
+    id: "BK-20261210-002",
+    doc_type: "quotation",
+    status: "quoted",
+    customer_name: "បង ដារ៉ា",
+    customer_phone: "097 555 666",
+    site_location: "ឃុំដូនកឹង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+    total_usd: 1687.5,
+    notes: composeDepotBookingNotes("", {
+      stage: "ready",
+      fulfillment: "delivery",
+      scheduledDate: "2026-12-15",
+      depositUsd: 200,
+      driverName: "បង ធី",
+      referencePhotos: [
+        { url: "https://example.supabase.co/storage/v1/object/public/product-images/list1.webp", label: "បញ្ជីដៃ", addedAt: "2026-12-10" },
+        { url: "https://example.supabase.co/storage/v1/object/public/product-images/list2.webp", label: "Messenger", addedAt: "2026-12-10" },
+      ],
+    }),
+    items: [
+      { material_id: 501, name: "ពូជស្រូវ OM5451", sale_unit: "បាវ", base_unit: "បាវ", qty_ordered: 75, base_qty_ordered: 75, line_total_usd: 1687.5 },
+      { material_id: 502, name: "ស៊ីម៉ង់ត៍ Camel", sale_unit: "បាវ", base_unit: "បាវ", qty_ordered: 20, base_qty_ordered: 20, line_total_usd: 97 },
+    ],
+  };
+  const recentNoDep = {
+    id: "BK-20261224-003",
+    doc_type: "quotation",
+    status: "quoted",
+    total_usd: 50,
+    notes: composeDepotBookingNotes("", {
+      stage: "pending",
+      fulfillment: "pickup",
+      scheduledDate: "2026-12-23",
+      depositUsd: 0,
+    }),
+    items: [],
+  };
+
+  const staleExp = getDepotBookingExpiryInfo(staleNoDep, "2026-12-25", 3);
+  assert.equal(staleExp.daysOverdue, 4);
+  assert.equal(staleExp.hasDeposit, false);
+  assert.equal(staleExp.isStaleNoDeposit, true);
+
+  const paidExp = getDepotBookingExpiryInfo(paidOverdue, "2026-12-25", 3);
+  assert.equal(paidExp.daysOverdue, 10);
+  assert.equal(paidExp.hasDeposit, true);
+  assert.equal(paidExp.isStaleNoDeposit, false, "Paid deposit bookings must NEVER be flagged for auto-release");
+
+  const recentExp = getDepotBookingExpiryInfo(recentNoDep, "2026-12-25", 3);
+  assert.equal(recentExp.daysOverdue, 2);
+  assert.equal(recentExp.isStaleNoDeposit, false);
+
+  const bkSummary = buildDepotBookingSummary([staleNoDep, paidOverdue, recentNoDep], "2026-12-25", 3);
+  assert.equal(bkSummary.staleNoDepositCount, 1);
+
+  // 2. Reference photos round-trip in booking metadata
+  const metaWithPhotos = extractDepotBookingMeta(paidOverdue);
+  assert.equal(metaWithPhotos.referencePhotos.length, 2);
+  assert.equal(metaWithPhotos.referencePhotos[0].label, "បញ្ជីដៃ");
+
+  // 3. Seasonal Pre-Order Demand & Shortfall Calculation (85 booked vs 60 stock -> shortfall +25!)
+  const demand = computeBookingDemandByMaterial(
+    [staleNoDep, paidOverdue],
+    [
+      { id: 501, name: "ពូជស្រូវ OM5451", sku: "SD-OM5451", base_unit: "បាវ", stock_qty: 60 },
+      { id: 502, name: "ស៊ីម៉ង់ត៍ Camel", sku: "CM-CAMEL", base_unit: "បាវ", stock_qty: 50 },
+    ],
+  );
+  assert.equal(demand.items.length, 2);
+  assert.equal(demand.totalShortfallCount, 1);
+  // Shortfall item sorted first
+  assert.equal(demand.items[0].materialId, 501);
+  assert.equal(demand.items[0].totalReservedBaseQty, 85);
+  assert.equal(demand.items[0].currentStockQty, 60);
+  assert.equal(demand.items[0].shortfallQty, 25);
+  assert.equal(demand.items[0].hasShortfall, true);
+  assert.equal(demand.items[0].bookingCount, 2);
+  // Second item has sufficient stock (50 - 20 = +30 free)
+  assert.equal(demand.items[1].materialId, 502);
+  assert.equal(demand.items[1].shortfallQty, 0);
+  assert.equal(demand.items[1].netAvailableQty, 30);
+
+  // 4. Ready Notify, Daily Digest & Demand Telegram/PlainText formatters (Khmer, Sokleang tagged, emoji-free)
+  const readyDelivTxt = formatDepotBookingReadyNotifyText(paidOverdue);
+  assert.ok(readyDelivTxt.includes("បង ដារ៉ា") && readyDelivTxt.includes("១០០%") && readyDelivTxt.includes("បង ធី"));
+  const readyPickupTxt = formatDepotBookingReadyNotifyText(staleNoDep);
+  assert.ok(readyPickupTxt.includes("ពូ សុខ") && readyPickupTxt.includes("មកទទួលយកនៅដេប៉ូ"));
+
+  const digestTg = formatDepotDailyBookingsDigestTelegram([staleNoDep, paidOverdue], { todayKey: "2026-12-25" });
+  assert.ok(digestTg.includes("[ដេប៉ូ សុខលាង • SOKLEANG DEPOT]") && digestTg.includes("សង្ខេបការកក់ទំនិញប្រចាំថ្ងៃ"));
+  assert.ok(digestTg.includes("ពូ សុខ") && digestTg.includes("បង ដារ៉ា"));
+
+  const demandTg = formatDepotBookingDemandTelegram(demand);
+  assert.ok(demandTg.includes("ខ្វះ +25") && demandTg.includes("OM5451"));
+  const demandPlain = formatDepotBookingDemandPlainText(demand);
+  assert.equal(demandPlain.includes("<b>"), false);
+
+  // 5. Server Daily Report, Orphan Storage Protection & UI Wiring Checks
+  const dailyApiSrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  assert.ok(
+    dailyApiSrc.includes("activeBookingsCount") &&
+      dailyApiSrc.includes("staleNoDepositBookingsCount") &&
+      dailyApiSrc.includes("ការកក់ទំនិញតាមទូរស័ព្ទ"),
+  );
+
+  const analyticsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/analyticsApi.js"),
+    "utf8",
+  );
+  assert.ok(analyticsSrc.includes('select("items, notes")') && analyticsSrc.includes("referencePhotos"));
+
+  const bkPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/bookings.js"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkPrinterSrc), false, "printer/bookings.js must stay emoji-free");
+
+  const bkTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    bkTabSrc.includes("computeBookingDemandByMaterial") &&
+      bkTabSrc.includes("getDepotBookingExpiryInfo") &&
+      bkTabSrc.includes("handleNotifyCustomerReady") &&
+      bkTabSrc.includes("handleSendDailyDigest") &&
+      bkTabSrc.includes("handleUploadBuilderPhoto") &&
+      bkTabSrc.includes("demandModalOpen"),
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(bkTabSrc), false, "DepotBookingsTab.jsx must stay emoji-free");
 });

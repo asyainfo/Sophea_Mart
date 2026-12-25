@@ -33,6 +33,7 @@ import {
   getDepotCategorySearchString,
 } from "../data/depotCategories";
 import {
+  computeReservedStockByMaterial,
   formatDepotDisplayName,
   formatDepotUnitLabel,
   getDepotStockHealth,
@@ -56,6 +57,7 @@ const DepotMaterialInspectorModal = lazy(() => import("../modals/DepotMaterialIn
 
 export default function DepotMaterialsTab({
   materials = [],
+  orders = [],
   depotSettings = null,
   isAdmin = false,
   actorEmail = "",
@@ -93,6 +95,7 @@ export default function DepotMaterialsTab({
     () => materials.find((m) => m.id === inspectingMatId) || null,
     [materials, inspectingMatId],
   );
+  const reservedByMatId = useMemo(() => computeReservedStockByMaterial(orders), [orders]);
 
   // Fast Inline Price Editor (just like Sophea Mart!)
   const [priceEditId, setPriceEditId] = useState(null);
@@ -505,7 +508,9 @@ export default function DepotMaterialsTab({
                 onClick={() => setCatalogOpen(true)}
               >
                 <FiPackage size={15} />{" "}
-                {isKm ? "ជ្រើសទំនិញគំរូ (ទាំង ១២ ប្រភេទ)" : "Browse 12-Category Starter Catalog"}
+                {isKm
+                  ? `ជ្រើសទំនិញគំរូ (ទាំង ${DEPOT_CATEGORIES.length} ប្រភេទ)`
+                  : `Browse ${DEPOT_CATEGORIES.length}-Category Starter Catalog`}
               </Button>
             </div>
           )}
@@ -732,6 +737,11 @@ export default function DepotMaterialsTab({
                       >
                         +
                       </button>
+                      {(reservedByMatId.get(Number(mat.id)) || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold tabular-nums">
+                          {isKm ? "កក់ទុក" : "Res"}: {reservedByMatId.get(Number(mat.id))}
+                        </span>
+                      )}
                     </div>
 
                     <div className="inline-flex items-center gap-1">
@@ -1041,6 +1051,12 @@ export default function DepotMaterialsTab({
                         {bulkEquiv !== null && (
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             ≈ {bulkEquiv} {bulkUnitLabel}
+                          </div>
+                        )}
+                        {(reservedByMatId.get(Number(mat.id)) || 0) > 0 && (
+                          <div className="text-[10px] font-extrabold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums">
+                            {isKm ? "កក់ទុក" : "Reserved"}: {reservedByMatId.get(Number(mat.id))}{" "}
+                            {baseUnitLabel}
                           </div>
                         )}
                       </td>

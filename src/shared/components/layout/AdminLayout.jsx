@@ -25,6 +25,7 @@ import {
   FiTruck,
   FiRepeat,
   FiBookOpen,
+  FiPhoneCall,
 } from "react-icons/fi";
 import { useTheme } from "../../hooks/useTheme";
 import BrandLogo from "../ui/BrandLogo";
@@ -43,6 +44,7 @@ export default function AdminLayout({
   pendingOrdersCount = 0,
   depotLowStockCount = 0,
   depotPendingDeliveriesCount = 0,
+  depotActiveBookingsCount = 0,
   depotUnpaidCreditsCount = 0,
   depotOfflinePosCount = 0,
   offlineCount = 0,
@@ -106,6 +108,13 @@ export default function AdminLayout({
           label: isEnglish ? "Depot POS" : "គិតលុយដេប៉ូ (POS)",
           icon: <FiZap size={18} />,
           badge: depotOfflinePosCount > 0 ? depotOfflinePosCount : null,
+          badgeTone: "bg-amber-500 text-white",
+        },
+        {
+          id: "depot_bookings",
+          label: isEnglish ? "Phone Bookings" : "ការកក់ទំនិញ",
+          icon: <FiPhoneCall size={18} />,
+          badge: depotActiveBookingsCount > 0 ? depotActiveBookingsCount : null,
           badgeTone: "bg-amber-500 text-white",
         },
         {
@@ -538,7 +547,8 @@ export default function AdminLayout({
         },
       ];
   const isMoreTabActive = isDepot
-    ? activeTab === "contractors" ||
+    ? activeTab === "depot_bookings" ||
+      activeTab === "contractors" ||
       activeTab === "depot_reports" ||
       activeTab === "depot_settings"
     : activeTab === "overview" ||
@@ -809,7 +819,14 @@ export default function AdminLayout({
                   : "text-slate-500 dark:text-slate-400"
               }`}
             >
-              <FiMenu size={19} />
+              <span className="relative">
+                <FiMenu size={19} />
+                {isDepot && depotActiveBookingsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-4 h-4 px-1 rounded-full text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 bg-amber-500 text-white">
+                    {depotActiveBookingsCount > 99 ? "99+" : depotActiveBookingsCount}
+                  </span>
+                )}
+              </span>
               <span className="text-[10px] font-bold leading-none">
                 {isEnglish ? "More" : "ផ្សេងៗ"}
               </span>

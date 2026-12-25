@@ -13,10 +13,16 @@ export const DEPOT_CATEGORIES = [
   { dbValue: "ឈើ & ក្តារបន្ទះ", en: "Timber & Plywood", km: "ឈើ & ក្តារបន្ទះ", tone: "teal" },
   { dbValue: "សោ វីស & ដែកគោល", en: "Hardware, Nails & Locks", km: "សោ វីស & ដែកគោល", tone: "rose" },
   { dbValue: "ឧបករណ៍ជាង & ទូទៅ", en: "Tools & General Construction", km: "ឧបករណ៍ជាង & ទូទៅ", tone: "slate" },
+  // Agricultural, Seeds, Crop Protection & Livestock Feed (Prey Veng Rural Depot)
+  { dbValue: "ពូជស្រូវ & គ្រាប់ពូជ", en: "Rice Seeds & Crop Seeds", km: "ពូជស្រូវ & គ្រាប់ពូជ", tone: "emerald" },
+  { dbValue: "ជីកសិកម្ម & ជីបំប៉ន", en: "Fertilizers & Foliar Boosters", km: "ជីកសិកម្ម & ជីបំប៉ន", tone: "teal" },
+  { dbValue: "ថ្នាំស្មៅ & ថ្នាំសម្លាប់សត្វល្អិត", en: "Herbicides & Insecticides", km: "ថ្នាំស្មៅ & ថ្នាំសម្លាប់សត្វល្អិត", tone: "rose" },
+  { dbValue: "ចំណីសត្វ (មាន់ ទា ជ្រូក ត្រី)", en: "Animal & Poultry Feed", km: "ចំណីសត្វ (មាន់ ទា ជ្រូក ត្រី)", tone: "amber" },
+  { dbValue: "ឧបករណ៍កសិកម្ម & ធុងបាញ់ថ្នាំ", en: "Farming Tools & Sprayers", km: "ឧបករណ៍កសិកម្ម & ធុងបាញ់ថ្នាំ", tone: "cyan" },
 ];
 
 export const DEPOT_BASE_UNITS = [
-  { value: "បាវ", km: "បាវ (Bag 50kg)", en: "Bag (បាវ)" },
+  { value: "បាវ", km: "បាវ (Bag 25-50kg)", en: "Bag (បាវ)" },
   { value: "ដើម", km: "ដើម (Bar / Pipe)", en: "Bar / Length (ដើម)" },
   { value: "ម៉ែត្រគូប", km: "ម៉ែត្រគូប (m³)", en: "Cubic Meter (m³)" },
   { value: "ដុំ", km: "ដុំ (Piece / Brick)", en: "Piece (ដុំ)" },
@@ -24,6 +30,8 @@ export const DEPOT_BASE_UNITS = [
   { value: "ម៉ែត្រ", km: "ម៉ែត្រ (Meter)", en: "Meter (ម៉ែត្រ)" },
   { value: "ម៉ែត្រការ៉េ", km: "ម៉ែត្រការ៉េ (m²)", en: "Sq. Meter (m²)" },
   { value: "គីឡូ", km: "គីឡូក្រាម (Kg)", en: "Kg (គីឡូ)" },
+  { value: "ដប", km: "ដប (Bottle 100ml-1L)", en: "Bottle (ដប)" },
+  { value: "កញ្ចប់", km: "កញ្ចប់ (Pack / Sachet)", en: "Pack / Sachet (កញ្ចប់)" },
   { value: "ធុង", km: "ធុង (Bucket)", en: "Bucket (ធុង)" },
   { value: "លីត្រ", km: "លីត្រ (Liter)", en: "Liter (លីត្រ)" },
   { value: "កេស", km: "កេស / ប្រអប់ (Box)", en: "Box (កេស)" },
@@ -213,6 +221,68 @@ export const DEPOT_CATEGORY_PRESETS = {
       { label: "១ ប្រអប់ / ១២ ដុំ", factor: 12 },
     ],
   },
+  "ពូជស្រូវ & គ្រាប់ពូជ": {
+    base_unit: "បាវ",
+    bulk_unit: "តោន",
+    units_per_bulk: 25,
+    spec_hint: "OM5451 / សែនក្រអូប / ផ្ការំដួល (40kg)",
+    sections: [
+      { label: "១ គីឡូ (1 Kg)", factor: 0.025 },
+      { label: "១០ គីឡូ (10 Kg)", factor: 0.25 },
+      { label: "១ បាវ (40 Kg)", factor: 1 },
+      { label: "១០ បាវ", factor: 10 },
+      { label: "១ តោន (25 បាវ)", factor: 25 },
+    ],
+  },
+  "ជីកសិកម្ម & ជីបំប៉ន": {
+    base_unit: "បាវ",
+    bulk_unit: "តោន",
+    units_per_bulk: 20,
+    spec_hint: "Urea 46-0-0 / DAP 18-46-0 / NPK (50kg)",
+    sections: [
+      { label: "១ គីឡូ (1 Kg)", factor: 0.02 },
+      { label: "៥ គីឡូ (5 Kg)", factor: 0.1 },
+      { label: "១ បាវ (50 Kg)", factor: 1 },
+      { label: "១០ បាវ (កន្លះតោន)", factor: 10 },
+      { label: "១ តោន (20 បាវ)", factor: 20 },
+    ],
+  },
+  "ថ្នាំស្មៅ & ថ្នាំសម្លាប់សត្វល្អិត": {
+    base_unit: "ដប",
+    bulk_unit: "កេស",
+    units_per_bulk: 20,
+    spec_hint: "100ml / 500ml / 1L / កញ្ចប់",
+    sections: [
+      { label: "១ ដប / កញ្ចប់", factor: 1 },
+      { label: "៥ ដប", factor: 5 },
+      { label: "១០ ដប", factor: 10 },
+      { label: "១ កេស (20 ដប)", factor: 20 },
+    ],
+  },
+  "ចំណីសត្វ (មាន់ ទា ជ្រូក ត្រី)": {
+    base_unit: "បាវ",
+    bulk_unit: "តោន",
+    units_per_bulk: 33,
+    spec_hint: "មាន់ / ទា / ជ្រូក / ត្រី (30kg / 25kg)",
+    sections: [
+      { label: "១ គីឡូ (1 Kg)", factor: 0.0333 },
+      { label: "៥ គីឡូ (5 Kg)", factor: 0.1667 },
+      { label: "១០ គីឡូ (10 Kg)", factor: 0.3333 },
+      { label: "១ បាវ (30 Kg)", factor: 1 },
+      { label: "១០ បាវ", factor: 10 },
+    ],
+  },
+  "ឧបករណ៍កសិកម្ម & ធុងបាញ់ថ្នាំ": {
+    base_unit: "ដុំ",
+    bulk_unit: "កេស",
+    units_per_bulk: 10,
+    spec_hint: "ធុងបាញ់ថ្នាំ 16L / តង់ហាលស្រូវ / សំណាញ់",
+    sections: [
+      { label: "១ ដុំ / គ្រឿង", factor: 1 },
+      { label: "៥ ដុំ", factor: 5 },
+      { label: "១ កេស (10 ដុំ)", factor: 10 },
+    ],
+  },
 };
 
 // Reusable 1-Click Fractional Weight Template (1 Kham / 0.5 Kg / 1 Kg / 5 Kg)
@@ -282,6 +352,31 @@ export const DEPOT_QUICK_SECTION_TEMPLATES = {
       { label: "១០ ដុំ", factor: 10, markup: 0.97 },
       { label: "១០០ ដុំ", factor: 100, markup: 0.95 },
       { label: "១,០០០ ដុំ", factor: 1000, markup: 0.92 },
+    ],
+  },
+  feed_bag: {
+    id: "feed_bag",
+    km: "បាវចំណីសត្វ 30kg (1kg / 5kg / 10kg / 1បាវ)",
+    en: "Animal Feed Bag 30kg (1kg / 5kg / 10kg / Bag)",
+    base_unit: "បាវ",
+    sections: [
+      { label: "១ គីឡូ (1 Kg)", factor: 0.0333, markup: 1.18 },
+      { label: "៥ គីឡូ (5 Kg)", factor: 0.1667, markup: 1.1 },
+      { label: "១០ គីឡូ (10 Kg)", factor: 0.3333, markup: 1.05 },
+      { label: "១ បាវ (30 Kg)", factor: 1, markup: 1.0 },
+      { label: "១០ បាវ", factor: 10, markup: 0.97 },
+    ],
+  },
+  agri_bottle: {
+    id: "agri_bottle",
+    km: "ថ្នាំកសិកម្ម (1ដប / 5ដប / 10ដប / 1កេស)",
+    en: "Agrochemical (1 / 5 / 10 / Case 20)",
+    base_unit: "ដប",
+    sections: [
+      { label: "១ ដប / កញ្ចប់", factor: 1, markup: 1.0 },
+      { label: "៥ ដប", factor: 5, markup: 0.97 },
+      { label: "១០ ដប", factor: 10, markup: 0.95 },
+      { label: "១ កេស (20 ដប)", factor: 20, markup: 0.92 },
     ],
   },
 };

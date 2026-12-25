@@ -8,14 +8,17 @@ import {
   allocateFifoPayment,
   allocateSupplierFifoPayment,
   applyDeliveryTripToOrderItems,
+  composeDepotBookingNotes,
   computeDepotReturnPlan,
   computeDepotWriteOffPlan,
   computeWeightedAverageCost,
   DEFAULT_DEPOT_BUNDLES,
   DEFAULT_PREY_VENG_ZONE_FEES,
+  extractDepotBookingMeta,
   generateDepotDocId,
   getSignedDepotPaymentAmount,
   round2,
+  stripDepotBookingMeta,
 } from "../utils/depot";
 import {
   loadLocalDepotSettings,
@@ -2487,6 +2490,305 @@ export const depotApi = {
       return { deletedCount, error: null };
     } catch (error) {
       return { deletedCount: 0, error };
+    }
+  },
+
+  // ==========================================================================
+  // PHONE CALL / ADVANCE BOOKINGS (ការកក់ទំនិញតាមទូរស័ព្ទ — ZERO NEW SQL TABLES)
+  // Stored in depot_orders with BK-... ID + doc_type='quotation' until converted.
+  // ==========================================================================
+  uploadBookingPhoto(file) {
+    // Reuses product-images bucket with WebP compression (<100KB) for handwritten lists / Messenger screenshots
+    return adminApi.uploadProductImage(file, "product-images");
+  },
+
+  async createBooking(bookingPayload, { actorEmail = "" } = {}) {
+    try {
+      const id = bookingPayload.id || generateDepotDocId("booking");
+      const fulfillment = bookingPayload.fulfillment === "delivery" ? "delivery" : "pickup";
+      const totalUsd = round2(bookingPayload.total_usd || 0);
+      const depositUsd = Math.min(totalUsd, Math.max(0, round2(bookingPayload.deposit_usd || 0)));
+      const meta = {
+        stage: bookingPayload.stage || "pending",
+        fulfillment,
+        scheduledDate: String(bookingPayload.scheduled_date || "").slice(0, 10),
+        scheduledTime: String(bookingPayload.scheduled_time || "").slice(0, 5),
+        timeSlot: bookingPayload.time_slot || "anytime",
+        depositUsd,
+        depositMethod: bookingPayload.deposit_method === "bank" ? "bank" : "cash",
+        packedIndexes: Array.isArray(bookingPayload.packed_indexes)
+          ? bookingPayload.packed_indexes
+          : [],
+        driverName: String(bookingPayload.driver_name || "").trim(),
+        bookedVia: bookingPayload.booked_via || "phone",
+        referencePhotos: Array.isArray(bookingPayload.reference_photos)
+          ? bookingPayload.reference_photos
+          : [],
+      };
+
+      const row = {
+        id,
+        doc_type: "quotation",
+        status: "quoted",
+        customer_id: bookingPayload.customer_id || null,
+        customer_name: bookingPayload.customer_name || "អតិថិជនកក់តាមទូរស័ព្ទ",
+        customer_phone: bookingPayload.customer_phone || "",
+        site_location:
+          fulfillment === "delivery" ? bookingPayload.site_location || "" : "មកយកនៅដេប៉ូផ្ទាល់",
+        price_tier: bookingPayload.price_tier || "retail",
+        items: (bookingPayload.items || []).map((it) => ({
+          ...it,
+          qty_delivered: 0,
+          base_qty_delivered: 0,
+        })),
+        subtotal_usd: round2(bookingPayload.subtotal_usd || 0),
+        discount_usd: round2(bookingPayload.discount_usd || 0),
+        delivery_fee_usd: fulfillment === "delivery" ? round2(bookingPayload.delivery_fee_usd || 0) : 0,
+        total_usd: totalUsd,
+        paid_usd: 0,
+        payment_method: meta.depositMethod,
+        delivery_status: fulfillment === "delivery" ? "pending" : "pickup",
+        notes: composeDepotBookingNotes(bookingPayload.user_notes || bookingPayload.notes || "", meta),
+        created_by: actorEmail || "",
+      };
+
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .insert([row])
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (memCache.orders) {
+        memCache.orders = [data, ...memCache.orders];
+      }
+      recordAdminActivity(
+        "order.create",
+        `[Sokleang Depot Booking] Created ${data.id} for ${data.customer_name} ($${totalUsd.toFixed(2)})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async updateBooking(booking, patch = {}, actorEmail = "") {
+    if (!booking?.id) return { data: null, error: new Error("Missing booking") };
+    try {
+      const prevMeta = extractDepotBookingMeta(booking);
+      const nextFulfillment =
+        patch.fulfillment !== undefined
+          ? patch.fulfillment === "delivery"
+            ? "delivery"
+            : "pickup"
+          : prevMeta.fulfillment;
+      const nextTotal =
+        patch.total_usd !== undefined ? round2(patch.total_usd) : round2(booking.total_usd || 0);
+      const nextDeposit =
+        patch.deposit_usd !== undefined
+          ? Math.min(nextTotal, Math.max(0, round2(patch.deposit_usd)))
+          : Math.min(nextTotal, prevMeta.depositUsd);
+
+      const nextMeta = {
+        ...prevMeta,
+        stage: patch.stage ?? prevMeta.stage,
+        fulfillment: nextFulfillment,
+        scheduledDate:
+          patch.scheduled_date !== undefined
+            ? String(patch.scheduled_date || "").slice(0, 10)
+            : prevMeta.scheduledDate,
+        scheduledTime:
+          patch.scheduled_time !== undefined
+            ? String(patch.scheduled_time || "").slice(0, 5)
+            : prevMeta.scheduledTime,
+        timeSlot: patch.time_slot ?? prevMeta.timeSlot,
+        depositUsd: nextDeposit,
+        depositMethod:
+          patch.deposit_method !== undefined
+            ? patch.deposit_method === "bank"
+              ? "bank"
+              : "cash"
+            : prevMeta.depositMethod,
+        packedIndexes:
+          patch.packed_indexes !== undefined ? patch.packed_indexes : prevMeta.packedIndexes,
+        driverName:
+          patch.driver_name !== undefined
+            ? String(patch.driver_name || "").trim()
+            : prevMeta.driverName,
+        bookedVia: patch.booked_via ?? prevMeta.bookedVia,
+        referencePhotos:
+          patch.reference_photos !== undefined
+            ? patch.reference_photos
+            : prevMeta.referencePhotos || [],
+      };
+
+      const nextUserNotes =
+        patch.user_notes !== undefined
+          ? patch.user_notes
+          : stripDepotBookingMeta(booking.notes || "");
+
+      const dbUpdate = {
+        notes: composeDepotBookingNotes(nextUserNotes, nextMeta),
+        delivery_status: nextFulfillment === "delivery" ? "pending" : "pickup",
+        payment_method: nextMeta.depositMethod,
+      };
+      if (patch.customer_id !== undefined) dbUpdate.customer_id = patch.customer_id || null;
+      if (patch.customer_name !== undefined) {
+        dbUpdate.customer_name = patch.customer_name || "អតិថិជនកក់តាមទូរស័ព្ទ";
+      }
+      if (patch.customer_phone !== undefined) dbUpdate.customer_phone = patch.customer_phone || "";
+      if (patch.site_location !== undefined) {
+        dbUpdate.site_location =
+          nextFulfillment === "delivery"
+            ? patch.site_location || ""
+            : "មកយកនៅដេប៉ូផ្ទាល់";
+      }
+      if (patch.price_tier !== undefined) dbUpdate.price_tier = patch.price_tier;
+      if (patch.items !== undefined) dbUpdate.items = patch.items;
+      if (patch.subtotal_usd !== undefined) dbUpdate.subtotal_usd = round2(patch.subtotal_usd);
+      if (patch.discount_usd !== undefined) dbUpdate.discount_usd = round2(patch.discount_usd);
+      if (patch.delivery_fee_usd !== undefined) {
+        dbUpdate.delivery_fee_usd =
+          nextFulfillment === "delivery" ? round2(patch.delivery_fee_usd) : 0;
+      }
+      if (patch.total_usd !== undefined) dbUpdate.total_usd = nextTotal;
+
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update(dbUpdate)
+        .eq("id", booking.id)
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (memCache.orders) {
+        memCache.orders = memCache.orders.map((o) => (o.id === data.id ? data : o));
+      }
+      if (patch.items !== undefined || patch.stage !== undefined) {
+        recordAdminActivity(
+          "order.update",
+          `[Sokleang Depot Booking] Updated ${data.id} (stage: ${nextMeta.stage})`,
+          actorEmail,
+        );
+      }
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async cancelBooking(booking, actorEmail = "") {
+    if (!booking?.id) return { data: null, error: new Error("Missing booking") };
+    if (booking.doc_type === "invoice") {
+      return { data: null, error: new Error("Booking already converted to invoice") };
+    }
+    try {
+      const prevMeta = extractDepotBookingMeta(booking);
+      const nextNotes = composeDepotBookingNotes(stripDepotBookingMeta(booking.notes || ""), {
+        ...prevMeta,
+        stage: "cancelled",
+      });
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({ status: "voided", notes: nextNotes })
+        .eq("id", booking.id)
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (memCache.orders) {
+        memCache.orders = memCache.orders.map((o) => (o.id === data.id ? data : o));
+      }
+      recordAdminActivity(
+        "order.cancel",
+        `[Sokleang Depot Booking] Cancelled ${booking.id} (${booking.customer_name || ""})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  async convertBookingToInvoice(
+    booking,
+    { paidUsd = 0, paymentMethod = "cash", deliverImmediately = false, actorEmail = "" } = {},
+  ) {
+    if (!booking?.id) return { data: null, error: new Error("Missing booking") };
+    if (booking.doc_type === "invoice") {
+      return { data: booking, error: new Error("Already converted to Sales Invoice") };
+    }
+    const totalUsd = round2(Number(booking.total_usd || 0));
+    const safePaid = Math.min(totalUsd, Math.max(0, round2(paidUsd)));
+    const nextItems = (booking.items || []).map((it) => ({
+      ...it,
+      qty_delivered: deliverImmediately ? round2(it.qty_ordered) : 0,
+      base_qty_delivered: deliverImmediately ? round2(it.base_qty_ordered) : 0,
+    }));
+    const prevMeta = extractDepotBookingMeta(booking);
+    const nextNotes = composeDepotBookingNotes(stripDepotBookingMeta(booking.notes || ""), {
+      ...prevMeta,
+      stage: "converted",
+    });
+    const resolvedMethod =
+      safePaid <= 0.009 && totalUsd > 0.009
+        ? "credit"
+        : paymentMethod === "bank"
+          ? "bank"
+          : "cash";
+
+    try {
+      const { data, error } = await supabase
+        .from("depot_orders")
+        .update({
+          doc_type: "invoice",
+          status:
+            safePaid >= totalUsd - 0.009 && deliverImmediately ? "completed" : "confirmed",
+          items: nextItems,
+          paid_usd: safePaid,
+          payment_method: resolvedMethod,
+          delivery_status: deliverImmediately ? "pickup" : "pending",
+          notes: nextNotes,
+        })
+        .eq("id", booking.id)
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (safePaid > 0.009) {
+        await supabase.from("depot_payments").insert([
+          {
+            order_id: data.id,
+            customer_id: data.customer_id || null,
+            customer_name: data.customer_name,
+            amount_usd: safePaid,
+            payment_method: resolvedMethod === "bank" ? "bank" : "cash",
+            reference_note:
+              safePaid >= totalUsd - 0.009
+                ? "ទូទាត់ពេញ (បម្លែងពីការកក់ទំនិញ)"
+                : "ប្រាក់កក់ / បង់ខ្លះ (បម្លែងពីការកក់ទំនិញ)",
+            recorded_by: actorEmail || "",
+          },
+        ]);
+      }
+
+      // Deduct stock ONCE when the phone booking becomes an official confirmed Sales Invoice
+      await Promise.all(
+        nextItems
+          .filter((it) => it.material_id && Number(it.base_qty_ordered) > 0)
+          .map((it) => adjustMaterialStock(it.material_id, -Number(it.base_qty_ordered))),
+      );
+
+      depotApi.clearCache();
+      recordAdminActivity(
+        "pos.sale",
+        `[Sokleang Depot Booking] Converted ${data.id} to Sales Invoice ($${totalUsd.toFixed(2)}, Paid $${safePaid.toFixed(2)})`,
+        actorEmail,
+      );
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
     }
   },
 };

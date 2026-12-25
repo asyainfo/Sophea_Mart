@@ -19,6 +19,40 @@ function safeTimingEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function parseBookingMetaJson(notesStr = "") {
+  const str = String(notesStr || "");
+  const marker = "[BOOKING:";
+  const start = str.indexOf(marker);
+  if (start === -1) return null;
+  const jsonStart = start + marker.length;
+  if (str[jsonStart] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = jsonStart; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0 && str[i + 1] === "]") {
+        try {
+          return JSON.parse(str.slice(jsonStart, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function toCambodiaDateKey(dateInput) {
   return new Date(dateInput || Date.now()).toLocaleDateString("en-CA", {
     timeZone: "Asia/Phnom_Penh",
@@ -153,7 +187,7 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
     const headers = { apikey: apiKey, Authorization: `Bearer ${bearer}` };
     const [ordRes, payRes, delRes, matRes, expRes] = await Promise.all([
       fetch(
-        `${supabaseUrl}/rest/v1/depot_orders?select=id,doc_type,status,items,total_usd,paid_usd,delivery_status,created_at&order=created_at.desc&limit=1000`,
+        `${supabaseUrl}/rest/v1/depot_orders?select=id,doc_type,status,customer_name,customer_phone,items,total_usd,paid_usd,delivery_status,notes,created_at&order=created_at.desc&limit=1000`,
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
       ),
       fetch(
@@ -188,9 +222,54 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
     let longTermReceivablesUsd = 0;
     let longTermCount = 0;
     let pendingDeliveriesCount = 0;
+    let activeBookingsCount = 0;
+    let todayBookingsCount = 0;
+    let overdueBookingsCount = 0;
+    let readyBookingsCount = 0;
+    let staleNoDepositBookingsCount = 0;
+    const urgentBookingsList = [];
     const refNowMs = new Date(`${dateKey}T12:00:00+07:00`).getTime();
+    const refDayStartMs = Date.parse(`${dateKey}T00:00:00Z`);
 
     for (const o of orders || []) {
+      // Track active Phone Bookings (BK-...) for Morning / Daily Depot Digest
+      const parsedBookingMeta = parseBookingMetaJson(o.notes || "");
+      const isBooking = String(o.id || "").startsWith("BK-") || Boolean(parsedBookingMeta);
+      if (isBooking && o.doc_type === "quotation" && o.status !== "voided") {
+        activeBookingsCount += 1;
+        const meta = parsedBookingMeta || {};
+        const sched = String(meta.scheduledDate || "").slice(0, 10);
+        const stage = String(meta.stage || "pending");
+        const depositUsd = Math.max(0, Number(meta.depositUsd || 0));
+        if (stage === "ready") readyBookingsCount += 1;
+        const isOverdue = Boolean(sched && sched < dateKey);
+        const isToday = !sched || sched === dateKey;
+        if (isOverdue) {
+          overdueBookingsCount += 1;
+          const schedMs = Date.parse(`${sched}T00:00:00Z`);
+          const daysLate =
+            Number.isFinite(schedMs) && Number.isFinite(refDayStartMs)
+              ? Math.floor((refDayStartMs - schedMs) / 86400000)
+              : 0;
+          if (depositUsd <= 0.009 && daysLate >= 3) {
+            staleNoDepositBookingsCount += 1;
+          }
+        } else if (isToday) {
+          todayBookingsCount += 1;
+        }
+        if ((isOverdue || isToday) && urgentBookingsList.length < 5) {
+          urgentBookingsList.push({
+            id: o.id,
+            customerName: o.customer_name || "អតិថិជន",
+            customerPhone: o.customer_phone || "",
+            fulfillment: meta.fulfillment === "delivery" ? "delivery" : "pickup",
+            totalUsd: Math.round(Number(o.total_usd || 0) * 100) / 100,
+            isOverdue,
+          });
+        }
+        continue;
+      }
+
       if (o.doc_type !== "invoice" || o.status === "voided") continue;
       const tot = Number(o.total_usd || 0);
       const paid = Number(o.paid_usd || 0);
@@ -268,6 +347,12 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
       longTermReceivablesUsd: Math.round(longTermReceivablesUsd * 100) / 100,
       longTermCount,
       pendingDeliveriesCount,
+      activeBookingsCount,
+      todayBookingsCount,
+      overdueBookingsCount,
+      readyBookingsCount,
+      staleNoDepositBookingsCount,
+      urgentBookingsList,
       lowOrOutCount,
       materialsCount: (materials || []).length,
     };
@@ -388,7 +473,8 @@ async function handler(req, res) {
       depotSummary &&
       (depotSummary.materialsCount > 0 ||
         depotSummary.todayOrdersCount > 0 ||
-        depotSummary.totalReceivablesUsd > 0)
+        depotSummary.totalReceivablesUsd > 0 ||
+        depotSummary.activeBookingsCount > 0)
     ) {
       const depotKhr = Math.round((depotSummary.todaySalesUsd * exchangeRate) / 100) * 100;
       const combinedTodayUsd = Math.round((totalUsd + depotSummary.todayCollectedUsd) * 100) / 100;
@@ -428,6 +514,27 @@ async function handler(req, res) {
       depotLines.push(
         `📦 វិក្កយបត្ររង់ចាំដឹកជញ្ជូន៖ <b>${depotSummary.pendingDeliveriesCount}</b>`,
         `⚠️ សម្ភារៈស្តុកទាប / អស់ស្តុក៖ <b>${depotSummary.lowOrOutCount} មុខ</b>`,
+      );
+      if (depotSummary.activeBookingsCount > 0) {
+        depotLines.push(
+          `----------------------------------------`,
+          `📞 <b>ការកក់ទំនិញតាមទូរស័ព្ទ (Phone Bookings)៖ ${depotSummary.activeBookingsCount} បញ្ជី</b>`,
+          `  • ណាត់ថ្ងៃនេះ៖ <b>${depotSummary.todayBookingsCount}</b> | ហួសថ្ងៃណាត់៖ <b>${depotSummary.overdueBookingsCount}</b> | រៀបរួច៖ <b>${depotSummary.readyBookingsCount}</b>`,
+        );
+        if (depotSummary.staleNoDepositBookingsCount > 0) {
+          depotLines.push(
+            `  • ប្រយ័ត្ន៖ ${depotSummary.staleNoDepositBookingsCount} បញ្ជីគ្មានប្រាក់កក់ ហួសលើស ៣ ថ្ងៃ`,
+          );
+        }
+        for (const bk of depotSummary.urgentBookingsList || []) {
+          const modeLabel = bk.fulfillment === "delivery" ? "ដឹក" : "យក";
+          const tag = bk.isOverdue ? "[ហួសម៉ោង]" : "[ថ្ងៃនេះ]";
+          depotLines.push(
+            `  • ${tag} ${bk.customerName}${bk.customerPhone ? ` (${bk.customerPhone})` : ""} — [${modeLabel}] $${Number(bk.totalUsd || 0).toFixed(2)}`,
+          );
+        }
+      }
+      depotLines.push(
         `----------------------------------------`,
         `📊 <b>សរុបប្រាក់ចូលទាំង ២ ហាងថ្ងៃនេះ (ម៉ាត + ដេប៉ូ)៖ $${combinedTodayUsd.toFixed(2)}</b>`,
       );

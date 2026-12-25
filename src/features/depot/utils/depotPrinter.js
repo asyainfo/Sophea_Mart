@@ -8,5 +8,6 @@
 
 export * from "./printer/posReceipts.js";
 export * from "./printer/invoices.js";
+export * from "./printer/bookings.js";
 export * from "./printer/creditBook.js";
 export * from "./printer/reportsAndCatalog.js";

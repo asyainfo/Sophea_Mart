@@ -11,6 +11,7 @@ const DepotContractorsTab = lazyWithRetry(() => import("./tabs/DepotContractorsT
 const DepotReportsTab = lazyWithRetry(() => import("./tabs/DepotReportsTab"));
 const DepotSettingsTab = lazyWithRetry(() => import("./tabs/DepotSettingsTab"));
 const DepotPosTab = lazyWithRetry(() => import("./tabs/DepotPosTab"));
+const DepotBookingsTab = lazyWithRetry(() => import("./tabs/DepotBookingsTab"));
 const DepotCreditBookTab = lazyWithRetry(() => import("./tabs/DepotCreditBookTab"));
 const DepotCommandPalette = lazyWithRetry(() => import("./modals/DepotCommandPalette"));
 import {
@@ -24,6 +25,7 @@ import { loadLocalDepotSettings } from "./utils/depotSettings";
 import {
   buildDepotCreditBook,
   getDepotStockHealth,
+  isActiveDepotBooking,
   isLegacyCreditOrder,
 } from "./utils/depot";
 
@@ -149,6 +151,7 @@ export default function DepotWorkspace({
         !isLegacyCreditOrder(o) &&
         (o.delivery_status === "pending" || o.delivery_status === "partial"),
     ).length;
+    const activeBookingsCount = state.orders.filter((o) => isActiveDepotBooking(o)).length;
     const creditSummary = buildDepotCreditBook({
       customers: state.customers,
       orders: state.orders,
@@ -157,6 +160,7 @@ export default function DepotWorkspace({
     return {
       lowStockCount,
       pendingDeliveriesCount,
+      activeBookingsCount,
       unpaidCreditsCount: creditSummary.unpaidAccountsCount,
       offlinePosCount,
     };
@@ -263,9 +267,22 @@ export default function DepotWorkspace({
           triggerToast={triggerToast}
         />
       )}
+      {resolvedTab === "depot_bookings" && (
+        <DepotBookingsTab
+          materials={state.materials}
+          customers={state.customers}
+          orders={state.orders}
+          deliveryZones={state.deliveryZones}
+          depotSettings={state.depotSettings}
+          actorEmail={actorEmail}
+          onReload={loadDepotData}
+          triggerToast={triggerToast}
+        />
+      )}
       {resolvedTab === "materials" && (
         <DepotMaterialsTab
           materials={state.materials}
+          orders={state.orders}
           depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
@@ -282,6 +299,8 @@ export default function DepotWorkspace({
           payments={state.payments}
           deliveryZones={state.deliveryZones}
           depotSettings={state.depotSettings}
+          activeBookingsCount={badges.activeBookingsCount}
+          onOpenBookings={() => onSelectTab?.("depot_bookings")}
           onZonesUpdated={handleZonesUpdated}
           isAdmin={isAdmin}
           actorEmail={actorEmail}

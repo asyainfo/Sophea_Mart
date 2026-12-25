@@ -4,6 +4,7 @@
 import { supabase } from "../../../shared/services/supabase";
 import { toCambodiaDateKey, extractLinkedOrderId } from "../utils/product";
 import { findOrphanedStorageFiles } from "../../../shared/utils/storageAudit";
+import { extractDepotBookingMeta } from "../../depot/utils/depot";
 
 function readRpcFlag(key) {
   try {
@@ -1297,7 +1298,7 @@ export const analyticsApi = {
           .catch(() => ({ data: [] })),
         supabase
           .from("depot_orders")
-          .select("items")
+          .select("items, notes")
           .limit(1000)
           .then((r) => r)
           .catch(() => ({ data: [] })),
@@ -1315,6 +1316,12 @@ export const analyticsApi = {
       const proofs = ord?.items?.[0]?.credit_meta?.proofPhotos;
       if (Array.isArray(proofs)) {
         for (const ph of proofs) {
+          if (ph?.url) referencedUrls.push(ph.url);
+        }
+      }
+      const bkMeta = extractDepotBookingMeta(ord);
+      if (Array.isArray(bkMeta?.referencePhotos)) {
+        for (const ph of bkMeta.referencePhotos) {
           if (ph?.url) referencedUrls.push(ph.url);
         }
       }

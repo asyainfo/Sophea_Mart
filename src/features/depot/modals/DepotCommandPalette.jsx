@@ -8,6 +8,7 @@ import {
   FiFileText,
   FiZap,
   FiArrowRight,
+  FiPhoneCall,
 } from "react-icons/fi";
 import {
   buildDepotCreditBook,
@@ -137,6 +138,7 @@ export default function DepotCommandPalette({
             <div className="flex flex-wrap gap-1.5">
               {[
                 { id: "depot_pos", icon: <FiZap size={12} />, label: isKm ? "គិតលុយ POS" : "Depot POS" },
+                { id: "depot_bookings", icon: <FiPhoneCall size={12} />, label: isKm ? "ការកក់ទំនិញ" : "Bookings" },
                 { id: "depot_credits", icon: <FiBookOpen size={12} />, label: isKm ? "បញ្ជីជំពាក់ (១–៥ឆ្នាំ)" : "Credit Book" },
                 { id: "invoices", icon: <FiFileText size={12} />, label: isKm ? "វិក្កយបត្រ & លក់" : "Quotes & Sales" },
                 { id: "materials", icon: <FiLayers size={12} />, label: isKm ? "សម្ភារៈ & តម្លៃ" : "Materials" },

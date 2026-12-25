@@ -28,6 +28,7 @@ import {
   FiLayers,
   FiMessageSquare,
   FiCheck,
+  FiPhoneCall,
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
@@ -50,6 +51,8 @@ import {
   formatDepotDisplayName,
   formatDepotUnitLabel,
   getMaterialSaleOptions,
+  isActiveDepotBooking,
+  isDepotBookingOrder,
   isLegacyCreditOrder,
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
@@ -75,6 +78,8 @@ export default function DepotInvoicesTab({
   payments = [],
   deliveryZones = {},
   depotSettings = null,
+  activeBookingsCount = 0,
+  onOpenBookings,
   onZonesUpdated,
   isAdmin = false,
   actorEmail = "",
@@ -529,8 +534,9 @@ export default function DepotInvoicesTab({
 
     const matched = orders.filter((o) => {
       // Manual / 1–5yr Credit Book entries (CR-...) belong exclusively in Credit Book,
-      // never in Quotations & Sales Invoices!
+      // and active unconverted Phone Bookings (BK-...) live in the Phone Bookings tab!
       if (isLegacyCreditOrder(o)) return false;
+      if (isActiveDepotBooking(o)) return false;
       const bal = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
       if (filterTab === "invoices" && o.doc_type !== "invoice") return false;
       if (filterTab === "quotations" && o.doc_type !== "quotation") return false;
@@ -749,6 +755,17 @@ export default function DepotInvoicesTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenBookings && (
+            <Button small variant="secondary" onClick={onOpenBookings}>
+              <FiPhoneCall size={14} className="text-amber-600 dark:text-amber-400" />{" "}
+              {isKm ? "ការកក់ទំនិញ" : "Phone Bookings"}
+              {activeBookingsCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.2 rounded-md bg-amber-500 text-white text-[10px] font-extrabold">
+                  {activeBookingsCount}
+                </span>
+              )}
+            </Button>
+          )}
           <Button small variant="secondary" onClick={() => setCodOpen(true)}>
             <FiTruck size={14} /> {isKm ? "បូកសរុបអ្នកដឹក (COD)" : "Driver COD"}
           </Button>
@@ -1056,6 +1073,11 @@ export default function DepotInvoicesTab({
                       <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
                         {order.id}
                       </span>
+                      {!isQuote && isDepotBookingOrder(order) && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                          {isKm ? "ពីការកក់" : "From Booking"}
+                        </span>
+                      )}
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                           isVoid

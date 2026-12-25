@@ -1,7 +1,7 @@
 import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../../shared/utils/currency.js";
 import { escapePrintHtml, printHtmlIsolated } from "../../../../shared/utils/thermalPrinter.js";
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
-import { round2 } from "../depot.js";
+import { round2, stripDepotBookingMeta } from "../depot.js";
 import { getEffectiveDepotKhqrConfig } from "../depotSettings.js";
 import { formatKhmerDateTime, khName, khUnit, resolveOrderInterestInfo, escTg, BASE_DOC_CSS, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
 
@@ -141,7 +141,7 @@ export function printDepotOrderDocument(
           ? `<div class="note-box" style="border-style:solid;border-color:#cbd5e1;background:#f8fafc;color:#0f172a;"><strong>គណនីធនាគារសម្រាប់ផ្ទេរប្រាក់៖</strong> ${escapePrintHtml(info.bankAccountText)}</div>`
           : ""
       }
-      ${order.notes ? `<div class="note-box"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml(order.notes)}</div>` : ""}
+      ${stripDepotBookingMeta(order.notes) ? `<div class="note-box"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml(stripDepotBookingMeta(order.notes))}</div>` : ""}
       ${isQuote ? `<div class="note-box">តម្លៃសម្ភារៈសំណង់ (ដែក និងស៊ីម៉ង់ត៍) អាចប្រែប្រួលតាមទីផ្សារ។ សម្រង់តម្លៃនេះមានសុពលភាព ៣ ថ្ងៃ។</div>` : ""}
 
       <div class="sigs">
@@ -258,8 +258,8 @@ export function printDriverPickList(
             : ""
       }
       ${
-        driverNote || order.notes
-          ? `<div class="note-box"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml([driverNote, order.notes].filter(Boolean).join(" • "))}</div>`
+        driverNote || stripDepotBookingMeta(order.notes)
+          ? `<div class="note-box"><strong>កំណត់ចំណាំ៖</strong> ${escapePrintHtml([driverNote, stripDepotBookingMeta(order.notes)].filter(Boolean).join(" • "))}</div>`
           : ""
       }
 
@@ -308,8 +308,9 @@ export async function shareOrDownloadDriverPickListImage(
   const boldFont = '700 22px "Noto Sans Khmer", system-ui, -apple-system, sans-serif';
   const subFont = '500 17px "Noto Sans Khmer", system-ui, -apple-system, sans-serif';
 
+  const cleanOrderNotes = stripDepotBookingMeta(order.notes);
   const rowH = 54;
-  const noteLines = driverNote || order.notes ? 1 : 0;
+  const noteLines = driverNote || cleanOrderNotes ? 1 : 0;
   const H = 370 + Math.max(1, items.length) * rowH + (showCod ? 86 : 20) + noteLines * 56 + 70;
 
   const canvas = document.createElement("canvas");
@@ -448,7 +449,7 @@ export async function shareOrDownloadDriverPickListImage(
     y += 74;
   }
 
-  const fullNote = [driverNote, order.notes].filter(Boolean).join(" • ");
+  const fullNote = [driverNote, cleanOrderNotes].filter(Boolean).join(" • ");
   if (fullNote) {
     ctx.fillStyle = "#475569";
     ctx.font = subFont;
@@ -545,10 +546,11 @@ export async function shareOrDownloadDepotOrderImage(
         ? "បានកក់ / បង់ខ្លះ"
         : "ទិញជំពាក់";
 
+  const cleanInvoiceNotes = stripDepotBookingMeta(order.notes);
   const W = 780;
   const PAD = 34;
   const rowH = 50;
-  const hasNote = Boolean(order.notes);
+  const hasNote = Boolean(cleanInvoiceNotes);
   const showBankLine = Boolean(info.bankAccountText && (isQuote || balanceUsd > 0.009));
   const extraInterestH = hasInterest ? 78 : 0;
   const bottomBlockH = Math.max(qrAsset ? 248 : 196, 198 + extraInterestH);
@@ -843,7 +845,7 @@ export async function shareOrDownloadDepotOrderImage(
   if (hasNote) {
     ctx.fillStyle = "#475569";
     ctx.font = '500 14.5px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(`កំណត់ចំណាំ៖ ${order.notes}`, PAD, y, W - PAD * 2);
+    ctx.fillText(`កំណត់ចំណាំ៖ ${cleanInvoiceNotes}`, PAD, y, W - PAD * 2);
   }
 
   // Footer
@@ -1272,7 +1274,7 @@ export function formatDriverPickListTelegram(
     }
   }
 
-  const fullNote = [driverNote, order.notes].filter(Boolean).join(" • ");
+  const fullNote = [driverNote, stripDepotBookingMeta(order.notes)].filter(Boolean).join(" • ");
   if (fullNote) {
     lines.push(`📝 ចំណាំ៖ ${escTg(fullNote)}`);
   }

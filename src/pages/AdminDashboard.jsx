@@ -64,6 +64,7 @@ export default function AdminDashboard() {
   const [depotBadges, setDepotBadges] = useState({
     lowStockCount: 0,
     pendingDeliveriesCount: 0,
+    activeBookingsCount: 0,
     unpaidCreditsCount: 0,
     offlinePosCount: 0,
   });
@@ -143,6 +144,7 @@ export default function AdminDashboard() {
       pendingOrdersCount={martBadges.pendingOrdersCount}
       depotLowStockCount={depotBadges.lowStockCount}
       depotPendingDeliveriesCount={depotBadges.pendingDeliveriesCount}
+      depotActiveBookingsCount={depotBadges.activeBookingsCount || 0}
       depotUnpaidCreditsCount={depotBadges.unpaidCreditsCount}
       depotOfflinePosCount={depotBadges.offlinePosCount}
       offlineCount={martBadges.offlineCount}

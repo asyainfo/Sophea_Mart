@@ -10,7 +10,7 @@ import { formatDepotDisplayName, formatDepotUnitLabel } from "../utils/depot";
 import { fmt } from "../../../shared/utils/currency";
 
 /**
- * Lazy-loaded 12-Category Cambodian Construction & Hardware Starter Catalog Picker (84 items).
+ * Lazy-loaded Multi-Category Cambodian Construction, Hardware & Agricultural Starter Catalog Picker.
  * Uses a pinned sticky Modal footer so Confirm/Import stays visible on every iPhone/Android screen,
  * inserts using the real `image` column (never `image_url`), and reports real progress & any error.
  */
@@ -182,8 +182,8 @@ export default function DepotStarterCatalogModal({
       size="xl"
       title={
         isKm
-          ? `កាតាឡុកសម្ភារៈសំណង់ (${DEPOT_STARTER_CATALOG.length} មុខ — ១២ ប្រភេទ)`
-          : `Cambodian Hardware & Depot Catalog (${DEPOT_STARTER_CATALOG.length} items)`
+          ? `កាតាឡុកទំនិញដេប៉ូ (${DEPOT_STARTER_CATALOG.length} មុខ — ${DEPOT_CATEGORIES.length} ប្រភេទ)`
+          : `Cambodian Depot & Agri Starter Catalog (${DEPOT_STARTER_CATALOG.length} items)`
       }
       subtitle={
         isKm
@@ -205,7 +205,9 @@ export default function DepotStarterCatalogModal({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
-                isKm ? "ស្វែងរក ស៊ីម៉ង់ត៍, ដែក, ខ្សាច់, ទុយោ..." : "Search cement, rebar, PVC, nails..."
+                isKm
+                  ? "ស្វែងរក ស៊ីម៉ង់ត៍, ដែក, ពូជស្រូវ, ជី, ថ្នាំស្មៅ, ចំណីមាន់..."
+                  : "Search cement, rebar, rice seeds, fertilizer, chicken feed..."
               }
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
             />
@@ -218,8 +220,8 @@ export default function DepotStarterCatalogModal({
           >
             <option value="all">
               {isKm
-                ? `ប្រភេទទាំងអស់ (${DEPOT_STARTER_CATALOG.length})`
-                : `All 12 Categories (${DEPOT_STARTER_CATALOG.length})`}
+                ? `ប្រភេទទាំងអស់ (${DEPOT_CATEGORIES.length} ប្រភេទ • ${DEPOT_STARTER_CATALOG.length} មុខ)`
+                : `All ${DEPOT_CATEGORIES.length} Categories (${DEPOT_STARTER_CATALOG.length})`}
             </option>
             {DEPOT_CATEGORIES.map((c) => {
               const cnt = DEPOT_STARTER_CATALOG.filter((i) => i.category === c.dbValue).length;
