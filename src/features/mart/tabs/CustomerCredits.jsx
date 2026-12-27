@@ -158,18 +158,33 @@ export default function CustomerCredits({
     [credits, todayKey],
   );
 
-  const customerSuggestions = useMemo(() => {
-    const seen = new Set();
-    const list = [];
+  const recentCustomerProfiles = useMemo(() => {
+    const byKey = new Map();
     for (const c of enrichedCredits) {
       const name = String(c.customer_name || "").trim();
-      if (name && !seen.has(name.toLowerCase())) {
-        seen.add(name.toLowerCase());
-        list.push(name);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, {
+          name,
+          phone: c.phone || "",
+          unpaidUsd: c.status === "Unpaid" ? Math.max(0, Number(c.total_usd || 0)) : 0,
+        });
+      } else {
+        if (!existing.phone && c.phone) existing.phone = c.phone;
+        if (c.status === "Unpaid") {
+          existing.unpaidUsd = Math.round((existing.unpaidUsd + Math.max(0, Number(c.total_usd || 0))) * 100) / 100;
+        }
       }
     }
-    return list;
+    return Array.from(byKey.values());
   }, [enrichedCredits]);
+
+  const customerSuggestions = useMemo(
+    () => recentCustomerProfiles.map((p) => p.name),
+    [recentCustomerProfiles],
+  );
 
   const stats = useMemo(() => {
     let unpaid = 0;
@@ -418,7 +433,10 @@ export default function CustomerCredits({
             .eq("id", id);
           if (error) throw error;
           const filePath = extractStorageFileName(imageUrl, "credit_images");
-          if (filePath) {
+          const isShared =
+            Boolean(imageUrl) &&
+            credits.some((c) => c.id !== id && c.image_url === imageUrl);
+          if (filePath && !isShared) {
             supabase.storage.from("credit_images").remove([filePath]).catch(() => {});
           }
           setCredits((prev) => prev.filter((c) => c.id !== id));
@@ -1767,6 +1785,47 @@ export default function CustomerCredits({
             )}
           </div>
 
+          {!editingId && recentCustomerProfiles.length > 0 && (
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? "ជ្រើសអតិថិជនចាស់រហ័ស (បំពេញឈ្មោះ & ទូរស័ព្ទស្វ័យប្រវត្តិ)"
+                  : "Quick Pick Repeat Customer (auto-fills name & phone)"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recentCustomerProfiles.slice(0, 8).map((prof) => {
+                  const selected =
+                    formData.customer_name.trim().toLowerCase() === prof.name.toLowerCase();
+                  return (
+                    <button
+                      key={prof.name}
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          customer_name: prof.name,
+                          phone: prof.phone || prev.phone,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        selected
+                          ? "bg-blue-600 text-white border-blue-600"
+                          : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-500"
+                      }`}
+                    >
+                      <span>{prof.name}</span>
+                      {prof.phone && (
+                        <span className={selected ? "text-blue-100" : "text-slate-400"}>
+                          • {prof.phone}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">
@@ -1800,6 +1859,47 @@ export default function CustomerCredits({
               />
             </div>
           </div>
+
+          {!editingId && recentCustomerProfiles.length > 0 && (
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? "ជ្រើសអតិថិជនចាស់រហ័ស (បំពេញឈ្មោះ & ទូរស័ព្ទស្វ័យប្រវត្តិ)"
+                  : "Quick Pick Repeat Customer (auto-fills name & phone)"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recentCustomerProfiles.slice(0, 8).map((prof) => {
+                  const selected =
+                    formData.customer_name.trim().toLowerCase() === prof.name.toLowerCase();
+                  return (
+                    <button
+                      key={prof.name}
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          customer_name: prof.name,
+                          phone: prof.phone || prev.phone,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        selected
+                          ? "bg-blue-600 text-white border-blue-600"
+                          : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-500"
+                      }`}
+                    >
+                      <span>{prof.name}</span>
+                      {prof.phone && (
+                        <span className={selected ? "text-blue-100" : "text-slate-400"}>
+                          • {prof.phone}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

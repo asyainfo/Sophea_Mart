@@ -133,7 +133,7 @@ export default function AdminLayout({
         },
         {
           id: "contractors",
-          label: isEnglish ? "Contractors & Sites" : "មេជាង & ការដ្ឋាន",
+          label: isEnglish ? "Customers & Contractors" : "អតិថិជន & មេជាង",
           icon: <FiUsers size={18} />,
         },
         isAdmin

@@ -18,6 +18,21 @@ const LAST_ACTIVITY_KEY = "sophea_admin_last_activity";
 const KEEP_SIGNED_IN_KEY = "sophea_keep_signed_in_v1";
 const EPHEMERAL_TAB_KEY = "sophea_ephemeral_session_v1";
 
+function clearAllSessionCaches() {
+  adminApi.clearCache();
+  try {
+    localStorage.removeItem("sophea_depot_snapshot_v1");
+  } catch {
+    // ignore storage errors
+  }
+  import("../../features/depot/services/depotApi")
+    .then((m) => m.depotApi?.clearCache?.())
+    .catch(() => {});
+  import("../../features/mart/services/analyticsApi")
+    .then((m) => m.analyticsApi?.invalidateDashboardCache?.())
+    .catch(() => {});
+}
+
 function readKeepSignedInPref() {
   try {
     const val = localStorage.getItem(KEEP_SIGNED_IN_KEY);
@@ -200,7 +215,7 @@ export function AuthProvider({ children }) {
       } else if (event === "SIGNED_OUT") {
         setIsPasswordRecovery(false);
         clearActivityTracking();
-        adminApi.clearCache();
+        clearAllSessionCaches();
         handleSession(null, false);
       } else if (event === "MFA_CHALLENGE_VERIFIED") {
         refreshMfaState(Boolean(session?.user?.id));
@@ -292,7 +307,7 @@ export function AuthProvider({ children }) {
       await supabase.auth.signOut();
     } finally {
       clearActivityTracking();
-      adminApi.clearCache();
+      clearAllSessionCaches();
       loadedUserIdRef.current = null;
       inFlightPromiseRef.current = null;
       setIsPasswordRecovery(false);

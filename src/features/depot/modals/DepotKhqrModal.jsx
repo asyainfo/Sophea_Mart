@@ -260,9 +260,27 @@ export default function DepotKhqrModal({
               <div className="text-xs font-bold text-slate-500 uppercase tracking-wide truncate">
                 {qrDisplay.merchantName}
               </div>
-              <div className="text-[11px] font-semibold text-slate-400 truncate">
-                {qrDisplay.subtitle}
-              </div>
+              {qrDisplay.isExactBankQr &&
+              qrDisplay.usdAccountNumber &&
+              qrDisplay.khrAccountNumber ? (
+                <div className="mt-0.5 space-y-0.5">
+                  <div className="text-[11px] font-bold text-slate-500">
+                    {qrDisplay.bankLabel}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-semibold text-slate-500 tabular-nums">
+                    <span>
+                      USD: <strong className="text-slate-700">{qrDisplay.usdAccountNumber}</strong>
+                    </span>
+                    <span>
+                      KHR: <strong className="text-slate-700">{qrDisplay.khrAccountNumber}</strong>
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] font-semibold text-slate-400 break-words">
+                  {qrDisplay.subtitle}
+                </div>
+              )}
               <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
                 {currency === "USD" ? `$${cleanUsd.toFixed(2)}` : fmtKHR(cleanUsd)}
               </div>

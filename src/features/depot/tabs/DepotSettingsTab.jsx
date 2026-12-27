@@ -22,6 +22,7 @@ import {
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import DepotDeliveryZonesEditor from "../components/DepotDeliveryZonesEditor";
+import DepotFontSizePicker from "../components/DepotFontSizePicker";
 
 const SystemMaintenanceModal = lazy(() => import("../../../shared/components/system/SystemMaintenanceModal"));
 import {
@@ -514,6 +515,13 @@ export default function DepotSettingsTab({
               value={draft.receipt_footer}
               onChange={(e) => setDraft({ ...draft, receipt_footer: e.target.value })}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none focus:border-slate-900 dark:focus:border-slate-400"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <DepotFontSizePicker
+              value={draft.print_font_scale}
+              onChange={(next) => setDraft({ ...draft, print_font_scale: next })}
+              showHint
             />
           </div>
         </div>

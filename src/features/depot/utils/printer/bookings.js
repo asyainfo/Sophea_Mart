@@ -14,13 +14,14 @@ import {
 } from "../depot.js";
 import { getEffectiveDepotKhqrConfig } from "../depotSettings.js";
 import {
-  BASE_DOC_CSS,
+  buildDepotDocCss,
   buildQrCanvasForInvoice,
   escTg,
   formatKhmerDateTime,
   getHeaderInfo,
   khName,
   khUnit,
+  resolvePrintFontScale,
 } from "./common.js";
 
 function formatBookingScheduleKm(meta) {
@@ -145,7 +146,7 @@ export function printDepotBookingSlip(booking, { depotSettings = null } = {}) {
 
   printHtmlIsolated({
     pageCss: "@page { size: A5 portrait; margin: 6mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `ប័ណ្ណកក់ទំនិញ-${booking.id}`,
   });
@@ -838,7 +839,7 @@ export function printDepotBookingDepositReceipt(
 
     printHtmlIsolated({
       pageCss: "@page { size: A5 portrait; margin: 6mm; }",
-      bodyCss: BASE_DOC_CSS,
+      bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
       html,
       docTitle: `បង្កាន់ដៃប្រាក់កក់-${booking.id}`,
     });

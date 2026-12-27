@@ -2,7 +2,7 @@ import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../../shared/utils/cu
 import { escapePrintHtml, printHtmlIsolated } from "../../../../shared/utils/thermalPrinter.js";
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
 import { round2 } from "../depot.js";
-import { formatKhmerDateTime, khName, khUnit, escTg, BASE_DOC_CSS, getHeaderInfo } from "./common.js";
+import { formatKhmerDateTime, khName, khUnit, escTg, buildDepotDocCss, resolvePrintFontScale, getHeaderInfo } from "./common.js";
 
 export function formatDepotDailyClosingTelegram({ dateKey, stats, depotSettings = null }) {
   const info = getHeaderInfo(depotSettings);
@@ -75,7 +75,7 @@ export function printDepotFinancialReport({
         <div>
           <div class="brand">${escapePrintHtml(info.nameKm)}</div>
           <div class="sub">${escapePrintHtml(info.nameEn)} • ${escapePrintHtml(info.address)}</div>
-          <div class="sub">📞 ${escapePrintHtml(info.phone)}</div>
+          <div class="sub">ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
         </div>
         <div>
           <div class="doc-title">របាយការណ៍ហិរញ្ញវត្ថុ & ចំណេញ-ខាត (P&amp;L)</div>
@@ -163,7 +163,7 @@ export function printDepotFinancialReport({
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `របាយការណ៍ហិរញ្ញវត្ថុ-${periodLabel || "ដេប៉ូ"}`,
   });
@@ -322,7 +322,7 @@ export function printDepotPriceList({
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `តារាងតម្លៃ-${tier === "contractor" ? "មេជាង" : "លក់រាយ"}`,
   });
@@ -570,7 +570,7 @@ export function printSupplierPayableStatement(supplier, depotSettings = null) {
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `បំណុលអ្នកផ្គត់ផ្គង់-${supplier.supplierName || ""}`,
   });
@@ -687,7 +687,7 @@ export function printOwnerCombinedBrief(combined, { periodLabel = "", depotSetti
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 10mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `របាយការណ៍សង្ខេបរួម-${periodLabel || combined.dateRef || ""}`,
   });

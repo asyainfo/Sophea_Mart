@@ -1,5 +1,5 @@
 // Sophea Mart & Sokleang Depot V1.0.0 — Offline Shell Service Worker (Production Only)
-const CACHE_NAME = "sophea-mart-shell-v8";
+const CACHE_NAME = "sophea-mart-shell-v9";
 const GEO_CACHE_NAME = "sophea-kh-geo-v1";
 const PRECACHE_URLS = [
   "/",

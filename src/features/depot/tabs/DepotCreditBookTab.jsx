@@ -32,6 +32,8 @@ import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
 import ConfirmModal from "../../../shared/components/ui/ConfirmModal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
+import DepotCustomerPicker from "../components/DepotCustomerPicker";
+import DepotFontSizePicker from "../components/DepotFontSizePicker";
 import DepotKhqrModal from "../modals/DepotKhqrModal";
 import DepotDebtAgreementModal from "../modals/DepotDebtAgreementModal";
 import {
@@ -50,6 +52,7 @@ import {
 import {
   formatDepotCreditAccountTelegram,
   formatDepotCreditBookSummaryTelegram,
+  formatDepotCreditReminderPlainText,
   formatKhmerCreditReminderText,
   printDepotCreditPaymentReceipt,
   printDepotCreditPaymentReceiptBluetooth,
@@ -58,6 +61,7 @@ import {
   shareOrDownloadCreditPaymentReceiptImage,
   shareOrDownloadDebtAgreementImage,
 } from "../utils/printer/creditBook";
+import { normalizeDepotSettings } from "../utils/depotSettings";
 import {
   connectBluetoothPrinter,
   getPrinterStatus,
@@ -961,6 +965,46 @@ export default function DepotCreditBookTab({
     }
   };
 
+  const [copiedCardReminderKey, setCopiedCardReminderKey] = useState(null);
+
+  const handleCopyCardReminder = async (acc) => {
+    if (!acc) return;
+    const text = formatDepotCreditReminderPlainText(acc, depotSettings);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCardReminderKey(acc.accountKey);
+      setTimeout(() => {
+        setCopiedCardReminderKey((prev) => (prev === acc.accountKey ? null : prev));
+      }, 2200);
+      triggerToast?.(
+        isKm
+          ? `បានចម្លងសាររំលឹកបំណុល + គណនី ABA (${acc.name}) រួចរាល់ — អាចបិទភ្ជាប់ក្នុង Telegram/Messenger!`
+          : `Copied Khmer payment reminder + ABA details (${acc.name})!`,
+        "success",
+      );
+    } catch {
+      triggerToast?.(
+        isKm ? "មិនអាចចម្លងសារបានទេ សូមសាកម្តងទៀត!" : "Could not copy message to clipboard",
+        "error",
+      );
+    }
+  };
+
+  const handleQuickFontScaleChange = async (nextScale) => {
+    const merged = normalizeDepotSettings({
+      ...(depotSettings || {}),
+      print_font_scale: nextScale,
+    });
+    const res = await depotApi.saveDepotSettings(merged, actorEmail);
+    onSettingsUpdated?.(res.settings);
+    triggerToast?.(
+      isKm
+        ? `បានប្តូរទំហំអក្សរលិខិតបំណុល & វិក្កយបត្រជា ${Math.round(nextScale * 100)}%`
+        : `Print font size set to ${Math.round(nextScale * 100)}%`,
+      "success",
+    );
+  };
+
   const handleExportCsv = () => {
     if (!filteredAccounts.length) return;
     const headers = [
@@ -1033,6 +1077,11 @@ export default function DepotCreditBookTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <DepotFontSizePicker
+            compact
+            value={depotSettings?.print_font_scale}
+            onChange={handleQuickFontScaleChange}
+          />
           <Button
             small
             variant="secondary"
@@ -1387,6 +1436,31 @@ export default function DepotCreditBookTab({
                 >
                   <FiFileText size={13} /> {isKm ? "លិខិតបំណុល" : "Agreement"}
                 </Button>
+                {acc.balanceDueUsd > 0.009 && (
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() => handleCopyCardReminder(acc)}
+                    title={
+                      isKm
+                        ? "ចម្លងសាររំលឹកបំណុល + លេខគណនី ABA សម្រាប់ផ្ញើ Telegram / Messenger"
+                        : "Copy Khmer payment reminder + ABA account details"
+                    }
+                  >
+                    {copiedCardReminderKey === acc.accountKey ? (
+                      <FiCheck size={13} className="text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <FiCopy size={13} />
+                    )}{" "}
+                    {copiedCardReminderKey === acc.accountKey
+                      ? isKm
+                        ? "បានចម្លង"
+                        : "Copied"
+                      : isKm
+                        ? "សាររំលឹក"
+                        : "Remind"}
+                  </Button>
+                )}
                 <Button
                   small
                   variant="secondary"
@@ -1472,42 +1546,56 @@ export default function DepotCreditBookTab({
       >
         <form onSubmit={handleCreateLegacyCredit} className="space-y-3 text-xs sm:text-sm min-w-0 max-w-full overflow-x-hidden">
           {/* Optional Link Existing Customer */}
-          <div>
-            <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              {isKm ? "ជ្រើសពីបញ្ជីអតិថិជនមានស្រាប់ (ជម្រើស — ឬវាយឈ្មោះថ្មីខាងក្រោម)" : "Pick Existing Customer (Optional)"}
-            </label>
-            <select
-              value={legacyForm.customerId}
-              onChange={(e) => {
-                const cid = e.target.value;
-                const found = customers.find((c) => String(c.id) === String(cid));
-                const existingAcc = found
-                  ? creditBook.accounts.find((a) => Number(a.customerId) === Number(found.id))
-                  : null;
-                setLegacyForm((prev) => ({
-                  ...prev,
-                  customerId: cid,
-                  customerName: found ? found.name : prev.customerName,
-                  customerPhone: found ? found.phone || "" : prev.customerPhone,
-                  siteLocation: found ? found.site_location || "" : prev.siteLocation,
-                  guarantorName: existingAcc?.guarantorName || prev.guarantorName,
-                  guarantorPhone: existingAcc?.guarantorPhone || prev.guarantorPhone,
-                  interestMode: existingAcc?.interestMode || prev.interestMode,
-                  interestRateMonthly: existingAcc ? String(existingAcc.interestRateMonthly || 0) : prev.interestRateMonthly,
-                  interestFixedUsd: existingAcc ? String(existingAcc.interestFixedUsd || 0) : prev.interestFixedUsd,
-                  repaymentNote: existingAcc?.repaymentNote || prev.repaymentNote,
-                }));
-              }}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-xs font-bold"
-            >
-              <option value="">{isKm ? "-- វាយឈ្មោះអតិថិជនជំពាក់ថ្មី --" : "-- Type new debtor below --"}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.phone ? `(${c.phone})` : ""}
-                </option>
-              ))}
-            </select>
-          </div>
+          <DepotCustomerPicker
+            customers={customers}
+            orders={orders}
+            selectedCustomerId={legacyForm.customerId}
+            customerName={legacyForm.customerName}
+            customerPhone={legacyForm.customerPhone}
+            siteLocation={legacyForm.siteLocation}
+            label={
+              isKm
+                ? "ជ្រើសពីបញ្ជីអតិថិជន / ប្រវត្តិ (បំពេញឈ្មោះ លេខទូរស័ព្ទ និងទីតាំងស្វ័យប្រវត្តិ)"
+                : "Pick from Saved / History Customers (Auto-fills Name, Phone & Location)"
+            }
+            onSelectCustomer={(entry) => {
+              const existingAcc = creditBook.accounts.find(
+                (a) =>
+                  (entry.id && Number(a.customerId) === Number(entry.id)) ||
+                  String(a.name || "").trim().toLowerCase() ===
+                    String(entry.name || "").trim().toLowerCase(),
+              );
+              setLegacyForm((prev) => ({
+                ...prev,
+                customerId: entry.id ? String(entry.id) : "",
+                customerName: entry.name || prev.customerName,
+                customerPhone: entry.phone || prev.customerPhone,
+                siteLocation: entry.site_location || prev.siteLocation,
+                nationalId: existingAcc?.nationalId || prev.nationalId,
+                guarantorName: existingAcc?.guarantorName || prev.guarantorName,
+                guarantorPhone: existingAcc?.guarantorPhone || prev.guarantorPhone,
+                interestMode: existingAcc?.interestMode || prev.interestMode,
+                interestRateMonthly: existingAcc
+                  ? String(existingAcc.interestRateMonthly || 0)
+                  : prev.interestRateMonthly,
+                interestFixedUsd: existingAcc
+                  ? String(existingAcc.interestFixedUsd || 0)
+                  : prev.interestFixedUsd,
+                repaymentNote: existingAcc?.repaymentNote || prev.repaymentNote,
+              }));
+            }}
+            onClearCustomer={() =>
+              setLegacyForm((prev) => ({
+                ...prev,
+                customerId: "",
+                customerName: "",
+                customerPhone: "",
+                siteLocation: "",
+              }))
+            }
+            onCustomerSaved={() => onReload?.(true)}
+            triggerToast={triggerToast}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>

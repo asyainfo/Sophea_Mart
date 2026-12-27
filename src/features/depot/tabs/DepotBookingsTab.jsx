@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, lazy, Suspense } from "react";
+import { useState, useMemo, useRef, useEffect, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiPhoneCall,
@@ -29,11 +29,13 @@ import {
   FiBell,
   FiCamera,
   FiLoader,
+  FiRotateCcw,
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
 import ConfirmModal from "../../../shared/components/ui/ConfirmModal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
+import DepotCustomerPicker from "../components/DepotCustomerPicker";
 import DriverPickListModal from "../modals/DriverPickListModal";
 
 const DepotPromoteCustomItemModal = lazy(() => import("../modals/DepotPromoteCustomItemModal"));
@@ -41,6 +43,7 @@ import { DEPOT_CATEGORIES } from "../data/depotCategories";
 import {
   buildContractorPriceMemory,
   buildDepotBookingSummary,
+  buildReorderCartLines,
   computeBookingDemandByMaterial,
   computeDepotLineItem,
   computeDepotOrderTotals,
@@ -49,6 +52,7 @@ import {
   DEPOT_BOOKING_TIME_SLOTS,
   extractDepotBookingMeta,
   extractRecentSavedLocations,
+  findCustomerLastReorderableOrder,
   formatDepotDisplayName,
   formatDepotQtyWithUnit,
   formatDepotUnitLabel,
@@ -58,6 +62,7 @@ import {
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
   parseDepotNumber,
+  resolveCustomerPersonalDeliveryFee,
   round2,
   stripDepotBookingMeta,
 } from "../utils/depot";
@@ -98,6 +103,8 @@ export default function DepotBookingsTab({
   depotSettings = null,
   isAdmin = false,
   actorEmail = "",
+  prefillCustomer = null,
+  onPrefillConsumed,
   onReload,
   triggerToast,
 }) {
@@ -336,21 +343,107 @@ export default function DepotBookingsTab({
     setBuilderOpen(true);
   };
 
-  const handleSelectCustomer = (custIdStr) => {
-    setSelectedCustomerId(custIdStr);
-    const cust = customers.find((c) => String(c.id) === String(custIdStr));
-    if (!cust) return;
+  const handleSelectCustomer = (custOrId) => {
+    const cust =
+      custOrId && typeof custOrId === "object"
+        ? custOrId
+        : customers.find((c) => String(c.id) === String(custOrId));
+    if (!cust) {
+      setSelectedCustomerId("");
+      setCustomerName("");
+      setCustomerPhone("");
+      return;
+    }
+    setSelectedCustomerId(cust.id ? String(cust.id) : "");
     setCustomerName(cust.name || "");
     setCustomerPhone(cust.phone || "");
+    const personalFee = resolveCustomerPersonalDeliveryFee({
+      customer: cust,
+      orders,
+      customerId: cust.id,
+      name: cust.name,
+      phone: cust.phone,
+    });
     if (cust.site_location) {
       setSiteLocation(cust.site_location);
-      if (fulfillment === "delivery") {
+    }
+    if (fulfillment === "delivery") {
+      if (personalFee) {
+        setDeliveryFeeUsd(String(personalFee.feeUsd));
+        setMatchedZoneBadge({
+          zoneLabel: isKm ? "ថ្លៃដឹកផ្ទាល់ខ្លួនរបស់អតិថិជន" : "Customer Personal Fee",
+          feeUsd: personalFee.feeUsd,
+        });
+      } else if (cust.site_location) {
         applyAutoZoneFee({ addressText: cust.site_location });
       }
     }
     const nextTier = cust.customer_type === "contractor" ? "contractor" : "retail";
     setPriceTier(nextTier);
   };
+
+  const lastCustomerOrder = useMemo(
+    () =>
+      findCustomerLastReorderableOrder(orders, {
+        customerId: selectedCustomerId || null,
+        name: customerName,
+        phone: customerPhone,
+        excludeOrderId: editingBooking?.id || "",
+      }),
+    [orders, selectedCustomerId, customerName, customerPhone, editingBooking?.id],
+  );
+
+  const handleReorderLastBookingItems = () => {
+    if (!lastCustomerOrder) return;
+    const lines = buildReorderCartLines(lastCustomerOrder, materials, {
+      priceTier,
+      contractorPriceMemory,
+      customerId: selectedCustomerId || null,
+    });
+    if (!lines.length) return;
+    setDraftLines(lines);
+    triggerToast?.(
+      isKm
+        ? `បានផ្ទុកទំនិញ ${lines.length} មុខ ពីការទិញ/កក់មុន (#${lastCustomerOrder.id})!`
+        : `Loaded ${lines.length} item(s) from last order (#${lastCustomerOrder.id})!`,
+      "success",
+    );
+  };
+
+  // Handle 1-tap "New Phone Booking" launched directly from Customers Directory
+  const openNewPrefilledRef = useRef(null);
+  openNewPrefilledRef.current = (cust) => {
+    openNewBookingModal();
+    setSelectedCustomerId(cust.id ? String(cust.id) : "");
+    setCustomerName(cust.name || "");
+    setCustomerPhone(cust.phone || "");
+    setPriceTier(cust.customer_type === "contractor" ? "contractor" : "retail");
+    const personalFee = resolveCustomerPersonalDeliveryFee({
+      customer: cust,
+      orders,
+      customerId: cust.id,
+      name: cust.name,
+      phone: cust.phone,
+    });
+    if (cust.site_location) {
+      setFulfillment("delivery");
+      setSiteLocation(cust.site_location);
+      if (personalFee) {
+        setDeliveryFeeUsd(String(personalFee.feeUsd));
+        setMatchedZoneBadge({
+          zoneLabel: isKm ? "ថ្លៃដឹកផ្ទាល់ខ្លួនរបស់អតិថិជន" : "Customer Personal Fee",
+          feeUsd: personalFee.feeUsd,
+        });
+      } else {
+        applyAutoZoneFee({ addressText: cust.site_location });
+      }
+    }
+  };
+  useEffect(() => {
+    if (!prefillCustomer?.customer) return;
+    openNewPrefilledRef.current?.(prefillCustomer.customer);
+    onPrefillConsumed?.();
+  }, [prefillCustomer, onPrefillConsumed]);
 
   const handleTierChange = (nextTier) => {
     setPriceTier(nextTier);
@@ -1851,26 +1944,45 @@ export default function DepotBookingsTab({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                  {isKm ? "ជ្រើសអតិថិជនចាស់ (ស្រេចចិត្ត)" : "Saved Customer (Optional)"}
-                </label>
-                <select
-                  value={selectedCustomerId}
-                  onChange={(e) => handleSelectCustomer(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-semibold outline-none"
+            <DepotCustomerPicker
+              customers={customers}
+              orders={orders}
+              selectedCustomerId={selectedCustomerId}
+              customerName={customerName}
+              customerPhone={customerPhone}
+              siteLocation={siteLocation}
+              priceTier={priceTier}
+              label={
+                isKm
+                  ? "ជ្រើសពីប្រវត្តិអតិថិជន (បំពេញឈ្មោះ ទូរស័ព្ទ និងទីតាំងស្វ័យប្រវត្តិ)"
+                  : "Pick from Saved / History Customers (Auto-fills Name, Phone & Location)"
+              }
+              onSelectCustomer={(entry) => handleSelectCustomer(entry)}
+              onClearCustomer={() => handleSelectCustomer(null)}
+              onCustomerSaved={() => onReload?.(true)}
+              triggerToast={triggerToast}
+            />
+
+            {lastCustomerOrder && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30">
+                <div className="text-[11px] text-amber-900 dark:text-amber-200 font-semibold truncate">
+                  {isKm ? "ការទិញចុងក្រោយ៖" : "Last order:"}{" "}
+                  <strong className="font-mono">#{lastCustomerOrder.id}</strong> •{" "}
+                  {lastCustomerOrder.items.length} {isKm ? "មុខ" : "items"} (
+                  {fmt(lastCustomerOrder.total_usd)})
+                </div>
+                <button
+                  type="button"
+                  onClick={handleReorderLastBookingItems}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-[11px] font-extrabold cursor-pointer shrink-0"
                 >
-                  <option value="">
-                    {isKm ? "— អតិថិជនទូទៅ / ថ្មី —" : "— Walk-in / New Caller —"}
-                  </option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ""}
-                    </option>
-                  ))}
-                </select>
+                  <FiRotateCcw size={11} />{" "}
+                  {isKm ? "កក់ដូចលើកមុន" : "Reorder Last"}
+                </button>
               </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-slate-500 mb-1">
                   {isKm ? "ឈ្មោះអតិថិជន *" : "Customer Name *"}
@@ -1879,7 +1991,10 @@ export default function DepotBookingsTab({
                   type="text"
                   required
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value);
+                    if (selectedCustomerId) setSelectedCustomerId("");
+                  }}
                   placeholder={isKm ? "ឧ. ពូ សុខ, បង ដារ៉ា..." : "e.g. Mr. Sok, Dara..."}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
                 />
@@ -1927,7 +2042,23 @@ export default function DepotBookingsTab({
                 type="button"
                 onClick={() => {
                   setFulfillment("delivery");
-                  if (siteLocation) applyAutoZoneFee({ addressText: siteLocation });
+                  const matchedCust = customers.find((c) => String(c.id) === String(selectedCustomerId));
+                  const personalFee = resolveCustomerPersonalDeliveryFee({
+                    customer: matchedCust,
+                    orders,
+                    customerId: selectedCustomerId || null,
+                    name: customerName,
+                    phone: customerPhone,
+                  });
+                  if (personalFee) {
+                    setDeliveryFeeUsd(String(personalFee.feeUsd));
+                    setMatchedZoneBadge({
+                      zoneLabel: isKm ? "ថ្លៃដឹកផ្ទាល់ខ្លួនរបស់អតិថិជន" : "Customer Personal Fee",
+                      feeUsd: personalFee.feeUsd,
+                    });
+                  } else if (siteLocation) {
+                    applyAutoZoneFee({ addressText: siteLocation });
+                  }
                 }}
                 className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
                   fulfillment === "delivery"

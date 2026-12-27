@@ -46,6 +46,7 @@ export default function DepotWorkspace({
   const [loading, setLoading] = useState(() => !getDepotMemCache());
   const [missingSchema, setMissingSchema] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [prefillCustomer, setPrefillCustomer] = useState(null);
   const [offlinePosCount, setOfflinePosCount] = useState(
     () => loadDepotOfflinePosQueue().length,
   );
@@ -97,6 +98,28 @@ export default function DepotWorkspace({
 
   const handleSettingsUpdated = useCallback((nextSettings) => {
     setState((prev) => ({ ...prev, depotSettings: nextSettings }));
+  }, []);
+
+  const handleQuickStartPos = useCallback(
+    (customer) => {
+      if (!customer) return;
+      setPrefillCustomer({ customer, targetTab: "depot_pos", ts: Date.now() });
+      onSelectTab?.("depot_pos");
+    },
+    [onSelectTab],
+  );
+
+  const handleQuickStartBooking = useCallback(
+    (customer) => {
+      if (!customer) return;
+      setPrefillCustomer({ customer, targetTab: "depot_bookings", ts: Date.now() });
+      onSelectTab?.("depot_bookings");
+    },
+    [onSelectTab],
+  );
+
+  const handleConsumePrefill = useCallback(() => {
+    setPrefillCustomer(null);
   }, []);
 
   const loadDepotData = useCallback(
@@ -261,6 +284,10 @@ export default function DepotWorkspace({
           expenses={state.expenses}
           deliveryZones={state.deliveryZones}
           depotSettings={state.depotSettings}
+          prefillCustomer={
+            prefillCustomer?.targetTab === "depot_pos" ? prefillCustomer : null
+          }
+          onPrefillConsumed={handleConsumePrefill}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
           onReload={loadDepotData}
@@ -274,6 +301,10 @@ export default function DepotWorkspace({
           orders={state.orders}
           deliveryZones={state.deliveryZones}
           depotSettings={state.depotSettings}
+          prefillCustomer={
+            prefillCustomer?.targetTab === "depot_bookings" ? prefillCustomer : null
+          }
+          onPrefillConsumed={handleConsumePrefill}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
           onReload={loadDepotData}
@@ -303,6 +334,7 @@ export default function DepotWorkspace({
           activeBookingsCount={badges.activeBookingsCount}
           onOpenBookings={() => onSelectTab?.("depot_bookings")}
           onZonesUpdated={handleZonesUpdated}
+          onSettingsUpdated={handleSettingsUpdated}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
           onReload={loadDepotData}
@@ -331,6 +363,8 @@ export default function DepotWorkspace({
           isAdmin={isAdmin}
           actorEmail={actorEmail}
           onOpenCreditBook={() => onSelectTab?.("depot_credits")}
+          onQuickStartPos={handleQuickStartPos}
+          onQuickStartBooking={handleQuickStartBooking}
           onReload={loadDepotData}
           triggerToast={triggerToast}
         />

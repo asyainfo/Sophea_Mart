@@ -1,7 +1,7 @@
 import { fmt } from "../../../../shared/utils/currency.js";
 import { buildDynamicKhqr } from "../../../../shared/utils/khqr.js";
 import { computeAccruedCreditInterest, extractDepotCreditMeta, formatDepotDisplayName, formatDepotUnitLabel, round2 } from "../depot.js";
-import { loadLocalDepotSettings } from "../depotSettings.js";
+import { clampPrintFontScale, loadLocalDepotSettings } from "../depotSettings.js";
 
 export const KM_MONTHS = [
   "មករា",
@@ -102,29 +102,47 @@ export const escTg = (v) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-export const BASE_DOC_CSS = `
-  .doc { width: 100%; max-width: 196mm; margin: 0 auto; padding: 6mm; color: #0f172a; font-size: 11.5px; line-height: 1.45; }
+export function resolvePrintFontScale(overrideSettings = null, overrideScale = null) {
+  if (overrideScale !== null && overrideScale !== undefined && overrideScale !== "") {
+    return clampPrintFontScale(overrideScale, 1.0);
+  }
+  const s = overrideSettings || loadLocalDepotSettings();
+  return clampPrintFontScale(s?.print_font_scale, 1.0);
+}
+
+export function buildDepotDocCss(fontScale = 1.0) {
+  const s = clampPrintFontScale(fontScale, 1.0);
+  const px = (base) => `${Math.round(base * s * 10) / 10}px`;
+  const padY = Math.round(5.5 * Math.min(1.18, s) * 10) / 10;
+  const padX = Math.round(6 * Math.min(1.12, s) * 10) / 10;
+  const totalsWidth = s >= 1.25 ? "310px" : s >= 1.1 ? "285px" : "255px";
+
+  return `
+  .doc { width: 100%; max-width: 196mm; margin: 0 auto; padding: ${s >= 1.2 ? "5mm" : "6mm"}; color: #0f172a; font-size: ${px(12)}; line-height: 1.48; }
   .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px; gap: 12px; }
-  .brand { font-size: 17px; font-weight: 800; letter-spacing: 0.02em; }
-  .sub { font-size: 10.5px; color: #334155; }
-  .doc-title { font-size: 14.5px; font-weight: 800; text-align: right; color: #0f172a; }
-  .doc-code { font-family: ui-monospace, monospace; font-size: 11.5px; font-weight: 700; text-align: right; }
-  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; font-size: 11px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
-  th, td { border: 1px solid #94a3b8; padding: 5.5px 6px; text-align: left; vertical-align: top; }
+  .brand { font-size: ${px(18)}; font-weight: 800; letter-spacing: 0.02em; }
+  .sub { font-size: ${px(11)}; color: #334155; }
+  .doc-title { font-size: ${px(15.5)}; font-weight: 800; text-align: right; color: #0f172a; }
+  .doc-code { font-family: ui-monospace, monospace; font-size: ${px(12)}; font-weight: 700; text-align: right; }
+  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; font-size: ${px(11.5)}; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: ${px(11.5)}; }
+  th, td { border: 1px solid #94a3b8; padding: ${padY}px ${padX}px; text-align: left; vertical-align: top; }
   th { background: #f1f5f9; font-weight: 700; }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .center { text-align: center; }
   .check-box { display: inline-block; width: 13px; height: 13px; border: 1.5px solid #0f172a; border-radius: 2px; vertical-align: middle; }
-  .totals { margin-top: 10px; margin-left: auto; width: 250px; max-width: 100%; font-size: 11.5px; }
-  .t-row { display: flex; justify-content: space-between; padding: 3px 0; }
-  .t-row.bold { font-weight: 800; font-size: 13px; border-top: 1.5px solid #0f172a; padding-top: 5px; margin-top: 3px; }
-  .t-row.due { font-weight: 800; color: #b91c1c; border-top: 1px dashed #94a3b8; padding-top: 4px; margin-top: 3px; }
-  .note-box { margin-top: 10px; padding: 6px 8px; border: 1px dashed #94a3b8; border-radius: 4px; font-size: 10.5px; color: #334155; }
-  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; text-align: center; font-size: 10.5px; }
+  .totals { margin-top: 10px; margin-left: auto; width: ${totalsWidth}; max-width: 100%; font-size: ${px(12)}; }
+  .t-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+  .t-row.bold { font-weight: 800; font-size: ${px(14)}; border-top: 1.5px solid #0f172a; padding-top: 5px; margin-top: 3px; }
+  .t-row.due { font-weight: 800; font-size: ${px(13)}; color: #b91c1c; border-top: 1px dashed #94a3b8; padding-top: 4px; margin-top: 3px; }
+  .note-box { margin-top: 10px; padding: 6px 8px; border: 1px dashed #94a3b8; border-radius: 4px; font-size: ${px(11)}; color: #334155; }
+  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; text-align: center; font-size: ${px(11)}; }
   .sig-line { border-top: 1px solid #475569; margin-top: 34px; padding-top: 4px; font-weight: 600; }
-  .foot-note { margin-top: 14px; text-align: center; font-size: 10px; color: #475569; }
+  .foot-note { margin-top: 14px; text-align: center; font-size: ${px(10.5)}; color: #475569; }
 `;
+}
+
+export const BASE_DOC_CSS = buildDepotDocCss(1.0);
 
 export function getHeaderInfo(overrideSettings) {
   const s = overrideSettings || loadLocalDepotSettings();
@@ -138,6 +156,7 @@ export function getHeaderInfo(overrideSettings) {
       "ស៊ីម៉ង់ត៍ • ដែកសំណង់ • ខ្សាច់ • ថ្ម • ឥដ្ឋ • ស័ង្កសី • ថ្នាំលាប • គ្រឿងសំណង់គ្រប់ប្រភេទ",
     footer: s.receipt_footer || "សូមពិនិត្យទំនិញឱ្យបានត្រឹមត្រូវមុនទទួល — សូមអរគុណ!",
     bankAccountText: String(s.bank_account_text || "").trim(),
+    fontScale: resolvePrintFontScale(s),
   };
 }
 

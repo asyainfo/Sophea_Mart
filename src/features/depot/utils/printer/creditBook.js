@@ -3,7 +3,7 @@ import { escapePrintHtml, loadPrinterPrefs, printHtmlIsolated, printReceiptBluet
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
 import { round2 } from "../depot.js";
 import { getEffectiveDepotKhqrConfig } from "../depotSettings.js";
-import { formatKhmerDateTime, khName, formatKhmerInterestRule, escTg, BASE_DOC_CSS, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
+import { formatKhmerDateTime, khName, formatKhmerInterestRule, escTg, buildDepotDocCss, resolvePrintFontScale, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
 
 /**
  * Prints a Contractor Account Statement (តារាងសរុបបំណុលតាមការដ្ឋាន).
@@ -121,7 +121,7 @@ export function printContractorStatement(customer, orders = [], summary = {}, de
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `តារាងបំណុល-${customer.name || ""}`,
   });
@@ -479,19 +479,32 @@ export async function shareOrDownloadContractorStatementImage(
 export function formatKhmerCreditReminderText(account, depotSettings = null) {
   if (!account) return "";
   const info = getHeaderInfo(depotSettings);
+  const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
   const bal = round2(Number(account.balanceDueUsd || 0));
+  const totalWithInt = round2(
+    Number(account.totalPayableWithInterestUsd ?? bal + Number(account.accruedInterestUsd || 0)),
+  );
   const rate = getRuntimeExchangeRate();
+  const bankLine =
+    info.bankAccountText ||
+    [
+      khqrCfg?.usd_account_information ? `ABA USD: ${khqrCfg.usd_account_information}` : "",
+      khqrCfg?.khr_account_information ? `KHR: ${khqrCfg.khr_account_information}` : "",
+      khqrCfg?.merchant_name ? `(${khqrCfg.merchant_name})` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
   const lines = [
-    `ជម្រាបសួរ បង/ពូ ${account.name} 🙏`,
+    `ជម្រាបសួរ បង/ពូ ${account.name}`,
     `នេះគឺជាសារជូនដំណឹងតារាងសមតុល្យបំណុលពី ${info.nameKm} (${info.phone})៖`,
     `• ទិញជំពាក់សរុប (Debit)៖ ${fmt(account.totalDebitUsd)}`,
     `• បានទូទាត់សរុប (Credit)៖ ${fmt(account.totalCreditPaidUsd)}`,
-    `• នៅជំពាក់សរុប (Balance)៖ ${fmt(bal)} (${fmtKHR(bal, rate)})`,
+    `• នៅជំពាក់ប្រាក់ដើម (Balance)៖ ${fmt(bal)} (${fmtKHR(bal, rate)})`,
     account.accruedInterestUsd > 0.009
-      ? `• ការប្រាក់តាមកិច្ចព្រមព្រៀង៖ ${fmt(account.accruedInterestUsd)} (សរុបរួម៖ ${fmt(account.totalPayableWithInterestUsd)})`
+      ? `• ការប្រាក់កើតឡើង៖ +${fmt(account.accruedInterestUsd)} (សរុបត្រូវសង៖ ${fmt(totalWithInt)} / ${fmtKHR(totalWithInt, rate)})`
       : null,
     account.nextDueDate ? `• ថ្ងៃសន្យាទូទាត់៖ ${account.nextDueDate}` : null,
-    info.bankAccountText ? `• គណនីធនាគារ៖ ${info.bankAccountText}` : null,
+    bankLine ? `• គណនីធនាគារសម្រាប់ផ្ទេរប្រាក់៖ ${bankLine}` : null,
     `សូមអរគុណច្រើនសម្រាប់ការគាំទ្រដេប៉ូយើងខ្ញុំ! អាចវេរតាម ABA/KHQR ឬមកទូទាត់ផ្ទាល់នៅដេប៉ូបាន។`,
   ].filter(Boolean);
   return lines.join("\n");
@@ -600,7 +613,7 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 0; }",
-    bodyCss: `${BASE_DOC_CSS} .doc { padding: 12mm 14mm; max-width: 210mm; }`,
+    bodyCss: `${buildDepotDocCss(resolvePrintFontScale(depotSettings))} .doc { padding: 12mm 14mm; max-width: 210mm; }`,
     html,
     docTitle: `សៀវភៅបំណុល-${account.name || ""}`,
   });
@@ -802,21 +815,28 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     })
     .join("");
 
+  const fontScale = resolvePrintFontScale(depotSettings, opts.fontScale);
+  const px = (base) => `${Math.round(base * fontScale * 10) / 10}px`;
+  const pagePad = fontScale >= 1.2 ? "5.5mm 8mm" : "7.5mm 10.5mm";
+  const borderPad = fontScale >= 1.2 ? "5mm 6.5mm 5.5mm" : "6mm 8mm 6.5mm";
+  const thumbW = fontScale >= 1.2 ? "60px" : "64px";
+  const thumbH = fontScale >= 1.2 ? "64px" : "70px";
+
   const agreementCss = `
     .legal-page {
       width: 210mm;
       max-width: 100%;
       margin: 0 auto;
-      padding: 8mm 11mm;
+      padding: ${pagePad};
       background: #ffffff;
       color: #0f172a;
       font-family: "Battambang", "Noto Serif Khmer", "Kantumruy Pro", serif;
-      font-size: 11px;
+      font-size: ${px(11.6)};
       line-height: 1.56;
     }
     .legal-border {
       border: 1.5px solid #0f172a;
-      padding: 6.5mm 8.5mm 7mm;
+      padding: ${borderPad};
     }
     .moul {
       font-family: "Moul", "Khmer OS Muol Light", "Battambang", serif;
@@ -827,12 +847,12 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       margin-bottom: 6px;
     }
     .kingdom-main {
-      font-size: 14px;
+      font-size: ${px(14.5)};
       letter-spacing: 0.02em;
       color: #0f172a;
     }
     .kingdom-motto {
-      font-size: 11.5px;
+      font-size: ${px(12)};
       margin-top: 2px;
       margin-bottom: 6px;
       color: #1e293b;
@@ -845,14 +865,14 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       text-align: center;
     }
     .title-band .moul {
-      font-size: 14px;
+      font-size: ${px(14.5)};
       color: #0f172a;
     }
     .ref-strip {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 10px;
+      font-size: ${px(10.5)};
       color: #475569;
       margin-bottom: 7px;
       font-family: "Kantumruy Pro", "Battambang", sans-serif;
@@ -863,8 +883,8 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       background: #f8fafc;
       padding: 6px 10px;
       margin-bottom: 7px;
-      font-size: 11px;
-      line-height: 1.55;
+      font-size: ${px(11.6)};
+      line-height: 1.56;
     }
     .party-grid {
       display: grid;
@@ -881,14 +901,14 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     }
     .amount-main {
       font-family: "Kantumruy Pro", system-ui, sans-serif;
-      font-size: 16.5px;
+      font-size: ${px(17.5)};
       font-weight: 800;
       color: #991b1b;
       letter-spacing: 0.01em;
     }
     .amount-breakdown {
       margin-top: 3px;
-      font-size: 10.2px;
+      font-size: ${px(10.8)};
       color: #334155;
       display: flex;
       flex-wrap: wrap;
@@ -899,13 +919,13 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       width: 100%;
       border-collapse: collapse;
       margin: 4px 0 8px;
-      font-size: 10.2px;
-      line-height: 1.38;
+      font-size: ${px(10.8)};
+      line-height: 1.4;
       font-family: "Kantumruy Pro", "Battambang", sans-serif;
     }
     .legal-table th, .legal-table td {
       border: 1px solid #64748b;
-      padding: 3.5px 5px;
+      padding: 4px 5.5px;
       text-align: left;
       vertical-align: top;
     }
@@ -922,11 +942,11 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     .center { text-align: center; }
     .clauses {
       margin: 5px 0 8px;
-      font-size: 10.8px;
-      line-height: 1.55;
+      font-size: ${px(11.4)};
+      line-height: 1.58;
     }
     .clause-item {
-      margin: 3.5px 0;
+      margin: 4px 0;
       text-align: justify;
     }
     .clause-head {
@@ -940,7 +960,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     }
     .date-line {
       text-align: right;
-      font-size: 10.8px;
+      font-size: ${px(11.4)};
       font-style: italic;
       color: #1e293b;
       margin-bottom: 8px;
@@ -950,7 +970,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       grid-template-columns: repeat(3, 1fr);
       gap: 12px;
       text-align: center;
-      font-size: 10.5px;
+      font-size: ${px(11)};
     }
     .thumb-title {
       font-weight: 700;
@@ -958,8 +978,8 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       margin-bottom: 5px;
     }
     .thumb-box {
-      width: 64px;
-      height: 70px;
+      width: ${thumbW};
+      height: ${thumbH};
       border: 1.2px dashed #475569;
       border-radius: 5px;
       margin: 0 auto 5px;
@@ -970,7 +990,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       color: #0f172a;
     }
     .thumb-sub {
-      font-size: 9.5px;
+      font-size: ${px(10)};
       color: #64748b;
     }
     @media screen and (max-width: 820px) {
@@ -1017,7 +1037,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
         </div>
 
         <div class="amount-card">
-          <div style="font-size:10.5px;font-weight:700;color:#475569;margin-bottom:1px">
+          <div style="font-size:${px(11)};font-weight:700;color:#475569;margin-bottom:1px">
             ទឹកប្រាក់នៅជំពាក់សរុបត្រូវទូទាត់សងជូន ${escapePrintHtml(info.nameKm)}
           </div>
           <div class="amount-main">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
@@ -1035,7 +1055,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
 
         ${
           unpaidRows
-            ? `<div style="font-size:10.8px;font-weight:700;margin-bottom:2px">តារាងបញ្ជីវិក្កយបត្រ / បំណុលលម្អិតដែលនៅជំពាក់៖</div>
+            ? `<div style="font-size:${px(11.4)};font-weight:700;margin-bottom:2px">តារាងបញ្ជីវិក្កយបត្រ / បំណុលលម្អិតដែលនៅជំពាក់៖</div>
                <table class="legal-table">
                  <thead>
                    <tr>
@@ -1141,15 +1161,18 @@ export async function shareOrDownloadDebtAgreementImage(
       ? opts.rules.filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
       : buildDefaultDebtAgreementRules(account, depotSettings, { dueDateText });
 
+  const fs = Math.min(1.26, Math.max(0.9, resolvePrintFontScale(depotSettings, opts.fontScale)));
+  const fpx = (b) => Math.round(b * fs * 10) / 10;
   const W = 800;
   const PAD = 40;
-  const rowH = 40;
+  const rowH = Math.round(42 * Math.max(1, fs * 0.96));
+  const clauseLineH = Math.round(23 * fs);
   const maxTextW = W - PAD * 2;
 
   // Measure wrapped clause lines so canvas height always fits cleanly without clipping
   const measureCanvas = document.createElement("canvas");
   const mCtx = measureCanvas.getContext("2d");
-  mCtx.font = '500 13.5px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  mCtx.font = `500 ${fpx(14)}px "Battambang", "Noto Sans Khmer", system-ui, sans-serif`;
   const wrapText = (text, maxW) => {
     const words = String(text || "").split(/\s+/).filter(Boolean);
     const lines = [];
@@ -1172,10 +1195,10 @@ export async function shareOrDownloadDebtAgreementImage(
     return wrapText(`${prefix} ${String(r.body || "").trim()}`, maxTextW);
   });
   const totalClauseLines = wrappedClauses.reduce((s, lines) => s + lines.length, 0);
-  const clausesH = totalClauseLines * 22 + wrappedClauses.length * 8 + 16;
+  const clausesH = totalClauseLines * clauseLineH + wrappedClauses.length * 10 + 20;
 
-  const tableH = unpaidOrders.length > 0 ? 70 + unpaidOrders.length * rowH : 0;
-  const H = 640 + tableH + clausesH + (hasInterest ? 34 : 0);
+  const tableH = unpaidOrders.length > 0 ? 76 + unpaidOrders.length * rowH : 0;
+  const H = 660 + tableH + clausesH + (hasInterest ? 38 : 0);
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -1332,13 +1355,13 @@ export async function shareOrDownloadDebtAgreementImage(
 
   // Legal Articles / Custom Rules
   ctx.fillStyle = "#0f172a";
-  ctx.font = '500 13.5px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = `500 ${fpx(14)}px "Battambang", "Noto Sans Khmer", system-ui, sans-serif`;
   wrappedClauses.forEach((lines) => {
     lines.forEach((line) => {
-      y += 22;
+      y += clauseLineH;
       ctx.fillText(line, PAD, y, maxTextW);
     });
-    y += 8;
+    y += 10;
   });
 
   // Date & 3 Official Thumbprint Boxes
@@ -1512,7 +1535,7 @@ export function printDepotCreditPaymentReceipt(
 
     printHtmlIsolated({
       pageCss: "@page { size: A5 landscape; margin: 7mm; }",
-      bodyCss: BASE_DOC_CSS,
+      bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
       html,
       docTitle: `បង្កាន់ដៃសងបំណុល-${receiptId}`,
     });
@@ -2124,7 +2147,7 @@ export function printContractorMonthlyStatementPack(
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `បញ្ជីបិទខែមេជាង-${monthLabel || "ប្រចាំខែ"}`,
   });
@@ -2220,4 +2243,52 @@ export function formatContractorMonthlyReminderText(
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/**
+ * Formats a polite, ready-to-paste Khmer Payment Reminder message for Credit Book debtors,
+ * including Principal, Accrued Interest (if any), Total Payable (USD + KHR), Due Date & real ABA Bank details.
+ */
+export function formatDepotCreditReminderPlainText(acc, depotSettings = null) {
+  if (!acc) return "";
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const khqrCfg = getEffectiveDepotKhqrConfig(depotSettings);
+  const principalUsd = round2(Number(acc.balanceDueUsd || 0));
+  const interestUsd = round2(Number(acc.accruedInterestUsd || 0));
+  const hasInterest = interestUsd > 0.009;
+  const grandTotalUsd = round2(
+    Number(acc.totalPayableWithInterestUsd ?? principalUsd + interestUsd),
+  );
+  const intRule = formatKhmerInterestRule(acc);
+
+  const bankLine =
+    info.bankAccountText ||
+    [
+      khqrCfg?.usd_account_information ? `ABA USD: ${khqrCfg.usd_account_information}` : "",
+      khqrCfg?.khr_account_information ? `KHR: ${khqrCfg.khr_account_information}` : "",
+      khqrCfg?.merchant_name ? `(${khqrCfg.merchant_name})` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+
+  const lines = [
+    `សួស្តីបង ${acc.name || ""}`,
+    `នេះជាសាររំលឹកបញ្ជីជំពាក់ពី ${info.nameKm} (ទូរស័ព្ទ៖ ${info.phone})`,
+    acc.siteLocation ? `ទីតាំង៖ ${acc.siteLocation}` : null,
+    `--------------------------------`,
+    `• ប្រាក់ដើមនៅជំពាក់៖ ${fmt(principalUsd)} (${fmtKHR(principalUsd, rate)})`,
+    hasInterest
+      ? `• ការប្រាក់កើតឡើង${intRule ? ` (${intRule})` : ""}៖ +${fmt(interestUsd)}`
+      : null,
+    hasInterest
+      ? `• សរុបត្រូវទូទាត់ (ដើម + ការប្រាក់)៖ ${fmt(grandTotalUsd)} (${fmtKHR(grandTotalUsd, rate)})`
+      : null,
+    acc.nextDueDate ? `• ថ្ងៃសន្យាទូទាត់៖ ${acc.nextDueDate}` : null,
+    acc.oldestUnpaidDate ? `• កាលបរិច្ឆេទជំពាក់ដំបូង៖ ${acc.oldestUnpaidDate}` : null,
+    `--------------------------------`,
+    bankLine ? `គណនីធនាគារសម្រាប់ផ្ទេរប្រាក់៖ ${bankLine}` : null,
+    `បើបងបានផ្ទេរប្រាក់រួចរាល់ សូមជួយផ្ញើវិក្កយបត្រមកខាងដេប៉ូផង។ សូមអរគុណបងច្រើន!`,
+  ];
+  return lines.filter(Boolean).join("\n");
 }

@@ -2,7 +2,7 @@ import { fmt, fmtKHR, getRuntimeExchangeRate } from "../../../../shared/utils/cu
 import { escapePrintHtml, loadPrinterPrefs, printHtmlIsolated, printReceiptBluetooth } from "../../../../shared/utils/thermalPrinter.js";
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
 import { round2 } from "../depot.js";
-import { formatKhmerDateTime, khName, khUnit, escTg, BASE_DOC_CSS, getHeaderInfo } from "./common.js";
+import { formatKhmerDateTime, khName, khUnit, escTg, buildDepotDocCss, resolvePrintFontScale, getHeaderInfo } from "./common.js";
 
 /**
  * Prints a compact 80mm/58mm Thermal POS Counter Receipt for Sokleang Depot walk-in sales.
@@ -189,7 +189,7 @@ export function printDepotShiftHandoverSlip(shiftRecord, depotSettings = null) {
 
   printHtmlIsolated({
     pageCss: "@page { size: A5 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `បង្កាន់ដៃបិទវេន-${shiftRecord.id || ""}`,
   });

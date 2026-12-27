@@ -559,12 +559,22 @@ export const depotApi = {
     }
   },
 
-  async deleteMaterial(id, name = "", actorEmail = "") {
+  async deleteMaterial(id, name = "", actorEmail = "", imageUrl = "") {
     try {
+      const cachedMat = (memCache.materials || []).find((m) => m.id === id);
+      const targetImageUrl = imageUrl || cachedMat?.image_url || "";
       const { error } = await supabase.from("depot_materials").delete().eq("id", id);
       if (error) throw error;
       if (memCache.materials) {
         memCache.materials = memCache.materials.filter((m) => m.id !== id);
+      }
+      const objPath = extractStorageObjectPath(targetImageUrl, "product-images");
+      const isShared =
+        Boolean(objPath) &&
+        Array.isArray(memCache.materials) &&
+        memCache.materials.some((m) => m.image_url === targetImageUrl);
+      if (objPath && !isShared) {
+        supabase.storage.from("product-images").remove([objPath]).catch(() => {});
       }
       recordAdminActivity("product.delete", `[Depot] Deleted material "${name || id}"`, actorEmail);
       return { error: null };
@@ -711,6 +721,38 @@ export const depotApi = {
     } catch {
       return { customer: null, customerId: customerId || null, created: false, updated: false };
     }
+  },
+
+  /**
+   * Bulk-imports unsaved historical customers from past Depot invoices, phone bookings & credit entries
+   * into `depot_customers` so every repeat buyer is permanently saved in the directory.
+   */
+  async syncHistoryCustomersToDirectory(historyCandidates = []) {
+    const list = (Array.isArray(historyCandidates) ? historyCandidates : []).filter(
+      (c) => c && !c.isSaved && String(c.name || "").trim(),
+    );
+    if (!list.length) return { savedCount: 0, createdCount: 0, error: null };
+    const batch = list.slice(0, 150);
+    let createdCount = 0;
+    let failedCount = 0;
+    for (const entry of batch) {
+      const res = await depotApi.ensureDepotCustomer({
+        name: entry.name,
+        phone: entry.phone || "",
+        siteLocation: entry.site_location || "",
+        customerType: entry.customer_type || "retail",
+      });
+      if (res.created) createdCount += 1;
+      else if (!res.customerId && !res.updated) failedCount += 1;
+    }
+    if (createdCount === 0 && failedCount === batch.length) {
+      return {
+        savedCount: 0,
+        createdCount: 0,
+        error: new Error("Could not sync history customers to directory"),
+      };
+    }
+    return { savedCount: createdCount, createdCount, error: null };
   },
 
   // ==========================================================================
@@ -970,6 +1012,7 @@ export const depotApi = {
     codAmountUsd = 0,
     notes = "",
     existingTripsCount = 0,
+    skipStockDeduction = true,
     actorEmail = "",
   }) {
     if (!order) return { data: null, error: new Error("Missing order") };
@@ -1023,12 +1066,15 @@ export const depotApi = {
         .single();
       if (ordErr) throw ordErr;
 
-      // Deduct exact base units dispatched on this truck from Depot inventory
-      await Promise.all(
-        stockDeductions.map((d) =>
-          adjustMaterialStock(d.material_id, d.delta_base_qty),
-        ),
-      );
+      // createOrder() & convertBookingToInvoice() already deduct inventory on invoice creation.
+      // Only deduct here when a caller explicitly passes skipStockDeduction: false.
+      if (!skipStockDeduction) {
+        await Promise.all(
+          stockDeductions.map((d) =>
+            adjustMaterialStock(d.material_id, d.delta_base_qty),
+          ),
+        );
+      }
 
       depotApi.clearCache();
       recordAdminActivity(
@@ -1103,7 +1149,9 @@ export const depotApi = {
       const nextPaid = round2(Number(order.paid_usd || 0) + payAmt);
       const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
       const isDelivered =
-        order.delivery_status === "delivered" || order.delivery_status === "pickup";
+        order.delivery_status === "delivered" ||
+        order.delivery_status === "pickup" ||
+        isLegacyCreditOrder(order);
 
       const { data: updatedOrder, error: ordErr } = await supabase
         .from("depot_orders")
@@ -2113,12 +2161,16 @@ export const depotApi = {
       const signedAmt = getSignedDepotPaymentAmount(payment);
       const nextPaid = round2(Math.max(0, Number(order.paid_usd || 0) - signedAmt));
       const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
+      const isDelivered =
+        order.delivery_status === "delivered" ||
+        order.delivery_status === "pickup" ||
+        isLegacyCreditOrder(order);
 
       const { error: ordErr } = await supabase
         .from("depot_orders")
         .update({
           paid_usd: nextPaid,
-          status: isFullyPaid ? "completed" : "confirmed",
+          status: isFullyPaid && isDelivered ? "completed" : "confirmed",
         })
         .eq("id", order.id);
       if (ordErr) throw ordErr;
@@ -2470,13 +2522,29 @@ export const depotApi = {
         if (delErr) throw delErr;
       }
 
-      // 3. Mark depot_orders.delivery_status = 'delivered'
-      if (trip.order?.id && trip.order.delivery_status !== "delivered") {
-        const { error: ordErr } = await supabase
-          .from("depot_orders")
-          .update({ delivery_status: "delivered" })
-          .eq("id", trip.order.id);
-        if (ordErr) throw ordErr;
+      // 3. Mark depot_orders.delivery_status = 'delivered' and close status to 'completed' when fully paid
+      if (trip.order?.id) {
+        const finalPaid = round2(Number(trip.order.paid_usd || 0) + cleanCash);
+        const isFullyPaid = finalPaid >= Number(trip.order.total_usd || 0) - 0.009;
+        const nextStatus = isFullyPaid ? "completed" : trip.order.status;
+        const needsUpdate =
+          trip.order.delivery_status !== "delivered" || nextStatus !== trip.order.status;
+        if (needsUpdate) {
+          const nextItems = (trip.order.items || []).map((it) => ({
+            ...it,
+            qty_delivered: round2(Number(it.qty_ordered || 0)),
+            base_qty_delivered: round2(Number(it.base_qty_ordered || 0)),
+          }));
+          const { error: ordErr } = await supabase
+            .from("depot_orders")
+            .update({
+              delivery_status: "delivered",
+              status: nextStatus,
+              items: nextItems,
+            })
+            .eq("id", trip.order.id);
+          if (ordErr) throw ordErr;
+        }
       }
 
       depotApi.clearCache();
@@ -2680,7 +2748,15 @@ export const depotApi = {
       let deletedCount = 0;
       for (let i = 0; i < cleanIds.length; i += 50) {
         const batch = cleanIds.slice(i, i + 50);
-        const { error } = await supabase.from("depot_orders").delete().in("id", batch);
+        await Promise.all([
+          supabase.from("depot_payments").delete().in("order_id", batch),
+          supabase.from("depot_deliveries").delete().in("order_id", batch),
+        ]);
+        const { error } = await supabase
+          .from("depot_orders")
+          .delete()
+          .in("id", batch)
+          .neq("status", "quoted");
         if (error) throw error;
         deletedCount += batch.length;
       }

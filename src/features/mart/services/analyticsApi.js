@@ -609,7 +609,7 @@ export const analyticsApi = {
       .order("created_at", { ascending: false })
       .limit(1000);
     if (startDate) ordersQ = ordersQ.gte("created_at", `${startDate}T00:00:00+07:00`);
-    if (endDate) ordersQ = ordersQ.lte("created_at", `${endDate}T23:59:59+07:00`);
+    if (endDate) ordersQ = ordersQ.lte("created_at", `${endDate}T23:59:59.999+07:00`);
 
     let expQ = supabase
       .from("store_expenses")

@@ -3,7 +3,7 @@ import { escapePrintHtml, printHtmlIsolated } from "../../../../shared/utils/the
 import { formatCambodiaDateTime } from "../../../mart/utils/product.js";
 import { formatDepotQtyWithUnit, round2, stripDepotBookingMeta } from "../depot.js";
 import { getEffectiveDepotKhqrConfig } from "../depotSettings.js";
-import { formatKhmerDateTime, khName, khUnit, resolveOrderInterestInfo, escTg, BASE_DOC_CSS, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
+import { formatKhmerDateTime, khName, khUnit, resolveOrderInterestInfo, escTg, buildDepotDocCss, resolvePrintFontScale, getHeaderInfo, buildQrCanvasForInvoice } from "./common.js";
 
 /**
  * Prints a formal A4/A5 Pure-Khmer Cambodian Construction Materials Depot Invoice or Quotation.
@@ -11,10 +11,19 @@ import { formatKhmerDateTime, khName, khUnit, resolveOrderInterestInfo, escTg, B
  */
 export function printDepotOrderDocument(
   order,
-  { paper = "A4", depotSettings = null, accruedInterestUsd = 0, interestRuleLabel = "", dueDate = "" } = {},
+  {
+    paper = "A4",
+    depotSettings = null,
+    fontScale = null,
+    accruedInterestUsd = 0,
+    interestRuleLabel = "",
+    dueDate = "",
+  } = {},
 ) {
   if (!order) return;
   const info = getHeaderInfo(depotSettings);
+  const activeScale = resolvePrintFontScale(depotSettings, fontScale);
+  const docCss = buildDepotDocCss(activeScale);
   const isQuote = order.doc_type === "quotation";
   const items = Array.isArray(order.items) ? order.items : [];
   const totalUsd = round2(Number(order.total_usd || 0));
@@ -34,13 +43,14 @@ export function printDepotOrderDocument(
       : order.payment_method === "credit"
         ? "ទិញជំពាក់"
         : "សាច់ប្រាក់";
+  const badgeFs = `${Math.round(10.5 * activeScale * 10) / 10}px`;
   const statusBadgeHtml = isQuote
-    ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#f1f5f9;color:#334155;font-size:10px;font-weight:700;">សម្រង់តម្លៃ</span>`
+    ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#f1f5f9;color:#334155;font-size:${badgeFs};font-weight:700;">សម្រង់តម្លៃ</span>`
     : balanceUsd <= 0.009
-      ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:10px;font-weight:800;">បានទូទាត់ពេញ</span>`
+      ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:${badgeFs};font-weight:800;">បានទូទាត់ពេញ</span>`
       : paidUsd > 0.009
-        ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-size:10px;font-weight:800;">បង់ខ្លះ • នៅជំពាក់</span>`
-        : `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:10px;font-weight:800;">ជំពាក់ទាំងស្រុង</span>`;
+        ? `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-size:${badgeFs};font-weight:800;">បង់ខ្លះ • នៅជំពាក់</span>`
+        : `<span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:${badgeFs};font-weight:800;">ជំពាក់ទាំងស្រុង</span>`;
 
   const rowsHtml = items
     .map((it, i) => {
@@ -159,7 +169,7 @@ export function printDepotOrderDocument(
       paper === "A5"
         ? "@page { size: A5 portrait; margin: 6mm; }"
         : "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: docCss,
     html,
   });
 }
@@ -273,7 +283,7 @@ export function printDriverPickList(
 
   printHtmlIsolated({
     pageCss: "@page { size: A5 portrait; margin: 6mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `ប័ណ្ណរៀបទំនិញ-${order.id}`,
   });
@@ -504,6 +514,7 @@ export async function shareOrDownloadDepotOrderImage(
   order,
   {
     depotSettings = null,
+    fontScale = null,
     accruedInterestUsd = 0,
     interestRuleLabel = "",
     dueDate = "",
@@ -511,6 +522,8 @@ export async function shareOrDownloadDepotOrderImage(
 ) {
   if (!order || typeof document === "undefined") return { shared: false, downloaded: false };
   const info = getHeaderInfo(depotSettings);
+  const fs = Math.min(1.22, Math.max(0.92, resolvePrintFontScale(depotSettings, fontScale)));
+  const fpx = (b) => Math.round(b * fs * 10) / 10;
   const isQuote = order.doc_type === "quotation";
   const items = Array.isArray(order.items) ? order.items : [];
   const totalUsd = round2(Number(order.total_usd || 0));
@@ -552,18 +565,18 @@ export async function shareOrDownloadDepotOrderImage(
   const cleanInvoiceNotes = stripDepotBookingMeta(order.notes);
   const W = 780;
   const PAD = 34;
-  const rowH = 50;
+  const rowH = Math.round(50 * Math.max(1, fs * 0.96));
   const hasNote = Boolean(cleanInvoiceNotes);
   const showBankLine = Boolean(info.bankAccountText && (isQuote || balanceUsd > 0.009));
-  const extraInterestH = hasInterest ? 78 : 0;
-  const bottomBlockH = Math.max(qrAsset ? 248 : 196, 198 + extraInterestH);
+  const extraInterestH = hasInterest ? Math.round(82 * Math.max(1, fs * 0.95)) : 0;
+  const bottomBlockH = Math.max(qrAsset ? 256 : 206, Math.round(206 * Math.max(1, fs * 0.96)) + extraInterestH);
   const H =
-    372 +
+    378 +
     Math.max(1, items.length) * rowH +
     bottomBlockH +
-    (showBankLine ? 46 : 0) +
-    (hasNote ? 44 : 0) +
-    60;
+    (showBankLine ? 48 : 0) +
+    (hasNote ? 46 : 0) +
+    64;
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -668,22 +681,22 @@ export async function shareOrDownloadDepotOrderImage(
     ctx.stroke();
 
     ctx.fillStyle = "#0f172a";
-    ctx.font = '600 16.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.font = `600 ${fpx(16.5)}px "Noto Sans Khmer", system-ui, sans-serif`;
     const itemTitle = `${idx + 1}. ${khName(it.name || "")}${it.spec ? ` (${it.spec})` : ""}`;
-    ctx.fillText(itemTitle, PAD + 14, y + 31, W - PAD * 2 - 305);
+    ctx.fillText(itemTitle, PAD + 14, y + Math.round(rowH * 0.62), W - PAD * 2 - 305);
 
     ctx.textAlign = "right";
     ctx.fillStyle = "#334155";
-    ctx.font = '600 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.font = `600 ${fpx(15.5)}px "Noto Sans Khmer", system-ui, sans-serif`;
     ctx.fillText(
       formatDepotQtyWithUnit(it.qty_ordered ?? 0, khUnit(it.sale_unit || it.base_unit || "")),
       W - PAD - 210,
-      y + 31,
+      y + Math.round(rowH * 0.62),
     );
-    ctx.fillText(fmt(it.unit_price_usd), W - PAD - 112, y + 31);
+    ctx.fillText(fmt(it.unit_price_usd), W - PAD - 112, y + Math.round(rowH * 0.62));
     ctx.fillStyle = "#0f172a";
-    ctx.font = '700 16.5px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(fmt(it.line_total_usd), W - PAD - 14, y + 31);
+    ctx.font = `700 ${fpx(16.5)}px "Noto Sans Khmer", system-ui, sans-serif`;
+    ctx.fillText(fmt(it.line_total_usd), W - PAD - 14, y + Math.round(rowH * 0.62));
     ctx.textAlign = "left";
     y += rowH;
   });
@@ -742,17 +755,17 @@ export async function shareOrDownloadDepotOrderImage(
   const drawTotalRow = (label, val, opts = {}) => {
     ctx.fillStyle = opts.labelColor || "#475569";
     ctx.font = opts.bold
-      ? '800 18px "Noto Sans Khmer", system-ui, sans-serif'
-      : '600 15px "Noto Sans Khmer", system-ui, sans-serif';
+      ? `800 ${fpx(18)}px "Noto Sans Khmer", system-ui, sans-serif`
+      : `600 ${fpx(15)}px "Noto Sans Khmer", system-ui, sans-serif`;
     ctx.fillText(label, totX, ty, totW - 115);
     ctx.textAlign = "right";
     ctx.fillStyle = opts.valColor || "#0f172a";
     ctx.font = opts.bold
-      ? '800 20px "Noto Sans Khmer", system-ui, sans-serif'
-      : '700 16px "Noto Sans Khmer", system-ui, sans-serif';
+      ? `800 ${fpx(20)}px "Noto Sans Khmer", system-ui, sans-serif`
+      : `700 ${fpx(16)}px "Noto Sans Khmer", system-ui, sans-serif`;
     ctx.fillText(val, totX + totW, ty);
     ctx.textAlign = "left";
-    ty += opts.gap || 28;
+    ty += Math.round((opts.gap || 28) * Math.max(1, fs * 0.96));
   };
 
   drawTotalRow("សរុបទំនិញ", fmt(order.subtotal_usd));
@@ -1017,7 +1030,7 @@ export function printDepotReturnSlip({
 
   printHtmlIsolated({
     pageCss: "@page { size: A5 portrait; margin: 6mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `ប័ណ្ណសងទំនិញ-${order.id}`,
   });
@@ -1095,7 +1108,7 @@ export function printDriverCodClosingSheet(
 
   printHtmlIsolated({
     pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    bodyCss: buildDepotDocCss(resolvePrintFontScale(depotSettings)),
     html,
     docTitle: `ផ្ទៀងផ្ទាត់ប្រាក់អ្នកដឹក-COD-${dateLabel || ""}`,
   });

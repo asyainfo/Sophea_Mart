@@ -2120,6 +2120,27 @@ export default function PosCashierTab({
                     <option key={n} value={n} />
                   ))}
                 </datalist>
+                {creditCustomers.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {creditCustomers.slice(0, 6).map((name) => {
+                      const active = creditCustomerName.trim().toLowerCase() === name.toLowerCase();
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setCreditCustomerName(name)}
+                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border transition cursor-pointer ${
+                            active
+                              ? "bg-amber-600 text-white border-amber-600"
+                              : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-500/30 hover:border-amber-500"
+                          }`}
+                        >
+                          {name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -2572,9 +2593,23 @@ export default function PosCashierTab({
               <div className="inline-block p-4 rounded-2xl bg-white border-2 border-slate-200 shadow-inner">
                 <QRCodeSVG value={khqrPayload.qr} size={220} />
               </div>
-              <div className="text-xs font-bold text-slate-600">
-                {khqrDisplay.subtitle}
-              </div>
+              {khqrDisplay.isExactBankQr &&
+              khqrDisplay.usdAccountNumber &&
+              khqrDisplay.khrAccountNumber ? (
+                <div className="space-y-0.5">
+                  <div className="text-xs font-extrabold text-slate-700">
+                    {khqrDisplay.bankLabel}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 text-[11px] font-bold text-slate-600 tabular-nums">
+                    <span>USD: {khqrDisplay.usdAccountNumber}</span>
+                    <span>KHR: {khqrDisplay.khrAccountNumber}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs font-bold text-slate-600">
+                  {khqrDisplay.subtitle}
+                </div>
+              )}
               {khqrVerifyState.paid ? (
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-extrabold flex items-center justify-center gap-1.5">
                   <FiCheckCircle size={15} />

@@ -2623,9 +2623,9 @@ test("Clean dual-system folder architecture (shared / mart / depot), resilience 
   assert.ok(pkg.devDependencies?.["bakong-khqr"], "bakong-khqr test verifier must remain installed");
   assert.equal(pkg.scripts?.lint, "node scripts/lint.mjs");
 
-  // 3b. Service Worker v8 + offline Cambodia geo caching + /sw.js no-cache header
+  // 3b. Versioned Service Worker shell cache + offline Cambodia geo caching + /sw.js no-cache header
   const swSrc = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
-  assert.ok(swSrc.includes('CACHE_NAME = "sophea-mart-shell-v8"'));
+  assert.match(swSrc, /CACHE_NAME = "sophea-mart-shell-v\d+"/);
   assert.ok(swSrc.includes("/data/kh-geo/"));
   const vercelRaw = JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8"));
   const swHeaderRule = vercelRaw.headers?.find((h) => h.source === "/sw.js");
@@ -4216,4 +4216,391 @@ test("Real ABA bank QR verbatim mode + Tag 40 preservation, clean 1-page A4 Debt
   );
   assert.equal(/\p{Extended_Pictographic}/u.test(modalSrc), false);
   assert.ok(modalSrc.includes("handleAddBlankRule") && modalSrc.includes("handleSaveAsDefaultTemplate"));
+});
+
+test("Unified Customer History Directory, searchable DepotCustomerPicker, Quick POS/Book launch, KHQR dual-account display & Mart repeat chips", async () => {
+  const {
+    buildUnifiedDepotCustomers,
+    findUnsavedHistoryCustomers,
+  } = await import("../src/features/depot/utils/depot.js");
+
+  // 1. Unified customer merger merges saved directory + historical order customers, ignores walk-ins & self-pickup text
+  const savedCustomers = [
+    {
+      id: 10,
+      name: "ជាង ហា",
+      phone: "012 333 444",
+      customer_type: "contractor",
+      site_location: "ភូមិប្រមូលដុំ, ឃុំស្វាយខាងជើង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+      credit_limit_usd: 3000,
+    },
+  ];
+  const sampleOrders = [
+    {
+      id: "DP-101",
+      doc_type: "invoice",
+      status: "confirmed",
+      customer_id: 10,
+      customer_name: "ជាង ហា",
+      customer_phone: "012 333 444",
+      site_location: "មកយកនៅដេប៉ូផ្ទាល់",
+      total_usd: 500,
+      paid_usd: 200,
+      created_at: "2026-12-20T08:00:00.000Z",
+    },
+    {
+      id: "DP-102",
+      doc_type: "invoice",
+      status: "completed",
+      customer_id: null,
+      customer_name: "ពូ សុខ",
+      customer_phone: "096 888 777",
+      site_location: "ឃុំកញ្ច្រៀច, ស្រុកកញ្ច្រៀច, ខេត្តព្រៃវែង",
+      price_tier: "retail",
+      total_usd: 120,
+      paid_usd: 120,
+      created_at: "2026-12-26T09:00:00.000Z",
+    },
+    {
+      id: "DP-103",
+      doc_type: "invoice",
+      status: "completed",
+      customer_id: null,
+      customer_name: "Walk-in",
+      total_usd: 25,
+      paid_usd: 25,
+      created_at: "2026-12-27T09:00:00.000Z",
+    },
+    {
+      id: "DP-104",
+      doc_type: "invoice",
+      status: "completed",
+      customer_id: null,
+      customer_name: "អតិថិជនទូទៅ",
+      total_usd: 15,
+      paid_usd: 15,
+      created_at: "2026-12-27T10:00:00.000Z",
+    },
+  ];
+
+  const unified = buildUnifiedDepotCustomers(savedCustomers, sampleOrders);
+  assert.equal(unified.length, 2, "Walk-ins must be excluded; saved + historical merged cleanly");
+  // Sorted most-recent order first -> ពូ សុខ (Dec 26) then ជាង ហា (Dec 20)
+  assert.equal(unified[0].name, "ពូ សុខ");
+  assert.equal(unified[0].isSaved, false);
+  assert.equal(unified[0].ordersCount, 1);
+  assert.equal(unified[0].site_location, "ឃុំកញ្ច្រៀច, ស្រុកកញ្ច្រៀច, ខេត្តព្រៃវែង");
+
+  assert.equal(unified[1].name, "ជាង ហា");
+  assert.equal(unified[1].isSaved, true);
+  assert.equal(unified[1].unpaidUsd, 300);
+  // Real address must NOT be overwritten by self-pickup placeholder
+  assert.ok(unified[1].site_location.includes("ស្រុកកំចាយមារ"));
+
+  const unsaved = findUnsavedHistoryCustomers(savedCustomers, sampleOrders);
+  assert.equal(unsaved.length, 1);
+  assert.equal(unsaved[0].name, "ពូ សុខ");
+
+  // 2. DepotCustomerPicker is clean/emoji-free & wired across ALL 4 Depot transaction screens
+  const pickerSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/components/DepotCustomerPicker.jsx"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(pickerSrc), false);
+  assert.ok(pickerSrc.includes("buildUnifiedDepotCustomers") && pickerSrc.includes("handleQuickSave"));
+
+  for (const rel of [
+    "src/features/depot/tabs/DepotPosTab.jsx",
+    "src/features/depot/tabs/DepotBookingsTab.jsx",
+    "src/features/depot/tabs/DepotInvoicesTab.jsx",
+    "src/features/depot/tabs/DepotCreditBookTab.jsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("DepotCustomerPicker"), `${rel} must use DepotCustomerPicker`);
+    assert.equal(/\p{Extended_Pictographic}/u.test(src), false, `${rel} must remain emoji-free`);
+  }
+
+  // 3. Customers & Contractors directory supports 1-tap History Sync & Quick POS / Booking launch
+  const dirSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotContractorsTab.jsx"),
+    "utf8",
+  );
+  const wsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"),
+    "utf8",
+  );
+  const apiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  assert.ok(dirSrc.includes("findUnsavedHistoryCustomers") && dirSrc.includes("onQuickStartPos") && dirSrc.includes("onQuickStartBooking"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(dirSrc), false);
+  assert.ok(wsSrc.includes("handleQuickStartPos") && wsSrc.includes("handleQuickStartBooking") && wsSrc.includes("prefillCustomer"));
+  assert.ok(apiSrc.includes("async syncHistoryCustomersToDirectory("));
+
+  // 4. DepotKhqrModal displays dual USD/KHR ABA accounts cleanly without truncation ellipsis
+  const khqrModalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/modals/DepotKhqrModal.jsx"),
+    "utf8",
+  );
+  assert.ok(
+    khqrModalSrc.includes("qrDisplay.usdAccountNumber") &&
+      khqrModalSrc.includes("qrDisplay.khrAccountNumber"),
+  );
+  assert.equal(khqrModalSrc.includes("text-[11px] font-semibold text-slate-400 truncate"), false);
+  assert.ok(khqrModalSrc.includes("break-words"));
+
+  // 5. Mart CustomerCredits & POS Credit include 1-tap repeat-customer chips
+  const martCreditsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/CustomerCredits.jsx"),
+    "utf8",
+  );
+  const martPosSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/PosCashierTab.jsx"),
+    "utf8",
+  );
+  assert.ok(martCreditsSrc.includes("recentCustomerProfiles"));
+  assert.ok(martPosSrc.includes("creditCustomers.slice(0, 6)") && martPosSrc.includes("khqrDisplay.usdAccountNumber"));
+});
+
+test("Elder-friendly Print Font Size scale (S/M/L/XL), Reorder Last Order, Personal Delivery Fee Memory & 1-tap Khmer Credit Reminder", async () => {
+  const {
+    DEPOT_PRINT_FONT_PRESETS,
+    clampPrintFontScale,
+    normalizeDepotSettings,
+  } = await import("../src/features/depot/utils/depotSettings.js");
+  const {
+    buildDepotDocCss,
+    resolvePrintFontScale,
+  } = await import("../src/features/depot/utils/printer/common.js");
+  const {
+    embedCustomerPersonalDeliveryFeeTag,
+    extractCustomerPersonalDeliveryFee,
+    stripCustomerPersonalDeliveryFeeTag,
+    resolveCustomerPersonalDeliveryFee,
+    findCustomerLastReorderableOrder,
+    buildReorderCartLines,
+  } = await import("../src/features/depot/utils/depot.js");
+  const {
+    formatDepotCreditReminderPlainText,
+    formatKhmerCreditReminderText,
+  } = await import("../src/features/depot/utils/printer/creditBook.js");
+
+  // 1. Print Font Size presets, clamping & CSS scaling
+  assert.equal(DEPOT_PRINT_FONT_PRESETS.length, 4);
+  assert.equal(clampPrintFontScale(1.15), 1.15);
+  assert.equal(clampPrintFontScale(2.5), 1.4);
+  assert.equal(clampPrintFontScale(0.3), 0.85);
+  assert.equal(clampPrintFontScale("invalid", 1.0), 1.0);
+
+  const normSettings = normalizeDepotSettings({ print_font_scale: 1.3 });
+  assert.equal(normSettings.print_font_scale, 1.3);
+  assert.equal(resolvePrintFontScale(normSettings), 1.3);
+  assert.equal(resolvePrintFontScale(normSettings, 1.15), 1.15);
+
+  const cssSmall = buildDepotDocCss(0.9);
+  const cssXL = buildDepotDocCss(1.3);
+  assert.ok(cssSmall.includes("font-size: 10.8px"));
+  assert.ok(cssXL.includes("font-size: 15.6px"));
+
+  // Font picker component is emoji-free & wired across Settings, Debt Agreement, Invoices, Credit Book
+  const fontPickerSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/components/DepotFontSizePicker.jsx"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(fontPickerSrc), false);
+  for (const rel of [
+    "src/features/depot/modals/DepotDebtAgreementModal.jsx",
+    "src/features/depot/tabs/DepotSettingsTab.jsx",
+    "src/features/depot/tabs/DepotCreditBookTab.jsx",
+    "src/features/depot/tabs/DepotInvoicesTab.jsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("DepotFontSizePicker"), `${rel} must expose DepotFontSizePicker`);
+    assert.equal(/\p{Extended_Pictographic}/u.test(src), false, `${rel} must remain emoji-free`);
+  }
+
+  // Printers honor resolvePrintFontScale
+  for (const rel of [
+    "src/features/depot/utils/printer/invoices.js",
+    "src/features/depot/utils/printer/creditBook.js",
+    "src/features/depot/utils/printer/bookings.js",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("resolvePrintFontScale"), `${rel} must scale with print_font_scale`);
+  }
+
+  // 2. Personal Delivery Fee Memory (notes tag + automatic order history fallback)
+  const tagged = embedCustomerPersonalDeliveryFeeTag("ផ្ទះជិតផ្លូវជាតិ", 3.5);
+  assert.equal(extractCustomerPersonalDeliveryFee(tagged), 3.5);
+  assert.equal(stripCustomerPersonalDeliveryFeeTag(tagged), "ផ្ទះជិតផ្លូវជាតិ");
+  assert.equal(extractCustomerPersonalDeliveryFee(embedCustomerPersonalDeliveryFeeTag(tagged, "")), null);
+
+  const histOrders = [
+    {
+      id: "CR-20250101-1",
+      doc_type: "invoice",
+      status: "confirmed",
+      customer_id: 7,
+      customer_name: "ពូ សុខ",
+      delivery_fee_usd: 0,
+      items: [{ is_legacy_credit: true, name: "បំណុលចាស់", qty_ordered: 1, unit_price_usd: 200 }],
+      created_at: "2026-12-27T01:00:00.000Z",
+    },
+    {
+      id: "DP-20261225-1",
+      doc_type: "invoice",
+      status: "completed",
+      customer_id: 7,
+      customer_name: "ពូ សុខ",
+      customer_phone: "012 999 888",
+      delivery_fee_usd: 4.5,
+      items: [
+        { material_id: "m-cem", name: "ស៊ីម៉ង់ត៍", qty_ordered: 10, unit_mode: "base", section_id: "base", unit_price_usd: 8.5, line_total_usd: 85 },
+        { is_custom: true, name: "ខ្សែចងពិសេស", sale_unit: "ដុំ", qty_ordered: 2, unit_price_usd: 1.5, line_total_usd: 3 },
+      ],
+      created_at: "2026-12-25T08:00:00.000Z",
+    },
+  ];
+
+  // Saved explicit fee overrides history
+  const savedRes = resolveCustomerPersonalDeliveryFee({
+    customer: { id: 7, name: "ពូ សុខ", notes: tagged },
+    orders: histOrders,
+  });
+  assert.deepEqual(savedRes, { feeUsd: 3.5, source: "saved" });
+
+  // No explicit fee -> automatically remembers $4.50 from last delivery order
+  const histRes = resolveCustomerPersonalDeliveryFee({
+    customer: { id: 7, name: "ពូ សុខ", notes: "" },
+    orders: histOrders,
+  });
+  assert.equal(histRes.feeUsd, 4.5);
+  assert.equal(histRes.source, "history");
+
+  // 3. 1-Tap Reorder Last Order skips legacy credit CR-* and rebuilds catalog + custom lines cleanly
+  const lastOrd = findCustomerLastReorderableOrder(histOrders, { customerId: 7, name: "ពូ សុខ" });
+  assert.equal(lastOrd?.id, "DP-20261225-1");
+  const rebuilt = buildReorderCartLines(
+    lastOrd,
+    [
+      {
+        id: "m-cem",
+        name: "ស៊ីម៉ង់ត៍",
+        base_unit: "បាវ",
+        retail_price_usd: 9.0,
+        contractor_price_usd: 8.75,
+        is_active: true,
+      },
+    ],
+    { priceTier: "retail" },
+  );
+  assert.equal(rebuilt.length, 2);
+  assert.equal(rebuilt[0].qty_ordered, 10);
+  assert.equal(rebuilt[0].unit_price_usd, 9.0); // Refreshed to latest retail price!
+  assert.equal(rebuilt[1].is_custom, true);
+  assert.equal(rebuilt[1].name, "ខ្សែចងពិសេស");
+  assert.equal(rebuilt[1].qty_ordered, 2);
+
+  // Wired into POS, Bookings, Invoices & Directory
+  const posSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"), "utf8");
+  const bookSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"), "utf8");
+  const dirSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotContractorsTab.jsx"), "utf8");
+  assert.ok(posSrc.includes("handleReorderLastOrder") && posSrc.includes("resolveCustomerPersonalDeliveryFee"));
+  assert.ok(bookSrc.includes("handleReorderLastBookingItems") && bookSrc.includes("resolveCustomerPersonalDeliveryFee"));
+  assert.ok(dirSrc.includes("embedCustomerPersonalDeliveryFeeTag") && dirSrc.includes("personal_delivery_fee_usd"));
+
+  // 4. 1-Tap Khmer Credit Payment Reminder includes Principal, Interest, Total & real ABA Accounts
+  const sampleAcc = {
+    name: "ជាង ហា",
+    phone: "012 333 444",
+    siteLocation: "ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+    totalDebitUsd: 2100,
+    totalCreditPaidUsd: 0,
+    balanceDueUsd: 2100,
+    accruedInterestUsd: 799.75,
+    totalPayableWithInterestUsd: 2899.75,
+    interestMode: "percent",
+    interestRateMonthly: 2.5,
+    nextDueDate: "2027-01-15",
+    oldestUnpaidDate: "2025-09-26",
+  };
+  const remText = formatDepotCreditReminderPlainText(sampleAcc, normSettings);
+  assert.ok(remText.includes("ជាង ហា"));
+  assert.ok(remText.includes("$2100.00") && remText.includes("+$799.75") && remText.includes("$2899.75"));
+  assert.ok(remText.includes("500 602 067") && remText.includes("010 837 563"));
+  assert.ok(remText.includes("012 239 140"));
+
+  const remText2 = formatKhmerCreditReminderText(sampleAcc, normSettings);
+  assert.ok(remText2.includes("500 602 067") && remText2.includes("$2899.75"));
+});
+
+test("Pre-deploy maintenance audit: History Sync savedCount, Telegram HTML safety & open-order merge, COD close, photo shield, logout cache wipe & SW v9", () => {
+  const depotApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  const contractorsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotContractorsTab.jsx"),
+    "utf8",
+  );
+  const dailySrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  const martCreditsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/CustomerCredits.jsx"),
+    "utf8",
+  );
+  const authSrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/context/AuthContext.jsx"),
+    "utf8",
+  );
+  const posRcSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/posReceipts.js"),
+    "utf8",
+  );
+  const repCatSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/reportsAndCatalog.js"),
+    "utf8",
+  );
+  const analyticsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/analyticsApi.js"),
+    "utf8",
+  );
+  const swSrc = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+
+  // 1. syncHistoryCustomersToDirectory returns savedCount matching DepotContractorsTab toast
+  assert.ok(depotApiSrc.includes("return { savedCount: createdCount, createdCount, error: null }"));
+  assert.ok(contractorsSrc.includes("res.savedCount ?? res.createdCount ?? 0"));
+
+  // 2. api/daily-report.js escapes HTML entities, falls back on parse error, and merges open confirmed/quoted orders
+  assert.ok(dailySrc.includes("function escHtml("));
+  assert.ok(dailySrc.includes("escHtml(bk.customerName"));
+  assert.ok(dailySrc.includes("can't parse entities"));
+  assert.ok(dailySrc.includes("status=in.(confirmed,quoted)&order=created_at.desc&limit=1000"));
+
+  // 3. COD reconcile closes paid+delivered orders to completed; deleteCreditPayment respects isDelivered; dispatch guards double stock deduction
+  assert.ok(depotApiSrc.includes('const nextStatus = isFullyPaid ? "completed" : trip.order.status;'));
+  assert.ok(depotApiSrc.includes('status: isFullyPaid && isDelivered ? "completed" : "confirmed"'));
+  assert.ok(depotApiSrc.includes("skipStockDeduction = true"));
+
+  // 4. Free-tier storage hygiene: deleteMaterial removes unreferenced image; pruneArchivedDepotOrders deletes child rows first; Mart CustomerCredits checks isShared before removing photo
+  assert.ok(depotApiSrc.includes('supabase.storage.from("product-images").remove([objPath])'));
+  assert.ok(depotApiSrc.includes('.neq("status", "quoted")'));
+  assert.ok(martCreditsSrc.includes("credits.some((c) => c.id !== id && c.image_url === imageUrl)"));
+
+  // 5. AuthContext wipes Mart, Depot, Dashboard & localStorage snapshot caches on logout & SIGNED_OUT
+  assert.ok(authSrc.includes("function clearAllSessionCaches()"));
+  assert.ok(authSrc.includes("depotApi?.clearCache?.()"));
+  assert.ok(authSrc.includes("analyticsApi?.invalidateDashboardCache?.()"));
+  assert.ok(authSrc.includes('localStorage.removeItem("sophea_depot_snapshot_v1")'));
+
+  // 6. All Depot printouts honor adjustable print_font_scale and avoid raw emoji in Financial Report HTML
+  assert.ok(posRcSrc.includes("buildDepotDocCss(resolvePrintFontScale(depotSettings))"));
+  assert.ok(!posRcSrc.includes("BASE_DOC_CSS"));
+  assert.ok(repCatSrc.includes("buildDepotDocCss(resolvePrintFontScale(depotSettings))"));
+  assert.ok(!repCatSrc.includes("BASE_DOC_CSS"));
+  assert.ok(!repCatSrc.includes('<div class="sub">📞'));
+
+  // 7. Full-day endDate precision (.999+07:00) & fresh PWA shell cache v9
+  assert.ok(analyticsSrc.includes("T23:59:59.999+07:00"));
+  assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v9"'));
 });

@@ -13,6 +13,7 @@ import {
 } from "react-icons/fi";
 import Modal from "../../../shared/components/ui/Modal";
 import Button from "../../../shared/components/ui/Button";
+import DepotFontSizePicker from "../components/DepotFontSizePicker";
 import {
   buildDefaultDebtAgreementRules,
   KHMER_AGREEMENT_RULE_PRESETS,
@@ -22,7 +23,7 @@ import {
 } from "../utils/printer/creditBook";
 import { formatKhmerDateTime } from "../utils/printer/common";
 import { depotApi } from "../services/depotApi";
-import { normalizeDepotSettings } from "../utils/depotSettings";
+import { clampPrintFontScale, normalizeDepotSettings } from "../utils/depotSettings";
 import { fmt, fmtKHR } from "../../../shared/utils/currency";
 
 export default function DepotDebtAgreementModal({
@@ -42,6 +43,9 @@ export default function DepotDebtAgreementModal({
   const [dueDateText, setDueDateText] = useState("");
   const [placeDateLine, setPlaceDateLine] = useState("");
   const [rules, setRules] = useState([]);
+  const [fontScale, setFontScale] = useState(() =>
+    clampPrintFontScale(depotSettings?.print_font_scale, 1.0),
+  );
   const [savingDefault, setSavingDefault] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
 
@@ -55,6 +59,7 @@ export default function DepotDebtAgreementModal({
     setNationalId(String(account.nationalId || "").trim());
     setDueDateText(defaultDue);
     setPlaceDateLine(`ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`);
+    setFontScale(clampPrintFontScale(depotSettings?.print_font_scale, 1.0));
     setRules(buildDefaultDebtAgreementRules(account, depotSettings, { dueDateText: defaultDue }));
   }, [open, account, depotSettings]);
 
@@ -134,14 +139,15 @@ export default function DepotDebtAgreementModal({
     try {
       const merged = normalizeDepotSettings({
         ...(depotSettings || {}),
+        print_font_scale: fontScale,
         debt_agreement_rules: cleanRules,
       });
       const res = await depotApi.saveDepotSettings(merged, actorEmail);
       onSettingsUpdated?.(res.settings);
       triggerToast?.(
         isKm
-          ? `បានរក្សាទុកប្រការទាំង ${cleanRules.length} ជាគំរូដេប៉ូលំនាំដើម!`
-          : `Saved ${cleanRules.length} rule(s) as Depot default agreement template!`,
+          ? `បានរក្សាទុកប្រការទាំង ${cleanRules.length} និងទំហំអក្សរ ${Math.round(fontScale * 100)}% ជាគំរូដេប៉ូលំនាំដើម!`
+          : `Saved ${cleanRules.length} rule(s) & ${Math.round(fontScale * 100)}% print font size as Depot default!`,
         "success",
       );
     } finally {
@@ -154,6 +160,7 @@ export default function DepotDebtAgreementModal({
     nationalId: nationalId.trim(),
     dueDateText: dueDateText.trim(),
     placeDateLine: placeDateLine.trim(),
+    fontScale,
     rules: rules.filter((r) => String(r.title || "").trim() || String(r.body || "").trim()),
   });
 
@@ -204,6 +211,13 @@ export default function DepotDebtAgreementModal({
       subtitle={`${account.name || ""} • ${fmt(totalPayable)} (${fmtKHR(totalPayable)})`}
     >
       <div className="space-y-4 text-xs sm:text-sm">
+        {/* Adjustable Print Font Size (Small / Standard / Large / Extra Large for elders) */}
+        <DepotFontSizePicker
+          value={fontScale}
+          onChange={setFontScale}
+          showHint
+        />
+
         {/* Document Header Fields */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
           <div className="sm:col-span-2">

@@ -34,6 +34,8 @@ import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
 import ConfirmModal from "../../../shared/components/ui/ConfirmModal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
+import DepotCustomerPicker from "../components/DepotCustomerPicker";
+import DepotFontSizePicker from "../components/DepotFontSizePicker";
 import DepotZoneFeesModal from "../modals/DepotZoneFeesModal";
 import DepotKhqrModal from "../modals/DepotKhqrModal";
 import DriverPickListModal from "../modals/DriverPickListModal";
@@ -59,8 +61,10 @@ import {
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
   parseDepotNumber,
+  resolveCustomerPersonalDeliveryFee,
   round2,
 } from "../utils/depot";
+import { normalizeDepotSettings } from "../utils/depotSettings";
 import {
   printDepotOrderDocument,
   formatDepotOrderPlainText,
@@ -84,6 +88,7 @@ export default function DepotInvoicesTab({
   activeBookingsCount = 0,
   onOpenBookings,
   onZonesUpdated,
+  onSettingsUpdated,
   isAdmin = false,
   actorEmail = "",
   onReload,
@@ -254,14 +259,30 @@ export default function DepotInvoicesTab({
     }
   };
 
-  const handleSelectCustomer = (custIdStr) => {
-    setSelectedCustomerId(custIdStr);
-    const cust = customers.find((c) => String(c.id) === String(custIdStr));
+  const handleSelectCustomer = (custOrId) => {
+    const cust =
+      custOrId && typeof custOrId === "object"
+        ? custOrId
+        : customers.find((c) => String(c.id) === String(custOrId));
     if (cust) {
+      setSelectedCustomerId(cust.id ? String(cust.id) : "");
       setCustomerName(cust.name || "");
       setCustomerPhone(cust.phone || "");
       setSiteLocation(cust.site_location || "");
-      if (cust.site_location) {
+      const personalFee = resolveCustomerPersonalDeliveryFee({
+        customer: cust,
+        orders,
+        customerId: cust.id,
+        name: cust.name,
+        phone: cust.phone,
+      });
+      if (personalFee) {
+        setDeliveryFeeUsd(String(personalFee.feeUsd));
+        setMatchedZoneBadge({
+          zoneLabel: isKm ? "ថ្លៃដឹកផ្ទាល់ខ្លួនរបស់អតិថិជន" : "Customer Personal Fee",
+          feeUsd: personalFee.feeUsd,
+        });
+      } else if (cust.site_location) {
         applyAutoZoneFee({ addressText: cust.site_location });
       }
       const nextTier = cust.customer_type === "contractor" ? "contractor" : "retail";
@@ -271,11 +292,13 @@ export default function DepotInvoicesTab({
         prev.map((line) => {
           const mat = materials.find((m) => m.id === line.material_id);
           if (!mat) return line;
-          const remembered = lookupContractorRememberedPrice(contractorPriceMemory, {
-            customerId: cust.id,
-            materialId: mat.id,
-            sectionId: line.section_id || line.unit_mode || "base",
-          });
+          const remembered = cust.id
+            ? lookupContractorRememberedPrice(contractorPriceMemory, {
+                customerId: cust.id,
+                materialId: mat.id,
+                sectionId: line.section_id || line.unit_mode || "base",
+              })
+            : null;
           const next = computeDepotLineItem({
             material: mat,
             unitMode: line.unit_mode,
@@ -288,6 +311,11 @@ export default function DepotInvoicesTab({
           return next;
         }),
       );
+    } else {
+      setSelectedCustomerId("");
+      setCustomerName("");
+      setCustomerPhone("");
+      setSiteLocation("");
     }
   };
 
@@ -836,6 +864,24 @@ export default function DepotInvoicesTab({
               )}
             </Button>
           )}
+          <DepotFontSizePicker
+            compact
+            value={depotSettings?.print_font_scale}
+            onChange={async (nextScale) => {
+              const merged = normalizeDepotSettings({
+                ...(depotSettings || {}),
+                print_font_scale: nextScale,
+              });
+              const res = await depotApi.saveDepotSettings(merged, actorEmail);
+              onSettingsUpdated?.(res.settings);
+              triggerToast?.(
+                isKm
+                  ? `បានប្តូរទំហំអក្សរវិក្កយបត្របោះពុម្ពជា ${Math.round(nextScale * 100)}%`
+                  : `Print invoice font size set to ${Math.round(nextScale * 100)}%`,
+                "success",
+              );
+            }}
+          />
           <Button small variant="secondary" onClick={() => setCodOpen(true)}>
             <FiTruck size={14} /> {isKm ? "បូកសរុបអ្នកដឹក (COD)" : "Driver COD"}
           </Button>
@@ -1584,53 +1630,59 @@ export default function DepotInvoicesTab({
             </div>
           </div>
 
-          {/* Customer / Site Info */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
-                {isKm ? "ជ្រើសមេជាង / អតិថិជន" : "Saved Contractor"}
-              </label>
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => handleSelectCustomer(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold outline-none"
-              >
-                <option value="">{isKm ? "-- អតិថិជនទូទៅ --" : "-- Walk-in Customer --"}</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.site_location ? `(${c.site_location})` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
-                {isKm ? "ឈ្មោះអតិថិជន / មេជាង" : "Customer Name"}
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder={isKm ? "អតិថិជនទូទៅ" : "Walk-in Customer"}
-                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
-                {isKm ? "លេខទូរស័ព្ទ" : "Phone"}
-              </label>
-              <input
-                type="text"
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                placeholder="012 / 096..."
-                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none"
-              />
+          {/* Smart Saved & History Customer Picker + Contact Info */}
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <DepotCustomerPicker
+              customers={customers}
+              orders={orders}
+              selectedCustomerId={selectedCustomerId}
+              customerName={customerName}
+              customerPhone={customerPhone}
+              siteLocation={siteLocation}
+              priceTier={priceTier}
+              label={
+                isKm
+                  ? "ជ្រើសអតិថិជនចាស់ / ប្រវត្តិ (បំពេញឈ្មោះ លេខទូរស័ព្ទ និងទីតាំងស្វ័យប្រវត្តិ)"
+                  : "Saved & History Customer (Auto-fills Name, Phone & Location)"
+              }
+              onSelectCustomer={(entry) => handleSelectCustomer(entry)}
+              onClearCustomer={() => handleSelectCustomer(null)}
+              onCustomerSaved={() => onReload?.(true)}
+              triggerToast={triggerToast}
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "ឈ្មោះអតិថិជន / មេជាង" : "Customer Name"}
+                </label>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value);
+                    if (selectedCustomerId) setSelectedCustomerId("");
+                  }}
+                  placeholder={isKm ? "អតិថិជនទូទៅ" : "Walk-in Customer"}
+                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "លេខទូរស័ព្ទ" : "Phone"}
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="012 / 096..."
+                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none"
+                />
+              </div>
             </div>
           </div>
 
           <CambodiaLocationPicker
-            compact
             value={siteLocation}
             onChange={setSiteLocation}
             onSelectMeta={({ province, district, formatted }) => {

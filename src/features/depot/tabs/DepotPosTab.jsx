@@ -26,10 +26,12 @@ import {
   FiClock,
   FiCopy,
   FiCheck,
+  FiRotateCcw,
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
+import DepotCustomerPicker from "../components/DepotCustomerPicker";
 import DepotKhqrModal from "../modals/DepotKhqrModal";
 import DriverPickListModal from "../modals/DriverPickListModal";
 
@@ -39,9 +41,11 @@ const DepotBundlesModal = lazy(() => import("../modals/DepotBundlesModal"));
 const DepotMaterialInspectorModal = lazy(() => import("../modals/DepotMaterialInspectorModal"));
 import {
   buildContractorPriceMemory,
+  buildReorderCartLines,
   computeDepotLineItem,
   computeDepotOrderTotals,
   createCustomDepotLineItem,
+  findCustomerLastReorderableOrder,
   formatDepotDisplayName,
   formatDepotUnitLabel,
   getDepotStockHealth,
@@ -49,6 +53,7 @@ import {
   lookupContractorRememberedPrice,
   lookupDeliveryZoneFee,
   parseDepotNumber,
+  resolveCustomerPersonalDeliveryFee,
   round2,
 } from "../utils/depot";
 import {
@@ -120,6 +125,8 @@ export default function DepotPosTab({
   depotSettings = null,
   isAdmin = false,
   actorEmail = "",
+  prefillCustomer = null,
+  onPrefillConsumed,
   onReload,
   triggerToast,
 }) {
@@ -142,6 +149,7 @@ export default function DepotPosTab({
   const [needsDelivery, setNeedsDelivery] = useState(false);
   const [siteLocation, setSiteLocation] = useState("");
   const [deliveryFeeUsd, setDeliveryFeeUsd] = useState("0");
+  const [personalFeeBadge, setPersonalFeeBadge] = useState(null);
   const [discountUsd, setDiscountUsd] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState("cash"); // "cash" | "bank" | "credit"
   const [tenderedUsd, setTenderedUsd] = useState("");
@@ -515,10 +523,14 @@ export default function DepotPosTab({
     );
   };
 
-  const handleSelectCustomer = (custIdStr) => {
-    setSelectedCustomerId(custIdStr);
-    const cust = customers.find((c) => String(c.id) === String(custIdStr));
+  const handleSelectCustomer = (custOrId) => {
+    const cust =
+      custOrId && typeof custOrId === "object"
+        ? custOrId
+        : customers.find((c) => String(c.id) === String(custOrId));
     if (cust) {
+      const nextId = cust.id ? String(cust.id) : "";
+      setSelectedCustomerId(nextId);
       setCustomerName(cust.name || "");
       setCustomerPhone(cust.phone || "");
       setSiteLocation(cust.site_location || "");
@@ -529,11 +541,13 @@ export default function DepotPosTab({
           if (!line.material_id || line.is_custom) return line;
           const mat = materials.find((m) => m.id === line.material_id);
           if (!mat) return line;
-          const remembered = lookupContractorRememberedPrice(contractorPriceMemory, {
-            customerId: cust.id,
-            materialId: mat.id,
-            sectionId: line.section_id || line.unit_mode || "base",
-          });
+          const remembered = cust.id
+            ? lookupContractorRememberedPrice(contractorPriceMemory, {
+                customerId: cust.id,
+                materialId: mat.id,
+                sectionId: line.section_id || line.unit_mode || "base",
+              })
+            : null;
           const updated = computeDepotLineItem({
             material: mat,
             unitMode: line.unit_mode,
@@ -546,16 +560,77 @@ export default function DepotPosTab({
           return updated;
         }),
       );
-      if (needsDelivery && cust.site_location) {
-        const z = lookupDeliveryZoneFee(deliveryZones, { addressText: cust.site_location });
-        if (z.matchedKey !== "other") setDeliveryFeeUsd(String(z.feeUsd));
+      const personalFee = resolveCustomerPersonalDeliveryFee({
+        customer: cust,
+        orders,
+        customerId: cust.id,
+        name: cust.name,
+        phone: cust.phone,
+      });
+      if (personalFee) {
+        setDeliveryFeeUsd(String(personalFee.feeUsd));
+        setPersonalFeeBadge(personalFee);
+      } else {
+        setPersonalFeeBadge(null);
+        if (cust.site_location) {
+          const z = lookupDeliveryZoneFee(deliveryZones, { addressText: cust.site_location });
+          if (z.matchedKey !== "other") setDeliveryFeeUsd(String(z.feeUsd));
+        }
       }
     } else {
+      setSelectedCustomerId("");
       setCustomerName("");
       setCustomerPhone("");
       setSiteLocation("");
+      setPersonalFeeBadge(null);
     }
   };
+
+  const lastCustomerOrder = useMemo(
+    () =>
+      findCustomerLastReorderableOrder(orders, {
+        customerId: selectedCustomerId || null,
+        name: customerName,
+        phone: customerPhone,
+      }),
+    [orders, selectedCustomerId, customerName, customerPhone],
+  );
+
+  const handleReorderLastOrder = () => {
+    if (!lastCustomerOrder) return;
+    const lines = buildReorderCartLines(lastCustomerOrder, materials, {
+      priceTier,
+      contractorPriceMemory,
+      customerId: selectedCustomerId || null,
+    });
+    if (!lines.length) {
+      triggerToast?.(
+        isKm ? "មិនមានមុខទំនិញក្នុងវិក្កយបត្រមុនទេ!" : "No reorderable items in last order!",
+        "warning",
+      );
+      return;
+    }
+    setCart(lines);
+    setMobileView("cart");
+    triggerToast?.(
+      isKm
+        ? `បានផ្ទុកទំនិញ ${lines.length} មុខ ពីវិក្កយបត្រមុន (#${lastCustomerOrder.id}) — អាចកែចំនួន ឬគិតលុយភ្លាម!`
+        : `Loaded ${lines.length} item(s) from last order (#${lastCustomerOrder.id}) — adjust qty or checkout!`,
+      "success",
+    );
+  };
+
+  // Handle 1-tap "Quick POS" launched directly from Customers Directory
+  const selectCustRef = useRef(handleSelectCustomer);
+  selectCustRef.current = handleSelectCustomer;
+  useEffect(() => {
+    if (!prefillCustomer?.customer) return;
+    selectCustRef.current?.(prefillCustomer.customer);
+    if (prefillCustomer.customer.site_location) {
+      setNeedsDelivery(true);
+    }
+    onPrefillConsumed?.();
+  }, [prefillCustomer, onPrefillConsumed]);
 
   const updateCartLine = (idx, patch, { removeIfZero = false } = {}) => {
     setCart((prev) =>
@@ -1441,27 +1516,75 @@ export default function DepotPosTab({
             </div>
           </div>
 
-          {/* Customer Quick Select */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            <select
-              value={selectedCustomerId}
-              onChange={(e) => handleSelectCustomer(e.target.value)}
-              className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none"
-            >
-              <option value="">{isKm ? "-- អតិថិជនទូទៅ --" : "-- Walk-in Customer --"}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder={isKm ? "ឈ្មោះអតិថិជន (ជម្រើស)" : "Customer name (opt)"}
-              className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+          {/* Smart Saved & History Customer Picker */}
+          <div className="space-y-2 text-xs">
+            <DepotCustomerPicker
+              compact
+              customers={customers}
+              orders={orders}
+              selectedCustomerId={selectedCustomerId}
+              customerName={customerName}
+              customerPhone={customerPhone}
+              siteLocation={siteLocation}
+              priceTier={priceTier}
+              onSelectCustomer={(entry) => handleSelectCustomer(entry)}
+              onClearCustomer={() => handleSelectCustomer(null)}
+              onCustomerSaved={() => onReload?.(true)}
+              triggerToast={triggerToast}
             />
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => {
+                  setCustomerName(e.target.value);
+                  if (selectedCustomerId) setSelectedCustomerId("");
+                }}
+                placeholder={isKm ? "ឈ្មោះអតិថិជន (ជម្រើស)" : "Customer name (opt)"}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none"
+              />
+              <input
+                type="tel"
+                inputMode="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder={isKm ? "លេខទូរស័ព្ទ (ជម្រើស)" : "Phone (opt)"}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 outline-none"
+              />
+            </div>
+
+            {/* 1-Tap Reorder Last Order + Personal Delivery Fee Memory Indicator */}
+            {(lastCustomerOrder || personalFeeBadge) && (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25">
+                {lastCustomerOrder ? (
+                  <button
+                    type="button"
+                    onClick={handleReorderLastOrder}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-900 dark:text-amber-200 hover:underline cursor-pointer"
+                    title={
+                      isKm
+                        ? `ផ្ទុកទំនិញពីវិក្កយបត្រមុន #${lastCustomerOrder.id}`
+                        : `Load items from last order #${lastCustomerOrder.id}`
+                    }
+                  >
+                    <FiRotateCcw size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>
+                      {isKm
+                        ? `ទិញដូចលើកមុន (${lastCustomerOrder.items.length} មុខ • ${fmt(lastCustomerOrder.total_usd)})`
+                        : `Reorder Last (${lastCustomerOrder.items.length} items • ${fmt(lastCustomerOrder.total_usd)})`}
+                    </span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+                {personalFeeBadge && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                    <FiTruck size={10} />
+                    {isKm ? "ថ្លៃដឹកផ្ទាល់ខ្លួន" : "Personal Fee"}: {fmt(personalFeeBadge.feeUsd)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Cart Items */}

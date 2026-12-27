@@ -13,6 +13,19 @@ export function sanitizeInvoicePrefix(raw, fallback = "DP") {
   return cleaned.length >= 2 ? cleaned : fallback;
 }
 
+export const DEPOT_PRINT_FONT_PRESETS = [
+  { id: "compact", scale: 0.9, short: "S", labelKm: "តូច (S)", labelEn: "Small (S)" },
+  { id: "normal", scale: 1.0, short: "M", labelKm: "មធ្យម (M)", labelEn: "Standard (M)" },
+  { id: "large", scale: 1.15, short: "L", labelKm: "ធំ (L)", labelEn: "Large (L)" },
+  { id: "xlarge", scale: 1.3, short: "XL", labelKm: "ធំពិសេស (XL)", labelEn: "Extra Large (XL)" },
+];
+
+export function clampPrintFontScale(raw, fallback = 1.0) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.round(Math.min(1.4, Math.max(0.85, n)) * 100) / 100;
+}
+
 export const DEFAULT_DEPOT_SETTINGS = {
   depot_name_km: "ដេប៉ូលក់គ្រឿងសំណង់ សុខលាង",
   depot_name_en: "SOKLEANG DEPOT",
@@ -22,6 +35,7 @@ export const DEFAULT_DEPOT_SETTINGS = {
   receipt_footer: "សូមពិនិត្យទំនិញឱ្យបានត្រឹមត្រូវមុនទទួល — សូមអរគុណ!",
   invoice_prefix: "DP",
   bank_account_text: "ABA USD: 500 602 067 • KHR: 010 837 563 (ASYA KRI)",
+  print_font_scale: 1.0,
   hide_prices_on_driver_slip: true,
   show_cod_on_driver_slip: true,
   khqr: {
@@ -87,6 +101,10 @@ export function normalizeDepotSettings(raw) {
       String(src.bank_account_text ?? DEFAULT_DEPOT_SETTINGS.bank_account_text)
         .trim()
         .slice(0, 120) || DEFAULT_DEPOT_SETTINGS.bank_account_text,
+    print_font_scale: clampPrintFontScale(
+      src.print_font_scale,
+      DEFAULT_DEPOT_SETTINGS.print_font_scale,
+    ),
     hide_prices_on_driver_slip:
       src.hide_prices_on_driver_slip !== undefined
         ? Boolean(src.hide_prices_on_driver_slip)

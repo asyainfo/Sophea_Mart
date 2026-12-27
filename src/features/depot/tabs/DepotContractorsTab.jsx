@@ -18,6 +18,11 @@ import {
   FiCheckCircle,
   FiMapPin,
   FiZap,
+  FiShoppingCart,
+  FiPhoneCall,
+  FiUserPlus,
+  FiDatabase,
+  FiTruck,
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
@@ -29,8 +34,12 @@ const DepotMonthlyPackModal = lazy(() => import("../modals/DepotMonthlyPackModal
 import {
   allocateFifoPayment,
   computeContractorAccountSummary,
+  embedCustomerPersonalDeliveryFeeTag,
+  extractCustomerPersonalDeliveryFee,
+  findUnsavedHistoryCustomers,
   isDepotRefundPayment,
   round2,
+  stripCustomerPersonalDeliveryFeeTag,
 } from "../utils/depot";
 import {
   formatContractorBalanceTelegram,
@@ -51,6 +60,7 @@ const EMPTY_CUSTOMER = {
   customer_type: "contractor",
   site_location: "",
   credit_limit_usd: "0",
+  personal_delivery_fee_usd: "",
   notes: "",
 };
 
@@ -62,6 +72,8 @@ export default function DepotContractorsTab({
   isAdmin = false,
   actorEmail = "",
   onOpenCreditBook,
+  onQuickStartPos,
+  onQuickStartBooking,
   onReload,
   triggerToast,
 }) {
@@ -93,6 +105,40 @@ export default function DepotContractorsTab({
   const [sendingTgId, setSendingTgId] = useState(null);
   const [sharingPngId, setSharingPngId] = useState(null);
   const [packModalOpen, setPackModalOpen] = useState(false);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+
+  const unsavedHistoryCustomers = useMemo(
+    () => findUnsavedHistoryCustomers(customers, orders),
+    [customers, orders],
+  );
+
+  const handleSyncHistoryToDirectory = async () => {
+    if (syncingHistory || unsavedHistoryCustomers.length === 0) return;
+    setSyncingHistory(true);
+    try {
+      const res = await depotApi.syncHistoryCustomersToDirectory(unsavedHistoryCustomers);
+      if (res.error) {
+        triggerToast?.(
+          res.error.message ||
+            (isKm
+              ? "មិនអាចរក្សាទុកអតិថិជនពីប្រវត្តិបានទេ"
+              : "Failed to sync history customers"),
+          "error",
+        );
+        return;
+      }
+      const syncedCount = Number(res.savedCount ?? res.createdCount ?? 0);
+      triggerToast?.(
+        isKm
+          ? `បានរក្សាទុកអតិថិជន ${syncedCount} នាក់ពីប្រវត្តិចូលបញ្ជីអតិថិជនរួចរាល់!`
+          : `Saved ${syncedCount} customers from order history into directory!`,
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setSyncingHistory(false);
+    }
+  };
 
   const enriched = useMemo(() => {
     return customers.map((c) => ({
@@ -270,13 +316,15 @@ export default function DepotContractorsTab({
   const openEditor = (cust = null) => {
     setEditingCust(cust);
     if (cust) {
+      const savedFee = extractCustomerPersonalDeliveryFee(cust.notes);
       setForm({
         name: cust.name || "",
         phone: cust.phone || "",
         customer_type: cust.customer_type || "contractor",
         site_location: cust.site_location || "",
         credit_limit_usd: String(cust.credit_limit_usd ?? 0),
-        notes: cust.notes || "",
+        personal_delivery_fee_usd: savedFee !== null ? String(savedFee) : "",
+        notes: stripCustomerPersonalDeliveryFeeTag(cust.notes || ""),
       });
     } else {
       setForm(EMPTY_CUSTOMER);
@@ -298,7 +346,10 @@ export default function DepotContractorsTab({
         customer_type: form.customer_type,
         site_location: form.site_location.trim(),
         credit_limit_usd: Math.max(0, round2(Number(form.credit_limit_usd || 0))),
-        notes: form.notes.trim(),
+        notes: embedCustomerPersonalDeliveryFeeTag(
+          form.notes.trim(),
+          form.personal_delivery_fee_usd,
+        ),
       },
       editingCust?.id || null,
     );
@@ -373,12 +424,12 @@ export default function DepotContractorsTab({
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
             <FiUsers className="text-slate-700 dark:text-slate-300" />
-            {isKm ? "មេជាង & ការដ្ឋានសំណង់ (Directory)" : "Contractors & Construction Sites"}
+            {isKm ? "អតិថិជន & មេជាង (Customers)" : "Customers & Contractors"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isKm
-              ? "គ្រប់គ្រងឈ្មោះមេជាង ម្ចាស់ផ្ទះ លេខទូរស័ព្ទ ទីតាំងការដ្ឋាន ប្រភេទតម្លៃ និងប្រវត្តិទិញ • បំណុលរយៈពេលវែង (1–5 ឆ្នាំ) ស្ថិតនៅផ្ទាំង «បញ្ជីជំពាក់»"
-              : "Manage contractor & homeowner profiles, site addresses, price tiers & purchase volume • Manage 1–5 yr debts in Credit Book"}
+              ? "រក្សាទុកឈ្មោះ លេខទូរស័ព្ទ និងទីតាំងអតិថិជនទាំងអស់ • ចុច «លក់ (POS)» ឬ «កក់ទំនិញ» ដើម្បីចេញវិក្កយបត្រភ្លាមៗដោយមិនបាច់វាយឈ្មោះឡើងវិញ"
+              : "Store repeat customers, contractors & delivery addresses • Launch POS or Phone Booking in 1 tap without retyping details"}
           </p>
         </div>
 
@@ -396,7 +447,7 @@ export default function DepotContractorsTab({
             onClick={() => openEditor(null)}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
-            <FiPlus size={15} /> {isKm ? "បន្ថែមមេជាង / ការដ្ឋាន" : "Add Contractor / Site"}
+            <FiPlus size={15} /> {isKm ? "បន្ថែមអតិថិជន / មេជាង" : "Add Customer / Contractor"}
           </Button>
         </div>
       </div>
@@ -438,6 +489,58 @@ export default function DepotContractorsTab({
           </div>
         </div>
       </div>
+
+      {/* 1-Tap Import Unsaved Customers Found in Past Orders / Bookings / Credit History */}
+      {unsavedHistoryCustomers.length > 0 && (
+        <div className="rounded-2xl bg-amber-50/90 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1.5 min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+              <FiDatabase size={15} className="shrink-0" />
+              {isKm
+                ? `រកឃើញអតិថិជនពីប្រវត្តិលក់/ជំពាក់ចំនួន ${unsavedHistoryCustomers.length} នាក់ ដែលមិនទាន់រក្សាទុកក្នុងបញ្ជី`
+                : `Found ${unsavedHistoryCustomers.length} repeat customer(s) in order history not yet saved`}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {unsavedHistoryCustomers.slice(0, 6).map((hc) => (
+                <button
+                  key={hc.key}
+                  type="button"
+                  onClick={() => onQuickStartPos?.(hc)}
+                  title={
+                    isKm
+                      ? "ចុចដើម្បីបើក POS លក់ឱ្យអតិថិជននេះភ្លាម"
+                      : "Tap to start POS sale for this customer"
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-amber-200 dark:border-amber-500/30 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-slate-900 dark:hover:border-white transition cursor-pointer"
+                >
+                  <span>{hc.name}</span>
+                  {hc.site_location && (
+                    <span className="text-[10px] font-medium text-slate-400 truncate max-w-[120px]">
+                      • {hc.site_location}
+                    </span>
+                  )}
+                </button>
+              ))}
+              {unsavedHistoryCustomers.length > 6 && (
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                  +{unsavedHistoryCustomers.length - 6} {isKm ? "នាក់ទៀត" : "more"}
+                </span>
+              )}
+            </div>
+          </div>
+          <Button
+            small
+            loading={syncingHistory}
+            onClick={handleSyncHistoryToDirectory}
+            className="shrink-0 !bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+          >
+            <FiUserPlus size={14} />{" "}
+            {isKm
+              ? `រក្សាទុកទាំង ${unsavedHistoryCustomers.length} នាក់ចូលបញ្ជី`
+              : `Save All ${unsavedHistoryCustomers.length} to Directory`}
+          </Button>
+        </div>
+      )}
 
       {/* Search, Sort & Filter */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -493,6 +596,7 @@ export default function DepotContractorsTab({
               ? "bg-amber-500"
               : "bg-slate-900 dark:bg-white";
           const cleanTel = String(customer.phone || "").replace(/[^\d+]/g, "");
+          const personalFee = extractCustomerPersonalDeliveryFee(customer.notes);
 
           return (
             <div
@@ -553,6 +657,11 @@ export default function DepotContractorsTab({
                     {customer.site_location && (
                       <span className="inline-flex items-center gap-1">
                         <FiMapPin size={11} className="shrink-0" /> {customer.site_location}
+                      </span>
+                    )}
+                    {personalFee !== null && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold text-[10.5px]">
+                        <FiTruck size={10} /> {isKm ? "ថ្លៃដឹក" : "Deliv"}: {fmt(personalFee)}
                       </span>
                     )}
                   </div>
@@ -629,67 +738,99 @@ export default function DepotContractorsTab({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                {summary.balanceDueUsd > 0.009 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onQuickStartPos && (
+                    <Button
+                      small
+                      onClick={() => onQuickStartPos(customer)}
+                      className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+                      title={
+                        isKm
+                          ? "បើក POS លក់ឱ្យអតិថិជននេះភ្លាម (បំពេញឈ្មោះ & ទីតាំងស្វ័យប្រវត្តិ)"
+                          : "Start POS sale with this customer pre-filled"
+                      }
+                    >
+                      <FiShoppingCart size={12} /> {isKm ? "លក់ (POS)" : "Quick POS"}
+                    </Button>
+                  )}
+                  {onQuickStartBooking && (
+                    <Button
+                      small
+                      variant="secondary"
+                      onClick={() => onQuickStartBooking(customer)}
+                      title={
+                        isKm
+                          ? "បង្កើតការកក់ទំនិញឱ្យអតិថិជននេះភ្លាម"
+                          : "Start phone booking for this customer"
+                      }
+                    >
+                      <FiPhoneCall size={12} /> {isKm ? "កក់ទំនិញ" : "Book"}
+                    </Button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {summary.balanceDueUsd > 0.009 && (
+                    <Button
+                      small
+                      variant="success"
+                      onClick={() => openLedgerModal(customer, "settle")}
+                    >
+                      <FiDollarSign size={13} /> {isKm ? "បង់សងបំណុល" : "Pay Debt"}
+                    </Button>
+                  )}
                   <Button
                     small
-                    variant="success"
-                    onClick={() => openLedgerModal(customer, "settle")}
+                    variant="secondary"
+                    onClick={() => openLedgerModal(customer, "invoices")}
                   >
-                    <FiDollarSign size={13} /> {isKm ? "បង់សងបំណុល" : "Pay Debt"}
+                    <FiFileText size={13} /> {isKm ? "ប្រវត្តិគណនី" : "Ledger"} ({summary.ordersCount})
                   </Button>
-                )}
-                <Button
-                  small
-                  variant="secondary"
-                  onClick={() => openLedgerModal(customer, "invoices")}
-                >
-                  <FiFileText size={13} /> {isKm ? "ប្រវត្តិគណនី" : "Ledger"} ({summary.ordersCount})
-                </Button>
-                <Button
-                  small
-                  variant="secondary"
-                  disabled={sharingPngId === customer.id}
-                  onClick={() => handleShareStatementPng(customer, summary)}
-                  title={isKm ? "ផ្ញើរូបតារាងបំណុល + KHQR" : "Share Statement PNG + KHQR"}
-                >
-                  <FiImage size={13} /> {sharingPngId === customer.id ? "..." : "PNG"}
-                </Button>
-                <Button
-                  small
-                  variant="secondary"
-                  onClick={() =>
-                    printContractorStatement(customer, orders, summary, depotSettings)
-                  }
-                  title={isKm ? "បោះពុម្ពតារាងបំណុល A4" : "Print A4 Statement"}
-                >
-                  <FiPrinter size={13} />
-                </Button>
-                <Button
-                  small
-                  variant="secondary"
-                  loading={sendingTgId === customer.id}
-                  onClick={() => handleSendStatementTg(customer, summary)}
-                  title="Telegram"
-                >
-                  <FiSend size={13} />
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => openEditor(customer)}
-                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
-                >
-                  <FiEdit2 size={14} />
-                </button>
-                {isAdmin && (
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={sharingPngId === customer.id}
+                    onClick={() => handleShareStatementPng(customer, summary)}
+                    title={isKm ? "ផ្ញើរូបតារាងបំណុល + KHQR" : "Share Statement PNG + KHQR"}
+                  >
+                    <FiImage size={13} /> {sharingPngId === customer.id ? "..." : "PNG"}
+                  </Button>
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() =>
+                      printContractorStatement(customer, orders, summary, depotSettings)
+                    }
+                    title={isKm ? "បោះពុម្ពតារាងបំណុល A4" : "Print A4 Statement"}
+                  >
+                    <FiPrinter size={13} />
+                  </Button>
+                  <Button
+                    small
+                    variant="secondary"
+                    loading={sendingTgId === customer.id}
+                    onClick={() => handleSendStatementTg(customer, summary)}
+                    title="Telegram"
+                  >
+                    <FiSend size={13} />
+                  </Button>
                   <button
                     type="button"
-                    onClick={() => setDeletingCust(customer)}
-                    className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                    onClick={() => openEditor(customer)}
+                    className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
                   >
-                    <FiTrash2 size={14} />
+                    <FiEdit2 size={14} />
                   </button>
-                )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setDeletingCust(customer)}
+                      className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                    >
+                      <FiTrash2 size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           );
@@ -767,18 +908,38 @@ export default function DepotContractorsTab({
                 : "Customer / Site Location (Province / District / Commune / Village)"
             }
           />
-          <div>
-            <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              {isKm ? "កម្រិតជំពាក់អតិបរមា ($ 0=គ្មានកំណត់)" : "Credit Limit ($ 0 = Unlimited)"}
-            </label>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={form.credit_limit_usd}
-              onChange={(e) => setForm({ ...form, credit_limit_usd: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "កម្រិតជំពាក់អតិបរមា ($ 0=គ្មានកំណត់)" : "Credit Limit ($ 0 = Unlimited)"}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={form.credit_limit_usd}
+                onChange={(e) => setForm({ ...form, credit_limit_usd: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm
+                  ? "ថ្លៃដឹកផ្ទាល់ខ្លួន ($ ទុកទំនេរ=តាមតំបន់)"
+                  : "Personal Delivery Fee ($ blank = zone)"}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                placeholder={isKm ? "ឧ. 3.00" : "e.g. 3.00"}
+                value={form.personal_delivery_fee_usd}
+                onChange={(e) =>
+                  setForm({ ...form, personal_delivery_fee_usd: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold"
+              />
+            </div>
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">

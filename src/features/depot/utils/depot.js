@@ -3256,3 +3256,303 @@ export function extractRecentSavedLocations(customers = [], orders = [], limit =
 
   return results;
 }
+
+/**
+ * Builds a unified, deduplicated directory of ALL Depot customers by merging:
+ *  1) Saved profiles in `depot_customers`
+ *  2) Historical named customers from past invoices, quotations, phone bookings & credit book entries
+ * Sorted by most recent activity first so repeat buyers are always 1 tap away!
+ */
+export function buildUnifiedDepotCustomers(customers = [], orders = []) {
+  const normPhone = (p) => String(p || "").replace(/\D/g, "");
+  const isRealAddr = (loc) => {
+    const s = String(loc || "").trim();
+    if (!s || s.length < 3) return false;
+    if (s === "មកយកនៅដេប៉ូផ្ទាល់" || /^self.?pick/i.test(s)) return false;
+    return true;
+  };
+
+  const entries = [];
+  const byId = new Map();
+
+  for (const c of customers || []) {
+    const name = String(c?.name || "").trim();
+    if (!name || isGenericWalkInCustomerName(name)) continue;
+    const savedPersonalFee = extractCustomerPersonalDeliveryFee(c?.notes);
+    const item = {
+      key: `saved:${c.id}`,
+      id: c.id,
+      isSaved: true,
+      name,
+      phone: String(c.phone || "").trim(),
+      site_location: isRealAddr(c.site_location) ? String(c.site_location).trim() : "",
+      customer_type: c.customer_type || "retail",
+      credit_limit_usd: Number(c.credit_limit_usd || 0),
+      notes: String(c.notes || ""),
+      personalDeliveryFeeUsd: savedPersonalFee,
+      personalDeliveryFeeSource: savedPersonalFee !== null ? "saved" : null,
+      ordersCount: 0,
+      lastOrderAt: c.updated_at || c.created_at || "",
+      unpaidUsd: 0,
+    };
+    entries.push(item);
+    byId.set(Number(c.id), item);
+  }
+
+  const sortedOrders = [...(orders || [])].sort(
+    (a, b) => new Date(b?.created_at || 0) - new Date(a?.created_at || 0),
+  );
+
+  for (const o of sortedOrders) {
+    const name = String(o?.customer_name || "").trim();
+    if (!name || isGenericWalkInCustomerName(name)) continue;
+    const oPhone = String(o.customer_phone || "").trim();
+    const oPhoneNorm = normPhone(oPhone);
+    const oLoc = isRealAddr(o.site_location) ? String(o.site_location).trim() : "";
+    const isVoid = o.status === "voided";
+
+    let target =
+      (o.customer_id && byId.get(Number(o.customer_id))) ||
+      findMatchingDepotCustomer(entries, {
+        customerId: o.customer_id,
+        name,
+        phone: oPhone,
+      });
+
+    if (!target) {
+      target = {
+        key: `hist:${oPhoneNorm.length >= 7 ? oPhoneNorm : name.toLowerCase()}`,
+        id: null,
+        isSaved: false,
+        name,
+        phone: oPhone,
+        site_location: oLoc,
+        customer_type: o.price_tier === "contractor" ? "contractor" : "retail",
+        credit_limit_usd: 0,
+        notes: "",
+        personalDeliveryFeeUsd: null,
+        personalDeliveryFeeSource: null,
+        ordersCount: 0,
+        lastOrderAt: o.created_at || "",
+        unpaidUsd: 0,
+      };
+      entries.push(target);
+    } else {
+      // Enrich missing phone or village/district address from order history
+      if (!target.phone && oPhone) target.phone = oPhone;
+      if (!target.site_location && oLoc) target.site_location = oLoc;
+      if (o.created_at && (!target.lastOrderAt || o.created_at > target.lastOrderAt)) {
+        target.lastOrderAt = o.created_at;
+      }
+    }
+
+    if (!isVoid) {
+      target.ordersCount += 1;
+      const oDelivFee = round2(Number(o.delivery_fee_usd || 0));
+      if (target.personalDeliveryFeeUsd === null && oDelivFee > 0) {
+        target.personalDeliveryFeeUsd = oDelivFee;
+        target.personalDeliveryFeeSource = "history";
+      }
+      if (o.doc_type === "invoice") {
+        const rem = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+        target.unpaidUsd = round2(target.unpaidUsd + rem);
+      }
+    }
+  }
+
+  entries.sort((a, b) => {
+    // Most recently active customers with orders first, then saved profiles alphabetically
+    const aHasOrd = a.ordersCount > 0 ? 1 : 0;
+    const bHasOrd = b.ordersCount > 0 ? 1 : 0;
+    if (bHasOrd !== aHasOrd) return bHasOrd - aHasOrd;
+    const tDiff = new Date(b.lastOrderAt || 0).getTime() - new Date(a.lastOrderAt || 0).getTime();
+    if (tDiff !== 0) return tDiff;
+    if (b.ordersCount !== a.ordersCount) return b.ordersCount - a.ordersCount;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+
+  return entries;
+}
+
+export function findUnsavedHistoryCustomers(customers = [], orders = []) {
+  return buildUnifiedDepotCustomers(customers, orders).filter((c) => !c.isSaved);
+}
+
+// ============================================================================
+// PERSONAL DELIVERY FEE MEMORY & 1-TAP "REORDER LAST ORDER" HELPERS
+// ============================================================================
+
+const PERSONAL_DELIV_FEE_RE = /\[DELIV_FEE:([0-9]+(?:\.[0-9]+)?)\]/i;
+
+export function extractCustomerPersonalDeliveryFee(notes = "") {
+  const m = String(notes || "").match(PERSONAL_DELIV_FEE_RE);
+  if (!m) return null;
+  const val = Number(m[1]);
+  return Number.isFinite(val) && val >= 0 ? round2(val) : null;
+}
+
+export function stripCustomerPersonalDeliveryFeeTag(notes = "") {
+  return String(notes || "")
+    .replace(PERSONAL_DELIV_FEE_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function embedCustomerPersonalDeliveryFeeTag(notes = "", feeUsd = null) {
+  const clean = stripCustomerPersonalDeliveryFeeTag(notes);
+  if (feeUsd === null || feeUsd === undefined || String(feeUsd).trim() === "") {
+    return clean;
+  }
+  const num = Number(feeUsd);
+  if (!Number.isFinite(num) || num < 0) return clean;
+  const tag = `[DELIV_FEE:${round2(num)}]`;
+  return clean ? `${clean} ${tag}` : tag;
+}
+
+function doesOrderMatchDepotCustomer(order, { customerId = null, name = "", phone = "" } = {}) {
+  if (!order) return false;
+  if (customerId && order.customer_id && String(order.customer_id) === String(customerId)) {
+    return true;
+  }
+  const normPhone = (p) => String(p || "").replace(/\D/g, "");
+  const targetPhone = normPhone(phone);
+  const oPhone = normPhone(order.customer_phone);
+  if (targetPhone.length >= 7 && oPhone.length >= 7 && targetPhone === oPhone) {
+    return true;
+  }
+  const targetName = String(name || "").trim().toLowerCase();
+  const oName = String(order.customer_name || "").trim().toLowerCase();
+  if (targetName && !isGenericWalkInCustomerName(targetName) && oName === targetName) {
+    if (targetPhone.length >= 7 && oPhone.length >= 7 && targetPhone !== oPhone) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a customer's personal delivery fee memory:
+ *  1) Explicit saved fee on customer profile (`[DELIV_FEE:X]` in `notes`)
+ *  2) Automatic memory from their most recent non-voided delivery order (`delivery_fee_usd > 0`)
+ */
+export function resolveCustomerPersonalDeliveryFee({
+  customer = null,
+  orders = [],
+  customerId = null,
+  name = "",
+  phone = "",
+} = {}) {
+  const savedFromNotes = extractCustomerPersonalDeliveryFee(customer?.notes);
+  if (savedFromNotes !== null) {
+    return { feeUsd: savedFromNotes, source: "saved" };
+  }
+  if (
+    customer &&
+    customer.personalDeliveryFeeUsd !== null &&
+    customer.personalDeliveryFeeUsd !== undefined &&
+    Number.isFinite(Number(customer.personalDeliveryFeeUsd))
+  ) {
+    return {
+      feeUsd: round2(Number(customer.personalDeliveryFeeUsd)),
+      source: customer.personalDeliveryFeeSource || "saved",
+    };
+  }
+  const cid = customerId ?? customer?.id ?? null;
+  const cname = name || customer?.name || "";
+  const cphone = phone || customer?.phone || "";
+  if (!cid && (!cname || isGenericWalkInCustomerName(cname)) && String(cphone).replace(/\D/g, "").length < 7) {
+    return null;
+  }
+  const sorted = [...(orders || [])].sort(
+    (a, b) => new Date(b?.created_at || 0) - new Date(a?.created_at || 0),
+  );
+  for (const o of sorted) {
+    if (o.status === "voided" || isLegacyCreditOrder(o)) continue;
+    const fee = round2(Number(o.delivery_fee_usd || 0));
+    if (fee <= 0) continue;
+    if (doesOrderMatchDepotCustomer(o, { customerId: cid, name: cname, phone: cphone })) {
+      return { feeUsd: fee, source: "history", orderId: o.id };
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds the most recent non-voided order/booking with real items for a repeat customer
+ * to power 1-tap "Reorder Last Order" inside Depot POS & Phone Bookings.
+ */
+export function findCustomerLastReorderableOrder(
+  orders = [],
+  { customerId = null, name = "", phone = "", excludeOrderId = "" } = {},
+) {
+  const cleanName = String(name || "").trim();
+  const cleanPhone = String(phone || "").replace(/\D/g, "");
+  if (!customerId && (!cleanName || isGenericWalkInCustomerName(cleanName)) && cleanPhone.length < 7) {
+    return null;
+  }
+  const sorted = [...(orders || [])].sort(
+    (a, b) => new Date(b?.created_at || 0) - new Date(a?.created_at || 0),
+  );
+  for (const o of sorted) {
+    if (!o || o.status === "voided" || isLegacyCreditOrder(o)) continue;
+    if (excludeOrderId && o.id === excludeOrderId) continue;
+    const items = Array.isArray(o.items) ? o.items : [];
+    if (items.length === 0 || items.every((it) => it?.is_legacy_credit)) continue;
+    if (doesOrderMatchDepotCustomer(o, { customerId, name: cleanName, phone })) {
+      return o;
+    }
+  }
+  return null;
+}
+
+/**
+ * Converts a customer's previous order items into fresh cart lines using current catalog prices
+ * (plus any contractor remembered rate) while preserving custom/one-off items seamlessly.
+ */
+export function buildReorderCartLines(
+  lastOrder,
+  materials = [],
+  { priceTier = "retail", contractorPriceMemory = null, customerId = null } = {},
+) {
+  const rawItems = Array.isArray(lastOrder?.items) ? lastOrder.items : [];
+  const matMap = new Map((materials || []).map((m) => [m.id, m]));
+  const result = [];
+
+  for (const line of rawItems) {
+    if (!line || line.is_legacy_credit) continue;
+    const qty = Math.max(0.01, round2(parseDepotNumber(line.qty_ordered, 1)));
+    const mat = line.material_id ? matMap.get(line.material_id) : null;
+    if (mat && mat.is_active !== false && !line.is_custom) {
+      const secId = line.section_id || line.unit_mode || "base";
+      const remembered =
+        customerId && contractorPriceMemory
+          ? lookupContractorRememberedPrice(contractorPriceMemory, {
+              customerId,
+              materialId: mat.id,
+              sectionId: secId,
+            })
+          : null;
+      const fresh = computeDepotLineItem({
+        material: mat,
+        unitMode: line.unit_mode || secId,
+        sectionId: secId,
+        qty,
+        priceTier,
+        customUnitPrice: remembered ? remembered.priceUsd : null,
+      });
+      if (remembered) fresh.remembered_rate = remembered.priceUsd;
+      result.push(fresh);
+    } else if (String(line.name || "").trim()) {
+      result.push(
+        createCustomDepotLineItem({
+          name: line.name,
+          unit: line.sale_unit || line.base_unit || "ដុំ",
+          qty,
+          priceUsd: Number(line.unit_price_usd || 0),
+        }),
+      );
+    }
+  }
+  return result;
+}

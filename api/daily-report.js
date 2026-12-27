@@ -54,6 +54,40 @@ function toCambodiaDateKey(dateInput) {
   });
 }
 
+function escHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function sendTelegramHtml(botToken, chatId, text) {
+  const post = async (useHtml) => {
+    const payload = {
+      chat_id: chatId,
+      text,
+      disable_web_page_preview: true,
+      ...(useHtml ? { parse_mode: "HTML" } : {}),
+    };
+    const r = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok && Boolean(data?.ok), data };
+  };
+
+  const first = await post(true);
+  if (first.ok) return first;
+  const desc = String(first.data?.description || "").toLowerCase();
+  if (desc.includes("can't parse entities") || desc.includes("parse entities")) {
+    return post(false);
+  }
+  return first;
+}
+
 async function authorizeRequest(req, supabaseUrl, supabaseAnonKey) {
   const authHeader = req.headers?.authorization || "";
   if (!authHeader.startsWith("Bearer ")) {
@@ -159,11 +193,17 @@ async function fetchSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }
 async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }) {
   try {
     const headers = { apikey: apiKey, Authorization: `Bearer ${bearer}` };
-    const [ordRes, payRes, delRes, matRes, expRes] = await Promise.all([
+    const orderCols =
+      "id,doc_type,status,customer_name,customer_phone,items,total_usd,paid_usd,delivery_status,notes,created_at";
+    const [ordRes, openOrdRes, payRes, delRes, matRes, expRes] = await Promise.all([
       fetch(
-        `${supabaseUrl}/rest/v1/depot_orders?select=id,doc_type,status,customer_name,customer_phone,items,total_usd,paid_usd,delivery_status,notes,created_at&order=created_at.desc&limit=1000`,
+        `${supabaseUrl}/rest/v1/depot_orders?select=${orderCols}&order=created_at.desc&limit=1000`,
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
       ),
+      fetch(
+        `${supabaseUrl}/rest/v1/depot_orders?select=${orderCols}&status=in.(confirmed,quoted)&order=created_at.desc&limit=1000`,
+        { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
+      ).catch(() => null),
       fetch(
         `${supabaseUrl}/rest/v1/depot_payments?select=amount_usd,payment_method,reference_note,created_at&order=created_at.desc&limit=500`,
         { headers, signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined },
@@ -184,7 +224,13 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
 
     if (!ordRes.ok || !matRes.ok) return null;
 
-    const orders = await ordRes.json();
+    const recentOrders = await ordRes.json();
+    const openOrders = openOrdRes && openOrdRes.ok ? await openOrdRes.json() : [];
+    const orderMap = new Map();
+    for (const o of [...(recentOrders || []), ...(openOrders || [])]) {
+      if (o?.id && !orderMap.has(o.id)) orderMap.set(o.id, o);
+    }
+    const orders = Array.from(orderMap.values());
     const payments = payRes.ok ? await payRes.json() : [];
     const deliveries = delRes.ok ? await delRes.json() : [];
     const materials = await matRes.json();
@@ -436,22 +482,10 @@ async function handler(req, res) {
       );
     }
 
-    const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: lines.join("\n"),
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      }),
-      signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
-    });
-
-    const tgData = await tgRes.json();
-    if (!tgRes.ok || !tgData?.ok) {
+    const tgResult = await sendTelegramHtml(botToken, chatId, lines.join("\n"));
+    if (!tgResult.ok) {
       return res.status(400).json({
-        error: tgData?.description || "Telegram delivery failed",
+        error: tgResult.data?.description || "Telegram delivery failed",
       });
     }
 
@@ -516,8 +550,10 @@ async function handler(req, res) {
         for (const bk of depotSummary.urgentBookingsList || []) {
           const modeLabel = bk.fulfillment === "delivery" ? "ដឹក" : "យក";
           const tag = bk.isOverdue ? "[ហួសម៉ោង]" : "[ថ្ងៃនេះ]";
+          const safeName = escHtml(bk.customerName || "អតិថិជន");
+          const safePhone = bk.customerPhone ? ` (${escHtml(bk.customerPhone)})` : "";
           depotLines.push(
-            `  • ${tag} ${bk.customerName}${bk.customerPhone ? ` (${bk.customerPhone})` : ""} — [${modeLabel}] $${Number(bk.totalUsd || 0).toFixed(2)}`,
+            `  • ${tag} ${safeName}${safePhone} — [${modeLabel}] $${Number(bk.totalUsd || 0).toFixed(2)}`,
           );
         }
       }
@@ -525,17 +561,7 @@ async function handler(req, res) {
         `----------------------------------------`,
         `📊 <b>សរុបប្រាក់ចូលទាំង ២ ហាងថ្ងៃនេះ (ម៉ាត + ដេប៉ូ)៖ $${combinedTodayUsd.toFixed(2)}</b>`,
       );
-      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: depotLines.join("\n"),
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
-      }).catch(() => {});
+      await sendTelegramHtml(botToken, chatId, depotLines.join("\n")).catch(() => {});
     }
 
     return res.status(200).json({ ok: true, summary, depotSummary });
