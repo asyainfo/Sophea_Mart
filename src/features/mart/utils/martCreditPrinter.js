@@ -126,6 +126,7 @@ export async function buildMartQrCanvas(khqrCfg, { amountUsd, billNumber, custom
     khrAccountInformation: cfg.khr_account_information || "",
     acquiringBank: cfg.acquiring_bank || "",
     rawKhqrString: cfg.raw_khqr_string || "",
+    qrMode: cfg.qr_mode || "",
     amount: round2(amountUsd),
     currency: "USD",
     billNumber: billNumber || "",

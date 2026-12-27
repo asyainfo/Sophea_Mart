@@ -33,6 +33,7 @@ import Modal from "../../../shared/components/ui/Modal";
 import ConfirmModal from "../../../shared/components/ui/ConfirmModal";
 import CambodiaLocationPicker from "../components/CambodiaLocationPicker";
 import DepotKhqrModal from "../modals/DepotKhqrModal";
+import DepotDebtAgreementModal from "../modals/DepotDebtAgreementModal";
 import {
   allocateFifoPayment,
   buildDepotCreditBook,
@@ -52,7 +53,6 @@ import {
   formatKhmerCreditReminderText,
   printDepotCreditPaymentReceipt,
   printDepotCreditPaymentReceiptBluetooth,
-  printDepotDebtAgreement,
   printDepotRunningCreditLedger,
   shareOrDownloadContractorStatementImage,
   shareOrDownloadCreditPaymentReceiptImage,
@@ -127,6 +127,7 @@ export default function DepotCreditBookTab({
   depotSettings = null,
   isAdmin = false,
   actorEmail = "",
+  onSettingsUpdated,
   onReload,
   triggerToast,
 }) {
@@ -170,6 +171,7 @@ export default function DepotCreditBookTab({
   const [payInterestOverride, setPayInterestOverride] = useState("0");
   const [payBusy, setPayBusy] = useState(false);
   const [khqrOpen, setKhqrOpen] = useState(false);
+  const [agreementEditorAccount, setAgreementEditorAccount] = useState(null);
 
   // Promise Date, Cambodian Credit Period, Grace Period, National ID, Flexible Per-Customer Interest & Guarantor
   const [termDueDate, setTermDueDate] = useState("");
@@ -1380,8 +1382,8 @@ export default function DepotCreditBookTab({
                 <Button
                   small
                   variant="secondary"
-                  onClick={() => printDepotDebtAgreement(acc, depotSettings)}
-                  title={isKm ? "បោះពុម្ពលិខិតទទួលស្គាល់បំណុល (ស្នាមមេដៃ)" : "Print Debt Agreement"}
+                  onClick={() => setAgreementEditorAccount(acc)}
+                  title={isKm ? "កែប្រការ & បោះពុម្ពលិខិតទទួលស្គាល់បំណុល (១ ទំព័រ A4)" : "Edit Rules & Print 1-Page Debt Agreement"}
                 >
                   <FiFileText size={13} /> {isKm ? "លិខិតបំណុល" : "Agreement"}
                 </Button>
@@ -2788,10 +2790,10 @@ export default function DepotCreditBookTab({
                   </Button>
                   <Button
                     variant="secondary"
-                    onClick={() => printDepotDebtAgreement(activeAccount, depotSettings)}
+                    onClick={() => setAgreementEditorAccount(activeAccount)}
                   >
                     <FiFileText size={14} />{" "}
-                    {isKm ? "បោះពុម្ពលិខិតទទួលស្គាល់បំណុល (ស្នាមមេដៃ)" : "Print Debt Agreement (Thumbprint)"}
+                    {isKm ? "កែប្រការ & បោះពុម្ពលិខិតបំណុល (១ ទំព័រ)" : "Edit Rules & Print Agreement"}
                   </Button>
                   <Button
                     variant="secondary"
@@ -3088,6 +3090,17 @@ export default function DepotCreditBookTab({
           </div>
         )}
       </Modal>
+
+      {/* Editable Rules & 1-Page A4 Debt Agreement Editor Modal */}
+      <DepotDebtAgreementModal
+        open={Boolean(agreementEditorAccount)}
+        onClose={() => setAgreementEditorAccount(null)}
+        account={agreementEditorAccount}
+        depotSettings={depotSettings}
+        actorEmail={actorEmail}
+        onSettingsUpdated={onSettingsUpdated}
+        triggerToast={triggerToast}
+      />
 
       {/* Full-Screen Proof Photo Lightbox */}
       {lightboxPhoto && (

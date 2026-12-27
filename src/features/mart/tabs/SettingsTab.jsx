@@ -298,6 +298,7 @@ export default function SettingsTab({
     khrAccountInformation: khqrDraft.khr_account_information,
     acquiringBank: khqrDraft.acquiring_bank,
     rawKhqrString: khqrDraft.raw_khqr_string,
+    qrMode: khqrDraft.qr_mode,
     amount: khqrPreviewCurrency === "KHR" ? previewKhrAmt : 1.0,
     currency: khqrPreviewCurrency,
     billNumber: "TEST-01",
@@ -926,6 +927,39 @@ export default function SettingsTab({
                   className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none"
                 />
               )}
+            </div>
+
+            {/* Scan Compatibility Mode: Exact Bank QR (100% ABA Scan) vs Dynamic Auto-Amount */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px]">
+              <span className="font-bold text-slate-600 dark:text-slate-300">
+                {isKm ? "របៀបបង្ហាញ QR៖" : "QR Mode:"}
+              </span>
+              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 font-extrabold">
+                {[
+                  {
+                    id: "verified_bank_qr",
+                    label: isKm ? "QR ធនាគារពិត (ស្កេនបាន 100%)" : "Exact Bank QR (100% Scan)",
+                  },
+                  {
+                    id: "dynamic_amount",
+                    label: isKm ? "KHQR តម្លៃស្វ័យប្រវត្តិ" : "Auto-Amount Dynamic",
+                  },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={m.id === "verified_bank_qr" && !khqrDraft.raw_khqr_string}
+                    onClick={() => setKhqrDraft((d) => ({ ...d, qr_mode: m.id }))}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition disabled:opacity-40 ${
+                      (khqrDraft.qr_mode || "verified_bank_qr") === m.id
+                        ? "bg-blue-600 text-white"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {khqrDraft.bakong_account_id && (

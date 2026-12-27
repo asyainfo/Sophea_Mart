@@ -3854,8 +3854,18 @@ test("Real ABA dual-currency KHQR default, exact-amount EMVCo verification & API
   });
   assert.equal(customBank.bakong_account_id, "sokleang_new@aclb");
   assert.equal(customBank.merchant_name, "SOKLEANG NEW");
-  assert.equal(getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "USD").subtitle, "ABA Bank • 500 602 067");
-  assert.equal(getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "KHR").subtitle, "ABA Bank • 010 837 563");
+  assert.equal(
+    getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "USD").subtitle,
+    "ABA Bank • USD: 500 602 067 • KHR: 010 837 563",
+  );
+  assert.equal(
+    getCustomerKhqrPresentation({ ...DEFAULT_REAL_ABA_KHQR, qr_mode: "dynamic_amount" }, "ASYA KRI", "USD").subtitle,
+    "ABA Bank • 500 602 067",
+  );
+  assert.equal(
+    getCustomerKhqrPresentation({ ...DEFAULT_REAL_ABA_KHQR, qr_mode: "dynamic_amount" }, "ASYA KRI", "KHR").subtitle,
+    "ABA Bank • 010 837 563",
+  );
 
   // 5. Security hardening: Origin allowlist, rate limiter, JWT check, progressive lockout & Zero-Anon SQL
   assert.equal(apiSec.isAllowedRequestOrigin({ headers: { origin: "https://sopheamart.store", host: "sopheamart.store" } }), true);
@@ -4106,4 +4116,104 @@ test("Pre-deploy audit fixes: 18-table self-contained RLS, QR/debt photo shield,
   assert.ok(depotSetSrc.includes("onDataCleaned={() => onReload?.(true)}"));
   assert.ok(depotSetSrc.includes("khqrPreviewCurrency") && martSetSrc.includes("khqrPreviewCurrency"));
   assert.equal(/\p{Extended_Pictographic}/u.test(depotSetSrc), false);
+});
+
+test("Real ABA bank QR verbatim mode + Tag 40 preservation, clean 1-page A4 Debt Agreement & editable rules modal", async () => {
+  const {
+    DEFAULT_REAL_ABA_KHQR,
+    DEFAULT_REAL_ABA_KHQR_STRING,
+    buildDynamicKhqr,
+    isValidEmvKhqrString,
+    resolveEffectiveQrMode,
+    getCustomerKhqrPresentation,
+  } = await import("../src/shared/utils/khqr.js");
+  const { normalizeDepotSettings } = await import("../src/features/depot/utils/depotSettings.js");
+  const {
+    buildDefaultDebtAgreementRules,
+    KHMER_AGREEMENT_RULE_PRESETS,
+    toKhmerNumber,
+  } = await import("../src/features/depot/utils/printer/creditBook.js");
+  const { BakongKHQR } = await import("bakong-khqr");
+
+  // 1. Default ABA personal Dual QR outputs the EXACT verbatim bank-issued EMVCo payload (100% ABA Mobile scannable!)
+  assert.equal(isValidEmvKhqrString(DEFAULT_REAL_ABA_KHQR_STRING), true);
+  assert.equal(resolveEffectiveQrMode(DEFAULT_REAL_ABA_KHQR), "verified_bank_qr");
+  const exactRes = buildDynamicKhqr({
+    bakongAccountID: DEFAULT_REAL_ABA_KHQR.bakong_account_id,
+    merchantName: DEFAULT_REAL_ABA_KHQR.merchant_name,
+    rawKhqrString: DEFAULT_REAL_ABA_KHQR.raw_khqr_string,
+    qrMode: DEFAULT_REAL_ABA_KHQR.qr_mode,
+    amount: 0.5,
+    currency: "USD",
+  });
+  assert.equal(exactRes.error, null);
+  assert.equal(exactRes.isExactBankQr, true);
+  assert.equal(exactRes.qr, DEFAULT_REAL_ABA_KHQR_STRING);
+  assert.equal(BakongKHQR.verify(exactRes.qr).isValid, true);
+
+  // 2. When dynamic_amount mode is chosen with an ABA source QR, proprietary Tag 40 (abaP2P) is preserved!
+  const dynTag40Res = buildDynamicKhqr({
+    bakongAccountID: DEFAULT_REAL_ABA_KHQR.bakong_account_id,
+    merchantName: DEFAULT_REAL_ABA_KHQR.merchant_name,
+    usdAccountInformation: DEFAULT_REAL_ABA_KHQR.usd_account_information,
+    khrAccountInformation: DEFAULT_REAL_ABA_KHQR.khr_account_information,
+    acquiringBank: DEFAULT_REAL_ABA_KHQR.acquiring_bank,
+    rawKhqrString: DEFAULT_REAL_ABA_KHQR.raw_khqr_string,
+    qrMode: "dynamic_amount",
+    amount: 12.5,
+    currency: "USD",
+  });
+  assert.equal(dynTag40Res.error, null);
+  assert.equal(dynTag40Res.isExactBankQr, false);
+  assert.ok(dynTag40Res.qr.includes("0006abaP2P011265810F61831C"));
+  assert.equal(BakongKHQR.verify(dynTag40Res.qr).isValid, true);
+
+  // Dual accounts displayed cleanly below exact bank QR
+  const pres = getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "USD");
+  assert.equal(pres.isExactBankQr, true);
+  assert.ok(pres.dualAccountsLabel.includes("500 602 067") && pres.dualAccountsLabel.includes("010 837 563"));
+
+  // 3. Clean 1-Page A4 Debt Agreement (zero dashed ornament, zero forced 297mm 2-page spill!)
+  const creditPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/creditBook.js"),
+    "utf8",
+  );
+  assert.equal(creditPrinterSrc.includes("❖ ━━━━━━ ❖"), false, "Top dashed ornament must be removed");
+  assert.equal(creditPrinterSrc.includes("min-height: 297mm"), false, "Must not force 297mm min-height causing Page 2 spill");
+  assert.equal(creditPrinterSrc.includes("min-height: 268mm"), false, "Must not force 268mm inner border height");
+
+  // 4. Editable Debt Agreement Rules + Saved Depot Default Template
+  assert.equal(toKhmerNumber(5), "៥");
+  assert.ok(KHMER_AGREEMENT_RULE_PRESETS.length >= 3);
+  const stdRules = buildDefaultDebtAgreementRules({
+    name: "ជាង ហា",
+    balanceDueUsd: 2100,
+    accruedInterestUsd: 798,
+    totalPayableWithInterestUsd: 2898,
+    interestMode: "percent",
+    interestRateMonthly: 2.5,
+  });
+  assert.equal(stdRules.length, 4);
+  assert.ok(stdRules[0].body.includes("ជាង ហា") && stdRules[0].body.includes("$2898.00"));
+
+  const normWithRules = normalizeDepotSettings({
+    debt_agreement_rules: [
+      { id: "r1", title: "ប្រការ ១ (ពិសេស)", body: "កូនបំណុល {{customer_name}} ជំពាក់ {{total_usd}}" },
+    ],
+  });
+  assert.equal(normWithRules.debt_agreement_rules.length, 1);
+  const hydrated = buildDefaultDebtAgreementRules(
+    { name: "ពូ សុខ", balanceDueUsd: 150 },
+    normWithRules,
+  );
+  assert.equal(hydrated.length, 1);
+  assert.ok(hydrated[0].body.includes("ពូ សុខ") && hydrated[0].body.includes("$150.00"));
+
+  // 5. DepotDebtAgreementModal is clean & emoji-free and wired into Credit Book
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/modals/DepotDebtAgreementModal.jsx"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(modalSrc), false);
+  assert.ok(modalSrc.includes("handleAddBlankRule") && modalSrc.includes("handleSaveAsDefaultTemplate"));
 });

@@ -1032,6 +1032,7 @@ export default function PosCashierTab({
         khrAccountInformation: khqrCfg.khr_account_information,
         acquiringBank: khqrCfg.acquiring_bank,
         rawKhqrString: khqrCfg.raw_khqr_string,
+        qrMode: khqrCfg.qr_mode || "",
         amount: qrCurrency === "KHR" ? totals.totalKhr : totals.totalUsd,
         currency: qrCurrency,
         storeLabel: khqrCfg.store_label || "Sophea Mart",

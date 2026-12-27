@@ -7,6 +7,7 @@ export const DEFAULT_REAL_ABA_KHQR_STRING =
 export const DEFAULT_REAL_ABA_KHQR = {
   bakong_account_id: "abaakhppxxx@abaa",
   account_type: "individual", // "individual" | "merchant"
+  qr_mode: "verified_bank_qr", // "verified_bank_qr" (100% unmodified bank QR) | "dynamic_amount" (exact-amount EMVCo)
   merchant_name: "ASYA KRI",
   merchant_city: "Phnom Penh",
   merchant_id: "",
@@ -18,6 +19,37 @@ export const DEFAULT_REAL_ABA_KHQR = {
   store_label: "Sophea Mart",
   auto_verify_payment: false,
 };
+
+export function isValidEmvKhqrString(qrText) {
+  const s = String(qrText || "").trim();
+  if (!s.startsWith("0002") || s.length < 32) return false;
+  if (!/6304[0-9A-Fa-f]{4}$/.test(s)) return false;
+  const expected = computeCrc16Ccitt(s.slice(0, -4));
+  return expected === s.slice(-4).toUpperCase();
+}
+
+export function resolveEffectiveQrMode(cfg = {}) {
+  const raw = String(cfg?.raw_khqr_string || cfg?.rawKhqrString || "").trim();
+  const hasValidRaw = isValidEmvKhqrString(raw);
+  const explicit = String(cfg?.qr_mode || cfg?.qrMode || "").trim();
+  if (explicit === "verified_bank_qr" && hasValidRaw) return "verified_bank_qr";
+  if (explicit === "dynamic_amount") return "dynamic_amount";
+
+  const bakongId = String(cfg?.bakong_account_id || cfg?.bakongAccountID || "")
+    .trim()
+    .toLowerCase();
+  const acctType = String(cfg?.account_type || cfg?.accountType || "individual");
+  // Personal ABA Bank QRs (abaakhppxxx@abaa / abaP2P) must emit the exact bank-issued payload
+  // so ABA Mobile & all Cambodian banks scan 100% without rejecting unsigned Tag 99 dynamic QRs.
+  if (
+    hasValidRaw &&
+    acctType !== "merchant" &&
+    (bakongId === "abaakhppxxx@abaa" || raw.includes("abaP2P"))
+  ) {
+    return "verified_bank_qr";
+  }
+  return "dynamic_amount";
+}
 
 /**
  * Strips non-ASCII characters (EMVCo primary tags 29/30/59/60/62 must use printable ASCII 0x20-0x7E
@@ -165,9 +197,17 @@ export function healKhqrConfigWithDefault(cfg = null, fallbackStoreLabel = "Soph
     rawQr = rawQr || DEFAULT_REAL_ABA_KHQR_STRING;
   }
 
+  const explicitMode =
+    cfg.qr_mode === "verified_bank_qr" || cfg.qr_mode === "dynamic_amount"
+      ? cfg.qr_mode
+      : isDefaultAbaAccount || (rawQr && rawQr.includes("abaP2P") && cfg.account_type !== "merchant")
+        ? "verified_bank_qr"
+        : "dynamic_amount";
+
   return {
     bakong_account_id: rawId.slice(0, 64),
     account_type: cfg.account_type === "merchant" ? "merchant" : "individual",
+    qr_mode: explicitMode,
     merchant_name: sanitizeKhqrAscii(rawName || base.merchant_name, 25) || base.merchant_name,
     merchant_city:
       sanitizeKhqrAscii(cfg.merchant_city || base.merchant_city, 15) || base.merchant_city,
@@ -201,6 +241,7 @@ export function buildDynamicKhqr({
   khrAccountInformation = "",
   acquiringBank = "",
   rawKhqrString = "",
+  qrMode = "",
   amount = 0,
   currency = "USD",
   billNumber = "",
@@ -213,7 +254,21 @@ export function buildDynamicKhqr({
 } = {}) {
   const acctId = sanitizeKhqrAscii(bakongAccountID, 32);
   if (!acctId || !acctId.includes("@")) {
-    return { qr: "", error: "Valid Bakong Account ID is required (e.g. name@aba)" };
+    return { qr: "", error: "Valid Bakong Account ID is required (e.g. name@aba)", isExactBankQr: false };
+  }
+
+  // Exact Bank-Issued QR Mode: returns the 100% unmodified EMVCo payload directly from the
+  // owner's real bank QR photo (e.g. ABA Dual QR with Tag 40 abaP2P), guaranteeing 100%
+  // real-bank scan acceptance in ABA Mobile, ACLEDA, Wing, Canadia & Bakong!
+  const effectiveMode = resolveEffectiveQrMode({
+    bakongAccountID: acctId,
+    accountType,
+    rawKhqrString,
+    qrMode,
+  });
+  const trimmedRaw = String(rawKhqrString || "").trim();
+  if (effectiveMode === "verified_bank_qr" && isValidEmvKhqrString(trimmedRaw)) {
+    return { qr: trimmedRaw, error: null, isExactBankQr: true };
   }
 
   const safeName = sanitizeKhqrAscii(merchantName, 25) || "ASYA KRI";
@@ -253,6 +308,14 @@ export function buildDynamicKhqr({
       sub += encodeTag("02", safeBank);
     }
     payload += encodeTag("29", sub);
+  }
+
+  // Preserve ABA proprietary Tag 40 (abaP2P) if present on the source bank QR
+  if (trimmedRaw && trimmedRaw.startsWith("0002")) {
+    const srcRoot = parseTlvMap(trimmedRaw);
+    if (srcRoot["40"] && accountType !== "merchant") {
+      payload += encodeTag("40", srcRoot["40"]);
+    }
   }
 
   // Tag 52: Merchant Category Code (5999 = Miscellaneous / Retail & Depot)
@@ -301,7 +364,7 @@ export function buildDynamicKhqr({
   // Tag 63: CRC placeholder ("6304") + 4-char CRC-16/CCITT-FALSE
   const crcInput = `${payload}6304`;
   const crc = computeCrc16Ccitt(crcInput);
-  return { qr: `${crcInput}${crc}`, error: null };
+  return { qr: `${crcInput}${crc}`, error: null, isExactBankQr: false };
 }
 
 /**
@@ -341,10 +404,17 @@ export function parseKhqrString(qrText) {
   const usdAccountInfo = usdFrom40 || (isSingleUsd ? tag29Account : "");
   const primaryAccountInfo = usdAccountInfo || tag29Account || khrAccountInfo;
 
+  const detectedQrMode =
+    !isMerchant &&
+    (bakongAccountId.toLowerCase() === "abaakhppxxx@abaa" || raw.includes("abaP2P"))
+      ? "verified_bank_qr"
+      : "dynamic_amount";
+
   return {
     data: {
       bakong_account_id: bakongAccountId,
       account_type: isMerchant ? "merchant" : "individual",
+      qr_mode: detectedQrMode,
       merchant_id: isMerchant ? String(sub["01"] || "").trim() : "",
       account_information: !isMerchant ? primaryAccountInfo : "",
       usd_account_information: !isMerchant ? usdAccountInfo : "",
@@ -418,10 +488,18 @@ export function getCustomerKhqrPresentation(
   const accountNumber = formatAccountDigits(activeAcct);
   const usdAccountNumber = formatAccountDigits(khqrCfg?.usd_account_information || "");
   const khrAccountNumber = formatAccountDigits(khqrCfg?.khr_account_information || "");
+  const isExactBankQr = resolveEffectiveQrMode(khqrCfg) === "verified_bank_qr";
+  const dualAccountsLabel =
+    usdAccountNumber && khrAccountNumber
+      ? `USD: ${usdAccountNumber} • KHR: ${khrAccountNumber}`
+      : "";
 
-  const subtitle = accountNumber
-    ? `${bankLabel} • ${accountNumber}`
-    : `${bankLabel} • Bakong KHQR`;
+  const subtitle =
+    isExactBankQr && dualAccountsLabel
+      ? `${bankLabel} • ${dualAccountsLabel}`
+      : accountNumber
+        ? `${bankLabel} • ${accountNumber}`
+        : `${bankLabel} • Bakong KHQR`;
 
   return {
     merchantName,
@@ -429,6 +507,8 @@ export function getCustomerKhqrPresentation(
     accountNumber,
     usdAccountNumber,
     khrAccountNumber,
+    dualAccountsLabel,
+    isExactBankQr,
     subtitle,
   };
 }

@@ -317,6 +317,7 @@ export default function DepotWorkspace({
           depotSettings={state.depotSettings}
           isAdmin={isAdmin}
           actorEmail={actorEmail}
+          onSettingsUpdated={handleSettingsUpdated}
           onReload={loadDepotData}
           triggerToast={triggerToast}
         />

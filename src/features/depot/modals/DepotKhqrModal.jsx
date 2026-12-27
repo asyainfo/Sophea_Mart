@@ -76,6 +76,7 @@ export default function DepotKhqrModal({
       khrAccountInformation: khqrConfig.khr_account_information || "",
       acquiringBank: khqrConfig.acquiring_bank || "",
       rawKhqrString: khqrConfig.raw_khqr_string || "",
+      qrMode: khqrConfig.qr_mode || "",
       amount: currency === "KHR" ? cleanKhr : cleanUsd,
       currency,
       billNumber: billNumber || `DP-${Date.now().toString().slice(-6)}`,

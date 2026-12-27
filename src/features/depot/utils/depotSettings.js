@@ -30,6 +30,7 @@ export const DEFAULT_DEPOT_SETTINGS = {
     static_qr_image: "",
   },
   drivers: [],
+  debt_agreement_rules: [],
 };
 
 export function normalizeDepotSettings(raw) {
@@ -49,6 +50,15 @@ export function normalizeDepotSettings(raw) {
         .trim()
         .replace(/^@/, "")
         .slice(0, 40),
+    }));
+
+  const cleanAgreementRules = (Array.isArray(src.debt_agreement_rules) ? src.debt_agreement_rules : [])
+    .filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
+    .slice(0, 12)
+    .map((r, idx) => ({
+      id: String(r.id || `rule-${idx + 1}`),
+      title: String(r.title || "").trim().slice(0, 140),
+      body: String(r.body || "").trim().slice(0, 1000),
     }));
 
   const healedKhqr = healKhqrConfigWithDefault(rawKhqr, "Sokleang Depot");
@@ -91,6 +101,7 @@ export function normalizeDepotSettings(raw) {
       auto_verify_payment: Boolean(rawKhqr.auto_verify_payment),
     },
     drivers: cleanDrivers,
+    debt_agreement_rules: cleanAgreementRules,
   };
 }
 

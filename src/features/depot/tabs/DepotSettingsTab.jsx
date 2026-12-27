@@ -123,6 +123,7 @@ export default function DepotSettingsTab({
     khrAccountInformation: draft.khqr.khr_account_information,
     acquiringBank: draft.khqr.acquiring_bank,
     rawKhqrString: draft.khqr.raw_khqr_string,
+    qrMode: draft.khqr.qr_mode,
     amount: khqrPreviewCurrency === "KHR" ? previewKhrAmt : 1,
     currency: khqrPreviewCurrency,
     billNumber: "DP-TEST",
@@ -714,6 +715,43 @@ export default function DepotSettingsTab({
                 <option value="individual">{isKm ? "គណនីផ្ទាល់ខ្លួន (Individual)" : "Individual"}</option>
                 <option value="merchant">{isKm ? "គណនីអាជីវកម្ម (Merchant)" : "Merchant"}</option>
               </select>
+            </div>
+
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px]">
+              <span className="font-bold text-slate-600 dark:text-slate-300">
+                {isKm ? "របៀបបង្ហាញ QR៖" : "QR Mode:"}
+              </span>
+              <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 font-extrabold">
+                {[
+                  {
+                    id: "verified_bank_qr",
+                    label: isKm ? "QR ធនាគារពិត (ស្កេនបាន 100%)" : "Exact Bank QR (100% Scan)",
+                  },
+                  {
+                    id: "dynamic_amount",
+                    label: isKm ? "KHQR តម្លៃស្វ័យប្រវត្តិ" : "Auto-Amount Dynamic",
+                  },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={m.id === "verified_bank_qr" && !draft.khqr.raw_khqr_string}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        khqr: { ...draft.khqr, qr_mode: m.id },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-md cursor-pointer transition disabled:opacity-40 ${
+                      (draft.khqr.qr_mode || "verified_bank_qr") === m.id
+                        ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="sm:col-span-2">
