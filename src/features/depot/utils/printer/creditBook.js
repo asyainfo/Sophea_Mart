@@ -649,18 +649,200 @@ export const KHMER_AGREEMENT_RULE_PRESETS = [
   },
 ];
 
+export const AGREEMENT_AMOUNT_DISPLAY_MODES = [
+  {
+    id: "no_total_no_interest",
+    km: "មិនបង្ហាញតម្លៃសរុប & ការប្រាក់",
+    en: "Hide Total & Interest",
+    hintKm: "សម្រាប់ផ្តិតស្នាមមេដៃទទួលស្គាល់បំណុលដំបូង (គ្មានតម្លៃសរុប និងគ្មានការប្រាក់)",
+    hintEn: "For initial debtor thumbprint without showing grand total or interest",
+  },
+  {
+    id: "principal_only",
+    km: "បង្ហាញតែប្រាក់ដើម (គ្មានការប្រាក់)",
+    en: "Principal Only (No Interest)",
+    hintKm: "បង្ហាញប្រាក់ដើមជំពាក់ និងអត្រាការប្រាក់ព្រមព្រៀង ដោយមិនគណនាការប្រាក់កើតឡើង",
+    hintEn: "Shows principal debt & agreed rate without accrued interest total",
+  },
+  {
+    id: "full_with_interest",
+    km: "បង្ហាញប្រាក់ដើម + ការប្រាក់សរុប",
+    en: "Principal + Accrued Interest",
+    hintKm: "បង្ហាញប្រាក់ដើម ការប្រាក់កើតឡើង និងសរុបត្រូវសងគិតត្រឹមថ្ងៃនេះ",
+    hintEn: "Shows principal, accrued interest, and full grand total as of today",
+  },
+];
+
+export function normalizeAgreementAmountMode(mode) {
+  if (mode === "no_total_no_interest" || mode === "principal_only" || mode === "full_with_interest") {
+    return mode;
+  }
+  return "full_with_interest";
+}
+
+function formatDurationKhmer(daysInput) {
+  const days = Math.max(0, Math.floor(Number(daysInput || 0)));
+  if (days >= 365) {
+    const yrs = Math.floor(days / 365);
+    const remMos = Math.floor((days % 365) / 30);
+    return remMos > 0 ? `${yrs} ឆ្នាំ ${remMos} ខែ` : `${yrs} ឆ្នាំ`;
+  }
+  if (days >= 30) {
+    const mos = Math.floor(days / 30);
+    const remDays = days % 30;
+    return remDays > 0 ? `${mos} ខែ ${remDays} ថ្ងៃ` : `${mos} ខែ`;
+  }
+  return `${days} ថ្ងៃ`;
+}
+
+export function resolveAccountOriginalPurchaseDate(account, refDateIso = "") {
+  const candidates = [];
+  if (account?.oldestUnpaidDate) candidates.push(String(account.oldestUnpaidDate).slice(0, 10));
+  for (const o of account?.allOrders || []) {
+    if (o?.created_at) candidates.push(String(o.created_at).slice(0, 10));
+  }
+  const valid = candidates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const isoDate = valid[0] || todayIso;
+  const endIso = /^\d{4}-\d{2}-\d{2}$/.test(String(refDateIso || "").slice(0, 10))
+    ? String(refDateIso).slice(0, 10)
+    : todayIso;
+  const startMs = Date.parse(`${isoDate}T05:00:00Z`) || Date.now();
+  const endMs = Date.parse(`${endIso}T05:00:00Z`) || Date.now();
+  const daysElapsed = Math.max(0, Math.floor((endMs - startMs) / 86400000));
+  return {
+    isoDate,
+    khmerDate: formatKhmerDateTime(`${isoDate}T05:00:00Z`, false),
+    endIso,
+    endKhmerDate: formatKhmerDateTime(`${endIso}T05:00:00Z`, false),
+    daysElapsed,
+    durationKm: formatDurationKhmer(daysElapsed),
+  };
+}
+
+function isInterestPaymentNote(note = "") {
+  const n = String(note || "").toLowerCase();
+  return n.includes("ការប្រាក់") || n.includes("interest");
+}
+
+/**
+ * Computes transparent settlement breakdown for Document 2 (Partial Settlement or Full Payoff Certificate)
+ * keeping Original Purchase Date, Original Principal, Accrued/Agreed Interest, Interest Waiver,
+ * Payments Received, and New Remaining Balance exact to the cent.
+ */
+export function computeDebtSettlementSnapshot(account, opts = {}) {
+  const refDateIso = String(opts.settlementDateIso || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const origMeta = resolveAccountOriginalPurchaseDate(account, refDateIso);
+  const customOrigIso = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.originalDateIso || "").slice(0, 10))
+    ? String(opts.originalDateIso).slice(0, 10)
+    : origMeta.isoDate;
+  const origStartMs = Date.parse(`${customOrigIso}T05:00:00Z`) || Date.now();
+  const settleEndMs = Date.parse(`${origMeta.endIso}T05:00:00Z`) || Date.now();
+  const daysElapsed = Math.max(0, Math.floor((settleEndMs - origStartMs) / 86400000));
+
+  const originalPrincipalUsd = round2(
+    Math.max(0, Number(opts.originalPrincipalUsd ?? account?.totalDebitUsd ?? account?.balanceDueUsd ?? 0)),
+  );
+  const principalPaidUsd = round2(
+    Math.max(0, Number(opts.principalPaidUsd ?? account?.totalCreditPaidUsd ?? 0)),
+  );
+  const remainingPrincipalUsd = round2(
+    Math.max(
+      0,
+      Number(opts.remainingPrincipalUsd ?? account?.balanceDueUsd ?? Math.max(0, originalPrincipalUsd - principalPaidUsd)),
+    ),
+  );
+
+  // Detect interest payments recorded in accountPayments
+  const recordedInterestPaidUsd = round2(
+    (account?.accountPayments || []).reduce((sum, p) => {
+      const amt = Number(p?.amount_usd || 0);
+      if (amt > 0 && isInterestPaymentNote(p?.reference_note)) return sum + amt;
+      return sum;
+    }, 0),
+  );
+  const interestPaidUsd = round2(
+    Math.max(0, Number(opts.interestPaidUsd ?? recordedInterestPaidUsd)),
+  );
+
+  const rawAccruedInterestUsd = round2(
+    Math.max(0, Number(opts.accruedInterestUsd ?? account?.accruedInterestUsd ?? 0)),
+  );
+  const interestWaiverUsd = round2(
+    Math.min(rawAccruedInterestUsd, Math.max(0, Number(opts.interestWaiverUsd ?? 0))),
+  );
+  const unpaidInterestUsd = round2(Math.max(0, rawAccruedInterestUsd - interestWaiverUsd));
+  const totalInterestAgreedUsd = round2(interestPaidUsd + unpaidInterestUsd);
+  const grandTotalWithInterestUsd = round2(originalPrincipalUsd + totalInterestAgreedUsd);
+  const totalPaidAllUsd = round2(principalPaidUsd + interestPaidUsd);
+  const remainingTotalDueUsd = round2(Math.max(0, remainingPrincipalUsd + unpaidInterestUsd));
+
+  const latestPaymentRow = (account?.accountPayments || [])
+    .filter((p) => Number(p?.amount_usd || 0) > 0)
+    .slice(-1)[0];
+  const thisPaymentUsd = round2(
+    Math.max(
+      0,
+      Number(
+        opts.thisPaymentUsd !== undefined && opts.thisPaymentUsd !== ""
+          ? opts.thisPaymentUsd
+          : latestPaymentRow?.amount_usd || 0,
+      ),
+    ),
+  );
+
+  const isFullPayoff =
+    opts.settlementType === "full" ||
+    (opts.settlementType !== "partial" &&
+      remainingPrincipalUsd <= 0.009 &&
+      unpaidInterestUsd <= 0.009);
+
+  return {
+    originalDateIso: customOrigIso,
+    originalDateKh: formatKhmerDateTime(`${customOrigIso}T05:00:00Z`, false),
+    settlementDateIso: origMeta.endIso,
+    settlementDateKh: origMeta.endKhmerDate,
+    daysElapsed,
+    durationKm: formatDurationKhmer(daysElapsed),
+    originalPrincipalUsd,
+    principalPaidUsd,
+    remainingPrincipalUsd,
+    rawAccruedInterestUsd,
+    interestWaiverUsd,
+    interestPaidUsd,
+    unpaidInterestUsd,
+    totalInterestAgreedUsd,
+    grandTotalWithInterestUsd,
+    totalPaidAllUsd,
+    thisPaymentUsd,
+    remainingTotalDueUsd: isFullPayoff ? 0 : remainingTotalDueUsd,
+    isFullPayoff,
+    agreementRef: `AGR-${String(account?.unpaidOrders?.[0]?.id || account?.allOrders?.[0]?.id || Date.now().toString().slice(-6))}`,
+    settlementRef: `SET-${String(account?.allOrders?.[0]?.id || Date.now().toString().slice(-6))}`,
+  };
+}
+
 /**
  * Builds the default standard Cambodian Debt Agreement rules (ប្រការ ១–៤),
- * or hydrates the depot's saved custom template rules (`depotSettings.debt_agreement_rules`).
+ * supporting 3 display modes:
+ *  - "no_total_no_interest": Initial agreement without showing calculated totals or interest amounts
+ *  - "principal_only": Shows principal debt + agreed rate rule without accrued interest
+ *  - "full_with_interest": Full live principal + accrued interest + grand total (default for backwards compatibility)
  */
 export function buildDefaultDebtAgreementRules(
   account,
   depotSettings = null,
-  { useSavedTemplate = true, dueDateText = "" } = {},
+  {
+    useSavedTemplate = true,
+    dueDateText = "",
+    amountDisplayMode = "full_with_interest",
+    guarantorName = "",
+  } = {},
 ) {
+  const mode = normalizeAgreementAmountMode(amountDisplayMode);
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
-  const principalUsd = round2(Number(account?.balanceDueUsd || 0));
+  const principalUsd = round2(Number(account?.balanceDueUsd || account?.totalDebitUsd || 0));
   const accruedInterestUsd = round2(Number(account?.accruedInterestUsd || 0));
   const bal = round2(
     Number(account?.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd),
@@ -668,14 +850,18 @@ export function buildDefaultDebtAgreementRules(
   const intRule = formatKhmerInterestRule(account || {});
   const graceDays = Math.max(0, Math.floor(Number(account?.gracePeriodDays || 0)));
   const creditTermLabel = String(account?.creditTermLabel || "").trim();
+  const origDate = resolveAccountOriginalPurchaseDate(account);
   const resolvedDue =
     String(dueDateText || "").trim() ||
     (account?.nextDueDate
       ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
       : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........");
+  const resolvedGuarantor = String(guarantorName || account?.guarantorName || "").trim();
 
   const savedRules =
-    useSavedTemplate && Array.isArray(depotSettings?.debt_agreement_rules)
+    useSavedTemplate &&
+    mode === "full_with_interest" &&
+    Array.isArray(depotSettings?.debt_agreement_rules)
       ? depotSettings.debt_agreement_rules.filter(
           (r) => r && (String(r.title || "").trim() || String(r.body || "").trim()),
         )
@@ -690,7 +876,7 @@ export function buildDefaultDebtAgreementRules(
       "{{total_khr}}": fmtKHR(bal, rate),
       "{{due_date}}": resolvedDue,
       "{{interest_rule}}": intRule || "០% (គ្មានការប្រាក់)",
-      "{{guarantor_name}}": account?.guarantorName || "",
+      "{{guarantor_name}}": resolvedGuarantor,
     };
     const interpolate = (txt) =>
       Object.entries(tokens).reduce(
@@ -704,6 +890,67 @@ export function buildDefaultDebtAgreementRules(
     }));
   }
 
+  const guarantorPrefix = resolvedGuarantor
+    ? `អ្នកធានាឈ្មោះ ${resolvedGuarantor} យល់ព្រមទទួលខុសត្រូវរួមគ្នាក្នុងការធានាទូទាត់បំណុលខាងលើ។ `
+    : "";
+
+  if (mode === "no_total_no_interest") {
+    return [
+      {
+        id: "rule-1",
+        title: "ប្រការ ១ (ការទទួលស្គាល់បំណុលដំបូង)",
+        body: `ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ ${account?.name || "........................"} សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្ត និងគ្មានការបង្ខិតបង្ខំថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់/កសិកម្មពី ${info.nameKm} (${info.address}) ចាប់តាំងពី ${origDate.khmerDate} តាមបញ្ជីវិក្កយបត្រជាក់ស្តែងពិតប្រាកដមែន។`,
+      },
+      {
+        id: "rule-2",
+        title: "ប្រការ ២ (កាលកំណត់ និងការទូទាត់សង)",
+        body: `កូនបំណុលសន្យាទូទាត់សងបំណុលជូនម្ចាស់ដេប៉ូវិញយ៉ាងយូរត្រឹម ${resolvedDue}${creditTermLabel ? ` (រយៈពេល៖ ${creditTermLabel})` : ""}${account?.repaymentNote ? ` — លក្ខខណ្ឌ៖ ${account.repaymentNote}` : ""}។ នៅពេលមកសងប្រាក់ខ្លះ ឬសងផ្តាច់ ភាគីទាំងពីរនឹងគណនាប្រាក់ដើម និងការប្រាក់ជាក់ស្តែងរួមគ្នា ហើយចេញលិខិតបញ្ជាក់ការសងប្រាក់ថ្មីដើម្បីផ្តិតស្នាមមេដៃទុកជាភស្តុតាង។`,
+      },
+      {
+        id: "rule-3",
+        title: "ប្រការ ៣ (ការផ្ទៀងផ្ទាត់សៀវភៅបំណុល)",
+        body: `រាល់តម្លៃទំនិញ ការគណនាការប្រាក់តាមកិច្ចព្រមព្រៀង និងប្រវត្តិការបង់សងជាដំណាក់កាល ត្រូវផ្អែកតាមកំណត់ត្រាសៀវភៅ/ប្រព័ន្ធផ្លូវការរបស់ ${info.nameKm} និងលិខិតទូទាត់សងប្រាក់ដែលភាគីទាំងពីរបានឯកភាពគ្នានៅថ្ងៃសងប្រាក់។`,
+      },
+      {
+        id: "rule-4",
+        title: "ប្រការ ៤ (ការទទួលខុសត្រូវ និងសុពលភាពច្បាប់)",
+        body: `${guarantorPrefix}ករណីមិនគោរពតាមកិច្ចសន្យា ភាគីកូនបំណុលសូមទទួលខុសត្រូវទាំងស្រុងចំពោះមុខច្បាប់នៃព្រះរាជាណាចក្រកម្ពុជា។ លិខិតនេះធ្វើឡើងជា ០២ ច្បាប់មានតម្លៃស្មើគ្នា និងផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាង។`,
+      },
+    ];
+  }
+
+  if (mode === "principal_only") {
+    const rateOnlyBody = intRule
+      ? `ភាគីទាំងពីរបានព្រមព្រៀងគិតការប្រាក់តាមអត្រា ${intRule}${
+          graceDays > 0
+            ? ` ដោយអនុគ្រោះ ${graceDays} ថ្ងៃដំបូងគ្មានការប្រាក់ គិតចាប់ពីថ្ងៃទិញជំពាក់ដំបូង`
+            : ""
+        } ហើយការប្រាក់ជាក់ស្តែងនឹងត្រូវគណនា និងបង្ហាញលើលិខិតសងប្រាក់នៅពេលកូនបំណុលមកទូទាត់សង។`
+      : "បំណុលប្រាក់ដើមខាងលើត្រូវបានអនុគ្រោះគ្មានការប្រាក់ (០%) ក្នុងរយៈពេលសន្យាទូទាត់។ ប្រសិនបើហួសកាលកំណត់ កូនបំណុលយល់ព្រមទូទាត់តាមការព្រមព្រៀងជាក់ស្តែងជាមួយម្ចាស់ដេប៉ូ។";
+    return [
+      {
+        id: "rule-1",
+        title: "ប្រការ ១ (ការទទួលស្គាល់បំណុលប្រាក់ដើម)",
+        body: `ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ ${account?.name || "........................"} សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្ត និងគ្មានការបង្ខិតបង្ខំថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់/កសិកម្មពី ${info.nameKm} (${info.address}) នូវទឹកប្រាក់ដើមចំនួន ${fmt(principalUsd)} (${fmtKHR(principalUsd, rate)}) ចាប់តាំងពី ${origDate.khmerDate} ពិតប្រាកដមែន។`,
+      },
+      {
+        id: "rule-2",
+        title: "ប្រការ ២ (កាលកំណត់ និងវិធីទូទាត់សង)",
+        body: `កូនបំណុលសន្យាទូទាត់សងប្រាក់ជំពាក់ខាងលើជូនម្ចាស់ដេប៉ូវិញយ៉ាងយូរត្រឹម ${resolvedDue}${creditTermLabel ? ` (រយៈពេល៖ ${creditTermLabel})` : ""}${account?.repaymentNote ? ` — លក្ខខណ្ឌ៖ ${account.repaymentNote}` : ""}។ នៅពេលសងប្រាក់ខ្លះ ឬសងផ្តាច់ ម្ចាស់ដេប៉ូនឹងចេញលិខិតសងប្រាក់ថ្មីបង្ហាញប្រាក់ដើម ការប្រាក់ និងសមតុល្យនៅសល់ ដើម្បីផ្តិតស្នាមមេដៃទុកជាភស្តុតាង។`,
+      },
+      {
+        id: "rule-3",
+        title: "ប្រការ ៣ (លក្ខខណ្ឌការប្រាក់)",
+        body: rateOnlyBody,
+      },
+      {
+        id: "rule-4",
+        title: "ប្រការ ៤ (ការទទួលខុសត្រូវ និងសុពលភាពច្បាប់)",
+        body: `${guarantorPrefix}ករណីមិនគោរពតាមកិច្ចសន្យា ភាគីកូនបំណុលសូមទទួលខុសត្រូវទាំងស្រុងចំពោះមុខច្បាប់នៃព្រះរាជាណាចក្រកម្ពុជា។ លិខិតនេះធ្វើឡើងជា ០២ ច្បាប់មានតម្លៃស្មើគ្នា និងផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាង។`,
+      },
+    ];
+  }
+
   const interestBody = intRule
     ? `ភាគីទាំងពីរបានព្រមព្រៀងគិតការប្រាក់តាមអត្រា ${intRule}${
         graceDays > 0
@@ -711,10 +958,6 @@ export function buildDefaultDebtAgreementRules(
           : ""
       }។ គិតត្រឹមថ្ងៃធ្វើលិខិតនេះ ការប្រាក់កើតឡើងមានចំនួន ${fmt(accruedInterestUsd)}។`
     : "បំណុលនេះត្រូវបានអនុគ្រោះគ្មានការប្រាក់ (០%) ក្នុងរយៈពេលសន្យាទូទាត់។ ប្រសិនបើហួសកាលកំណត់ដោយគ្មានការជូនដំណឹង កូនបំណុលយល់ព្រមទូទាត់តាមការព្រមព្រៀងជាក់ស្តែងជាមួយម្ចាស់ដេប៉ូ។";
-
-  const guarantorPrefix = account?.guarantorName
-    ? `អ្នកធានាឈ្មោះ ${account.guarantorName} យល់ព្រមទទួលខុសត្រូវរួមគ្នាក្នុងការធានាទូទាត់បំណុលខាងលើ។ `
-    : "";
 
   return [
     {
@@ -741,88 +984,106 @@ export function buildDefaultDebtAgreementRules(
 }
 
 /**
- * Prints an Official 1-Page A4 Cambodian Debt Acknowledgment & Repayment Agreement
- * (លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់) tailored for Cambodian construction & farm depots:
- *  - Authentic Khmer ceremonial typography: Moul (Royal Motto & Title) + Battambang Serif (Legal Body)
- *  - Clean header (no dashed ornament) + guaranteed single-page A4 proportions (no blank Page 2 spill!)
- *  - Supports custom editable legal articles (ប្រការ ១..N), custom title, National ID & date line.
+ * Builds standard Cambodian Legal Clauses (ប្រការ ១–៤) for Document 2:
+ *  - Partial Settlement & Updated Remaining Balance Agreement (សងប្រាក់ខ្លះ — នៅជំពាក់បន្ត)
+ *  - Full Payoff & Debt Clearance Certificate (សងផ្តាច់ ១០០% — បិទបំណុល)
  */
-export function printDepotDebtAgreement(account, depotSettings = null, customOptions = null) {
-  if (!account) return;
-  const opts = customOptions && typeof customOptions === "object" ? customOptions : {};
+export function buildDefaultDebtSettlementRules(
+  account,
+  depotSettings = null,
+  opts = {},
+) {
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
-  const principalUsd = round2(Number(account.balanceDueUsd || 0));
-  const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
-  const hasInterest = accruedInterestUsd > 0.009;
-  const bal = round2(Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd));
-  const intRule = formatKhmerInterestRule(account);
-  const graceDays = Math.max(0, Math.floor(Number(account.gracePeriodDays || 0)));
-  const nationalId = String(opts.nationalId ?? account.nationalId ?? "").trim();
-  const creditTermLabel = String(account.creditTermLabel || "").trim();
-  const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
-  const startDateKh = account.oldestUnpaidDate
-    ? formatKhmerDateTime(`${account.oldestUnpaidDate}T05:00:00Z`, false)
-    : todayKh;
-  const dueDateKh =
+  const snap = computeDebtSettlementSnapshot(account, opts);
+  const intRule = formatKhmerInterestRule(account || {});
+  const resolvedDue =
     String(opts.dueDateText || "").trim() ||
-    (account.nextDueDate
+    (account?.nextDueDate
       ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
       : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........");
-  const docTitleText =
-    String(opts.docTitle || "").trim() || "លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់";
-  const placeDateText =
-    String(opts.placeDateLine || "").trim() || `ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`;
-  const agreementRef = `AGR-${String(account.unpaidOrders?.[0]?.id || Date.now().toString().slice(-6))}`;
+  const resolvedGuarantor = String(opts.guarantorName ?? account?.guarantorName ?? "").trim();
+  const guarantorPrefix = resolvedGuarantor
+    ? `អ្នកធានាឈ្មោះ ${resolvedGuarantor} យល់ព្រមទទួលស្គាល់ និងបន្តធានាទូទាត់សមតុល្យនៅសល់ខាងលើ។ `
+    : "";
 
-  let totalOrigRow = 0;
-  let totalPaidRow = 0;
-  const unpaidRows = (account.unpaidOrders || [])
-    .map((o, i) => {
-      const orig = round2(Number(o.total_usd || 0));
-      const paid = round2(Number(o.paid_usd || 0));
-      const rem = round2(Math.max(0, orig - paid));
-      totalOrigRow = round2(totalOrigRow + orig);
-      totalPaidRow = round2(totalPaidRow + paid);
-      return `
-      <tr>
-        <td class="center">${i + 1}</td>
-        <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
-        <td style="font-family:ui-monospace,monospace;font-size:9.5px;white-space:nowrap">${escapePrintHtml(o.id)}</td>
-        <td>${escapePrintHtml((o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 96))}</td>
-        <td class="num">${fmt(orig)}</td>
-        <td class="num" style="color:#047857">${paid > 0.009 ? fmt(paid) : "—"}</td>
-        <td class="num"><strong>${fmt(rem)}</strong></td>
-      </tr>`;
-    })
-    .join("");
+  if (snap.isFullPayoff) {
+    return [
+      {
+        id: "settle-1",
+        title: "ប្រការ ១ (ការបញ្ជាក់ការទូទាត់សងផ្តាច់)",
+        body: `ម្ចាស់ដេប៉ូ ${info.nameKm} សូមបញ្ជាក់ថា កូនបំណុលឈ្មោះ ${account?.name || "........................"} បានទូទាត់សងប្រាក់ដើមជំពាក់តាំងពី ${snap.originalDateKh} ចំនួន ${fmt(snap.originalPrincipalUsd)}${
+          snap.totalInterestAgreedUsd > 0.009
+            ? ` និងការប្រាក់ព្រមព្រៀងចំនួន ${fmt(snap.totalInterestAgreedUsd)}`
+            : ""
+        } សរុបរួម ${fmt(snap.totalPaidAllUsd)} (${fmtKHR(snap.totalPaidAllUsd, rate)}) គ្រប់ចំនួន ១០០% នៅថ្ងៃទី ${snap.settlementDateKh}។`,
+      },
+      {
+        id: "settle-2",
+        title: "ប្រការ ២ (ការបិទបំណុល និងនិរាករណ៍លិខិតដើម)",
+        body: `គិតចាប់ពីកាលបរិច្ឆេទនៃលិខិតនេះតទៅ បំណុលយោងលេខ ${snap.agreementRef} ត្រូវបានបិទបញ្ចប់ទាំងស្រុង (សមតុល្យ $0.00) ហើយលិខិតទទួលស្គាល់បំណុលចាស់ត្រូវចាត់ទុកជានិរាករណ៍ (ផុតសុពលភាព)។`,
+      },
+      {
+        id: "settle-3",
+        title: "ប្រការ ៣ (ការរំដោះកាតព្វកិច្ចភាគីទាំងសងខាង)",
+        body: `ម្ចាស់ដេប៉ូ និងកូនបំណុល${resolvedGuarantor ? ` ព្រមទាំងអ្នកធានាឈ្មោះ ${resolvedGuarantor}` : ""} ឯកភាពគ្នាថា មិនមានបំណុល ឬការទាមទារផ្លូវច្បាប់ណាមួយពាក់ព័ន្ធនឹងវិក្កយបត្រខាងលើទៀតឡើយ។`,
+      },
+      {
+        id: "settle-4",
+        title: "ប្រការ ៤ (សុពលភាពច្បាប់ និងការរក្សាទុក)",
+        body: `លិខិតបញ្ជាក់ការសងផ្តាច់បំណុលនេះធ្វើឡើងជា ០២ ច្បាប់មានតម្លៃស្មើគ្នា (ច្បាប់ដើមរក្សាទុកនៅម្ចាស់ដេប៉ូ និងច្បាប់ចម្លងប្រគល់ជូនកូនបំណុល) ដោយមានផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាងផ្លូវច្បាប់។`,
+      },
+    ];
+  }
 
-  const activeRules =
-    Array.isArray(opts.rules) && opts.rules.length > 0
-      ? opts.rules.filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
-      : buildDefaultDebtAgreementRules(account, depotSettings, { dueDateText: dueDateKh });
+  const waiverPhrase =
+    snap.interestWaiverUsd > 0.009
+      ? ` (អនុគ្រោះបញ្ចុះការប្រាក់ ${fmt(snap.interestWaiverUsd)})`
+      : "";
+  const thisPayPhrase =
+    snap.thisPaymentUsd > 0.009
+      ? ` ក្នុងនោះប្រាក់ទើបបង់លើកនេះចំនួន ${fmt(snap.thisPaymentUsd)}`
+      : "";
 
-  const clausesHtml = activeRules
-    .map((rule, idx) => {
-      const rawTitle = String(rule.title || "").trim() || `ប្រការ ${toKhmerNumber(idx + 1)}`;
-      const heading = rawTitle.endsWith("៖") ? rawTitle : `${rawTitle}៖`;
-      const body = String(rule.body || "").trim();
-      return `
-        <div class="clause-item">
-          <span class="clause-head">${escapePrintHtml(heading)}</span>
-          ${escapePrintHtml(body)}
-        </div>`;
-    })
-    .join("");
+  return [
+    {
+      id: "settle-1",
+      title: "ប្រការ ១ (ការបញ្ជាក់បំណុលដើម ការប្រាក់ និងការបង់សង)",
+      body: `កូនបំណុលឈ្មោះ ${account?.name || "........................"} និង ${info.nameKm} បានផ្ទៀងផ្ទាត់បំណុលជំពាក់ដើមតាំងពី ${snap.originalDateKh} (រយៈពេល ${snap.durationKm})៖ ប្រាក់ដើម ${fmt(snap.originalPrincipalUsd)}${
+        snap.totalInterestAgreedUsd > 0.009
+          ? ` + ការប្រាក់ព្រមព្រៀង ${fmt(snap.totalInterestAgreedUsd)}${waiverPhrase}`
+          : ""
+      } សរុប ${fmt(snap.grandTotalWithInterestUsd)} ហើយបានទូទាត់សងសរុបចំនួន ${fmt(snap.totalPaidAllUsd)}${thisPayPhrase} គិតត្រឹម ${snap.settlementDateKh}។`,
+    },
+    {
+      id: "settle-2",
+      title: "ប្រការ ២ (ការទទួលស្គាល់សមតុល្យនៅជំពាក់បន្ត)",
+      body: `កូនបំណុលសូមទទួលស្គាល់ដោយស្ម័គ្រចិត្តនូវសមតុល្យបំណុលនៅជំពាក់បន្តចំនួន ${fmt(snap.remainingTotalDueUsd)} (${fmtKHR(snap.remainingTotalDueUsd, rate)}) ដោយលិខិតនេះជំនួស និងធ្វើបច្ចុប្បន្នភាពលើតួលេខនៃលិខិតបំណុលដើមលេខ ${snap.agreementRef}។`,
+    },
+    {
+      id: "settle-3",
+      title: "ប្រការ ៣ (កាលកំណត់ និងលក្ខខណ្ឌសងប្រាក់នៅសល់)",
+      body: `កូនបំណុលសន្យាទូទាត់សងសមតុល្យនៅសល់ខាងលើគ្រប់ចំនួនវិញយ៉ាងយូរត្រឹម ${resolvedDue}។ ${
+        intRule
+          ? `សមតុល្យនៅសល់ត្រូវបន្តអនុវត្តលក្ខខណ្ឌការប្រាក់តាមអត្រា ${intRule} រហូតដល់ថ្ងៃសងផ្តាច់។`
+          : "សមតុល្យនៅសល់ត្រូវបានអនុគ្រោះគ្មានការប្រាក់ (០%) ក្នុងរយៈពេលសន្យាទូទាត់។"
+      }`,
+    },
+    {
+      id: "settle-4",
+      title: "ប្រការ ៤ (ការទទួលខុសត្រូវ និងសុពលភាពច្បាប់)",
+      body: `${guarantorPrefix}ករណីមិនគោរពតាមកិច្ចសន្យានេះ ភាគីកូនបំណុលសូមទទួលខុសត្រូវទាំងស្រុងចំពោះមុខច្បាប់នៃព្រះរាជាណាចក្រកម្ពុជា។ លិខិតនេះធ្វើឡើងជា ០២ ច្បាប់មានតម្លៃស្មើគ្នា និងផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាង។`,
+    },
+  ];
+}
 
-  const fontScale = resolvePrintFontScale(depotSettings, opts.fontScale);
+function buildOfficialAgreementCss(fontScale, { compactMode = false } = {}) {
   const px = (base) => `${Math.round(base * fontScale * 10) / 10}px`;
-  const pagePad = fontScale >= 1.2 ? "5.5mm 8mm" : "7.5mm 10.5mm";
-  const borderPad = fontScale >= 1.2 ? "5mm 6.5mm 5.5mm" : "6mm 8mm 6.5mm";
-  const thumbW = fontScale >= 1.2 ? "60px" : "64px";
-  const thumbH = fontScale >= 1.2 ? "64px" : "70px";
+  const pagePad = fontScale >= 1.2 ? "5mm 7.5mm" : "7mm 10mm";
+  const borderPad = fontScale >= 1.2 ? "4.5mm 6mm 5mm" : "5.5mm 7.5mm 6mm";
+  const thumbSpaceH = fontScale >= 1.2 ? (compactMode ? "76px" : "82px") : compactMode ? "86px" : "94px";
 
-  const agreementCss = `
+  return `
     .legal-page {
       width: 210mm;
       max-width: 100%;
@@ -832,7 +1093,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       color: #0f172a;
       font-family: "Battambang", "Noto Serif Khmer", "Kantumruy Pro", serif;
       font-size: ${px(11.6)};
-      line-height: 1.56;
+      line-height: 1.54;
     }
     .legal-border {
       border: 1.5px solid #0f172a;
@@ -844,7 +1105,7 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     }
     .kingdom-head {
       text-align: center;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
     }
     .kingdom-main {
       font-size: ${px(14.5)};
@@ -865,16 +1126,40 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       text-align: center;
     }
     .title-band .moul {
-      font-size: ${px(14.5)};
+      font-size: ${px(14.2)};
       color: #0f172a;
+    }
+    .status-pill {
+      display: inline-block;
+      margin-top: 3px;
+      padding: 1.5px 10px;
+      border-radius: 999px;
+      font-family: "Kantumruy Pro", "Battambang", sans-serif;
+      font-size: ${px(10.2)};
+      font-weight: 700;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #334155;
+    }
+    .status-pill.full {
+      border-color: #059669;
+      background: #ecfdf5;
+      color: #065f46;
+    }
+    .status-pill.partial {
+      border-color: #d97706;
+      background: #fffbeb;
+      color: #92400e;
     }
     .ref-strip {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: ${px(10.5)};
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      font-size: ${px(10.4)};
       color: #475569;
-      margin-bottom: 7px;
+      margin-bottom: 6px;
       font-family: "Kantumruy Pro", "Battambang", sans-serif;
     }
     .party-box {
@@ -883,8 +1168,8 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       background: #f8fafc;
       padding: 6px 10px;
       margin-bottom: 7px;
-      font-size: ${px(11.6)};
-      line-height: 1.56;
+      font-size: ${px(11.4)};
+      line-height: 1.54;
     }
     .party-grid {
       display: grid;
@@ -892,40 +1177,68 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
       gap: 2px 14px;
     }
     .amount-card {
-      margin: 7px 0 8px;
+      margin: 6px 0 7px;
       padding: 7px 12px;
       border: 1.5px solid #0f172a;
       border-radius: 6px;
       background: #f8fafc;
       text-align: center;
     }
+    .amount-card.settled {
+      border-color: #059669;
+      background: #ecfdf5;
+    }
     .amount-main {
       font-family: "Kantumruy Pro", system-ui, sans-serif;
-      font-size: ${px(17.5)};
+      font-size: ${px(17)};
       font-weight: 800;
       color: #991b1b;
       letter-spacing: 0.01em;
     }
+    .amount-card.settled .amount-main {
+      color: #065f46;
+    }
     .amount-breakdown {
       margin-top: 3px;
-      font-size: ${px(10.8)};
+      font-size: ${px(10.6)};
       color: #334155;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: 2px 12px;
     }
+    .settle-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid #cbd5e1;
+      text-align: center;
+      font-family: "Kantumruy Pro", "Battambang", sans-serif;
+    }
+    .settle-cell-lbl {
+      font-size: ${px(9.6)};
+      color: #475569;
+      font-weight: 600;
+    }
+    .settle-cell-val {
+      font-size: ${px(12.2)};
+      font-weight: 800;
+      color: #0f172a;
+      font-variant-numeric: tabular-nums;
+    }
     .legal-table {
       width: 100%;
       border-collapse: collapse;
-      margin: 4px 0 8px;
-      font-size: ${px(10.8)};
-      line-height: 1.4;
+      margin: 4px 0 7px;
+      font-size: ${px(10.6)};
+      line-height: 1.38;
       font-family: "Kantumruy Pro", "Battambang", sans-serif;
     }
     .legal-table th, .legal-table td {
       border: 1px solid #64748b;
-      padding: 4px 5.5px;
+      padding: 3.5px 5.5px;
       text-align: left;
       vertical-align: top;
     }
@@ -941,12 +1254,12 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .center { text-align: center; }
     .clauses {
-      margin: 5px 0 8px;
-      font-size: ${px(11.4)};
-      line-height: 1.58;
+      margin: 5px 0 7px;
+      font-size: ${px(11.3)};
+      line-height: 1.56;
     }
     .clause-item {
-      margin: 4px 0;
+      margin: 3.5px 0;
       text-align: justify;
     }
     .clause-head {
@@ -960,45 +1273,337 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
     }
     .date-line {
       text-align: right;
-      font-size: ${px(11.4)};
+      font-size: ${px(11.3)};
       font-style: italic;
       color: #1e293b;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
     }
+    /* Official open thumbprint & signature area — NO cramped dashed square box,
+       generous blank space above a clean solid horizontal separator line */
     .thumb-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
+      gap: 16px;
       text-align: center;
       font-size: ${px(11)};
     }
     .thumb-title {
       font-weight: 700;
       color: #0f172a;
-      margin-bottom: 5px;
+      line-height: 1.35;
     }
-    .thumb-box {
-      width: ${thumbW};
-      height: ${thumbH};
-      border: 1.2px dashed #475569;
-      border-radius: 5px;
-      margin: 0 auto 5px;
-      background: #ffffff;
+    .thumb-space {
+      height: ${thumbSpaceH};
+    }
+    .thumb-line {
+      width: 84%;
+      margin: 0 auto 6px;
+      border-bottom: 1.3px solid #1e293b;
     }
     .thumb-name {
       font-weight: 700;
       color: #0f172a;
+      line-height: 1.35;
     }
     .thumb-sub {
       font-size: ${px(10)};
-      color: #64748b;
+      color: #475569;
+      margin-top: 1px;
+    }
+    .copy-note {
+      margin-top: 10px;
+      padding-top: 5px;
+      border-top: 1px solid #e2e8f0;
+      text-align: center;
+      font-size: ${px(9.8)};
+      color: #475569;
+      font-family: "Kantumruy Pro", "Battambang", sans-serif;
     }
     @media screen and (max-width: 820px) {
       .legal-page { width: 100%; padding: 10px; }
       .legal-border { padding: 12px; }
       .party-grid { grid-template-columns: 1fr; }
+      .settle-grid { grid-template-columns: repeat(2, 1fr); }
     }
   `;
+}
+
+function renderOfficialThumbprintBlockHtml({ account, info, witnessName = "", witnessPhone = "", placeDateText = "" }) {
+  const safeWitness = String(witnessName || account?.guarantorName || "").trim();
+  const safeWitnessPhone = String(witnessPhone || account?.guarantorPhone || "").trim();
+  return `
+    <div class="sign-block">
+      <div class="date-line">
+        ${escapePrintHtml(placeDateText)}
+      </div>
+
+      <div class="thumb-grid">
+        <div>
+          <div class="thumb-title">ស្នាមមេដៃស្តាំ កូនបំណុល</div>
+          <div class="thumb-space"></div>
+          <div class="thumb-line"></div>
+          <div class="thumb-name">ឈ្មោះ៖ ${escapePrintHtml(account?.name || "........................")}</div>
+          ${account?.phone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(account.phone)}</div>` : ""}
+        </div>
+        <div>
+          <div class="thumb-title">ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី</div>
+          <div class="thumb-space"></div>
+          <div class="thumb-line"></div>
+          <div class="thumb-name">${safeWitness ? `ឈ្មោះ៖ ${escapePrintHtml(safeWitness)}` : "ឈ្មោះ៖ ........................"}</div>
+          ${safeWitnessPhone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(safeWitnessPhone)}</div>` : ""}
+        </div>
+        <div>
+          <div class="thumb-title">ហត្ថលេខា / ស្នាមមេដៃ ម្ចាស់ដេប៉ូ</div>
+          <div class="thumb-space"></div>
+          <div class="thumb-line"></div>
+          <div class="thumb-name">${escapePrintHtml(info.nameKm)}</div>
+          <div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+        </div>
+      </div>
+
+      <div class="copy-note">
+        <strong>សម្គាល់៖</strong> ច្បាប់ដើមសម្រាប់ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល) • ច្បាប់ចម្លងសម្រាប់កូនបំណុលរក្សាទុកជាភស្តុតាង
+      </div>
+    </div>
+  `;
+}
+
+function drawOfficialThumbprintBlockCanvas(ctx, { W, PAD, yStart, account, info, witnessName = "", witnessPhone = "", placeDateText = "" }) {
+  let y = yStart;
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#334155";
+  ctx.font = '600 14px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(placeDateText, W - PAD, y);
+  ctx.textAlign = "left";
+
+  y += 28;
+  const colW = (W - PAD * 2) / 3;
+  const safeWitness = String(witnessName || account?.guarantorName || "").trim();
+  const safeWitnessPhone = String(witnessPhone || account?.guarantorPhone || "").trim();
+  const cols = [
+    {
+      title: "ស្នាមមេដៃស្តាំ កូនបំណុល",
+      name: `ឈ្មោះ៖ ${account?.name || "........................"}`,
+      phone: account?.phone ? `ទូរស័ព្ទ៖ ${account.phone}` : "",
+    },
+    {
+      title: "ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី",
+      name: safeWitness ? `ឈ្មោះ៖ ${safeWitness}` : "ឈ្មោះ៖ ........................",
+      phone: safeWitnessPhone ? `ទូរស័ព្ទ៖ ${safeWitnessPhone}` : "",
+    },
+    {
+      title: "ហត្ថលេខា / ស្នាមមេដៃ ម្ចាស់ដេប៉ូ",
+      name: info.nameKm,
+      phone: `ទូរស័ព្ទ៖ ${info.phone}`,
+    },
+  ];
+
+  // Generous open thumbprint space (114px tall) + clean solid separator line (NO cramped dashed box!)
+  const lineY = y + 114;
+  cols.forEach((col, i) => {
+    const cx = PAD + colW * i + colW / 2;
+    const halfLineW = Math.floor(colW * 0.4);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(col.title, cx, y, colW - 8);
+
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfLineW, lineY);
+    ctx.lineTo(cx + halfLineW, lineY);
+    ctx.stroke();
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(col.name, cx, lineY + 22, colW - 12);
+
+    if (col.phone) {
+      ctx.fillStyle = "#475569";
+      ctx.font = '500 12px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(col.phone, cx, lineY + 40, colW - 12);
+    }
+  });
+
+  // Official 2-copy note at bottom
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(PAD, lineY + 56);
+  ctx.lineTo(W - PAD, lineY + 56);
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#475569";
+  ctx.font = '600 12.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    "សម្គាល់៖ ច្បាប់ដើមសម្រាប់ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល) • ច្បាប់ចម្លងសម្រាប់កូនបំណុលរក្សាទុកជាភស្តុតាង",
+    W / 2,
+    lineY + 76,
+    W - PAD * 2,
+  );
+  ctx.textAlign = "left";
+}
+
+/**
+ * Prints an Official 1-Page A4 Cambodian Debt Acknowledgment & Repayment Agreement (Document 1)
+ * OR Debt Settlement / Partial-Pay & Full-Payoff Thumbprint Certificate (Document 2).
+ *  - Authentic Khmer ceremonial typography: Moul (Royal Motto & Title) + Battambang Serif (Legal Body)
+ *  - Open solid-line thumbprint block (no cramped dashed square boxes) with room for big thumbprints
+ *  - Supports 3 amount modes on Document 1: "no_total_no_interest", "principal_only", "full_with_interest"
+ *  - Supports Document 2 ("settlement") showing original date, principal, interest, waiver, paid & remaining balance!
+ */
+export function printDepotDebtAgreement(account, depotSettings = null, customOptions = null) {
+  if (!account) return;
+  const opts = customOptions && typeof customOptions === "object" ? customOptions : {};
+  if (opts.docMode === "settlement") {
+    printDepotDebtSettlementDoc(account, depotSettings, opts);
+    return;
+  }
+
+  const mode = normalizeAgreementAmountMode(opts.amountDisplayMode);
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const principalUsd = round2(Number(account.balanceDueUsd || account.totalDebitUsd || 0));
+  const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
+  const hasInterest = accruedInterestUsd > 0.009;
+  const bal = round2(Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd));
+  const intRule = formatKhmerInterestRule(account);
+  const graceDays = Math.max(0, Math.floor(Number(account.gracePeriodDays || 0)));
+  const nationalId = String(opts.nationalId ?? account.nationalId ?? "").trim();
+  const witnessName = String(opts.guarantorName ?? account.guarantorName ?? "").trim();
+  const witnessPhone = String(opts.guarantorPhone ?? account.guarantorPhone ?? "").trim();
+  const creditTermLabel = String(account.creditTermLabel || "").trim();
+  const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
+  const origMeta = resolveAccountOriginalPurchaseDate(account);
+  const startDateKh = origMeta.khmerDate || todayKh;
+  const dueDateKh =
+    String(opts.dueDateText || "").trim() ||
+    (account.nextDueDate
+      ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
+      : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........");
+  const docTitleText =
+    String(opts.docTitle || "").trim() || "លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់";
+  const placeDateText =
+    String(opts.placeDateLine || "").trim() || `ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`;
+  const agreementRef = `AGR-${String(account.unpaidOrders?.[0]?.id || account.allOrders?.[0]?.id || Date.now().toString().slice(-6))}`;
+
+  const sourceOrders =
+    (account.unpaidOrders || []).length > 0 ? account.unpaidOrders : account.allOrders || [];
+
+  let totalOrigRow = 0;
+  let totalPaidRow = 0;
+  const hideTotals = mode === "no_total_no_interest";
+  const tableRowsHtml = sourceOrders
+    .slice(0, 10)
+    .map((o, i) => {
+      const orig = round2(Number(o.total_usd || 0));
+      const paid = round2(Number(o.paid_usd || 0));
+      const rem = round2(Math.max(0, orig - paid));
+      totalOrigRow = round2(totalOrigRow + orig);
+      totalPaidRow = round2(totalPaidRow + paid);
+      const itemDesc =
+        (o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 96) ||
+        "សម្ភារៈសំណង់ / កសិកម្ម";
+      if (hideTotals) {
+        return `
+        <tr>
+          <td class="center">${i + 1}</td>
+          <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
+          <td style="font-family:ui-monospace,monospace;font-size:9.5px;white-space:nowrap">${escapePrintHtml(o.id)}</td>
+          <td>${escapePrintHtml(itemDesc)}</td>
+        </tr>`;
+      }
+      return `
+      <tr>
+        <td class="center">${i + 1}</td>
+        <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
+        <td style="font-family:ui-monospace,monospace;font-size:9.5px;white-space:nowrap">${escapePrintHtml(o.id)}</td>
+        <td>${escapePrintHtml(itemDesc)}</td>
+        <td class="num">${fmt(orig)}</td>
+        <td class="num" style="color:#047857">${paid > 0.009 ? fmt(paid) : "—"}</td>
+        <td class="num"><strong>${fmt(rem)}</strong></td>
+      </tr>`;
+    })
+    .join("");
+
+  const activeRules =
+    Array.isArray(opts.rules) && opts.rules.length > 0
+      ? opts.rules.filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
+      : buildDefaultDebtAgreementRules(account, depotSettings, {
+          dueDateText: dueDateKh,
+          amountDisplayMode: mode,
+          guarantorName: witnessName,
+        });
+
+  const clausesHtml = activeRules
+    .map((rule, idx) => {
+      const rawTitle = String(rule.title || "").trim() || `ប្រការ ${toKhmerNumber(idx + 1)}`;
+      const heading = rawTitle.endsWith("៖") ? rawTitle : `${rawTitle}៖`;
+      const body = String(rule.body || "").trim();
+      return `
+        <div class="clause-item">
+          <span class="clause-head">${escapePrintHtml(heading)}</span>
+          ${escapePrintHtml(body)}
+        </div>`;
+    })
+    .join("");
+
+  const fontScale = resolvePrintFontScale(depotSettings, opts.fontScale);
+  const px = (base) => `${Math.round(base * fontScale * 10) / 10}px`;
+  const agreementCss = buildOfficialAgreementCss(fontScale, {
+    compactMode: sourceOrders.length > 4 || activeRules.length > 4,
+  });
+
+  // Amount card changes cleanly based on amountDisplayMode
+  let amountCardHtml = "";
+  if (mode === "no_total_no_interest") {
+    amountCardHtml = `
+      <div class="party-box" style="border-color:#0f172a;background:#f8fafc;text-align:center;">
+        <div style="font-weight:700;color:#0f172a;">
+          លិខិតទទួលស្គាល់បំណុលដំបូង — កំណត់ត្រាតម្លៃ និងការប្រាក់នឹងគណនាលើលិខិតសងប្រាក់នៅថ្ងៃទូទាត់
+        </div>
+        <div class="amount-breakdown" style="margin-top:3px;">
+          <span>កាលបរិច្ឆេទជំពាក់ដំបូង៖ <strong>${escapePrintHtml(startDateKh)}</strong></span>
+          <span>• កំណត់ត្រូវសង៖ <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (${escapePrintHtml(creditTermLabel)})` : ""}</span>
+        </div>
+      </div>
+    `;
+  } else if (mode === "principal_only") {
+    amountCardHtml = `
+      <div class="amount-card">
+        <div style="font-size:${px(11)};font-weight:700;color:#475569;margin-bottom:1px">
+          ទឹកប្រាក់ដើមជំពាក់ជូន ${escapePrintHtml(info.nameKm)} (មិនទាន់គិតការប្រាក់)
+        </div>
+        <div class="amount-main">${fmt(principalUsd)}  (ស្មើនឹង ${fmtKHR(principalUsd, rate)})</div>
+        <div class="amount-breakdown">
+          <span>អត្រាការប្រាក់ព្រមព្រៀង៖ <strong>${intRule ? `${escapePrintHtml(intRule)} (គិតនៅថ្ងៃសង)` : "0% (គ្មានការប្រាក់)"}</strong></span>
+          ${graceDays > 0 ? `<span>• អនុគ្រោះ៖ <strong>${graceDays} ថ្ងៃដំបូង</strong></span>` : ""}
+          <span>• កំណត់ត្រូវសង៖ <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (${escapePrintHtml(creditTermLabel)})` : ""}</span>
+        </div>
+      </div>
+    `;
+  } else {
+    amountCardHtml = `
+      <div class="amount-card">
+        <div style="font-size:${px(11)};font-weight:700;color:#475569;margin-bottom:1px">
+          ទឹកប្រាក់នៅជំពាក់សរុបត្រូវទូទាត់សងជូន ${escapePrintHtml(info.nameKm)}
+        </div>
+        <div class="amount-main">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
+        <div class="amount-breakdown">
+          <span>ប្រាក់ដើមនៅជំពាក់៖ <strong>${fmt(principalUsd)}</strong></span>
+          ${
+            hasInterest
+              ? `<span>• ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""}៖ <strong style="color:#b45309">+${fmt(accruedInterestUsd)}</strong></span>`
+              : `<span>• ការប្រាក់៖ <strong>${intRule ? escapePrintHtml(intRule) : "0% (គ្មានការប្រាក់)"}</strong></span>`
+          }
+          ${graceDays > 0 ? `<span>• អនុគ្រោះគ្មានការប្រាក់៖ <strong>${graceDays} ថ្ងៃដំបូង</strong></span>` : ""}
+          <span>• កំណត់ត្រូវសង៖ <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (${escapePrintHtml(creditTermLabel)})` : ""}</span>
+        </div>
+      </div>
+    `;
+  }
 
   const html = `
     <div class="legal-page">
@@ -1027,35 +1632,24 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
             <strong>អាសយដ្ឋានបច្ចុប្បន្ន៖</strong> ${escapePrintHtml(account.siteLocation || "ភូមិ........................ ឃុំ........................ ស្រុក........................ ខេត្តព្រៃវែង")}
           </div>
           ${
-            account.guarantorName
+            witnessName
               ? `<div style="margin-top:3px;border-top:1px dashed #cbd5e1;padding-top:3px">
-                   <strong>អ្នកធានារួមគ្នា៖</strong> ${escapePrintHtml(account.guarantorName)}
-                   ${account.guarantorPhone ? ` • <strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(account.guarantorPhone)}` : ""}
+                   <strong>អ្នកធានារួមគ្នា / សាក្សី៖</strong> ${escapePrintHtml(witnessName)}
+                   ${witnessPhone ? ` • <strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(witnessPhone)}` : ""}
                  </div>`
               : ""
           }
         </div>
 
-        <div class="amount-card">
-          <div style="font-size:${px(11)};font-weight:700;color:#475569;margin-bottom:1px">
-            ទឹកប្រាក់នៅជំពាក់សរុបត្រូវទូទាត់សងជូន ${escapePrintHtml(info.nameKm)}
-          </div>
-          <div class="amount-main">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
-          <div class="amount-breakdown">
-            <span>ប្រាក់ដើមនៅជំពាក់៖ <strong>${fmt(principalUsd)}</strong></span>
-            ${
-              hasInterest
-                ? `<span>• ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""}៖ <strong style="color:#b45309">+${fmt(accruedInterestUsd)}</strong></span>`
-                : `<span>• ការប្រាក់៖ <strong>${intRule ? escapePrintHtml(intRule) : "0% (គ្មានការប្រាក់)"}</strong></span>`
-            }
-            ${graceDays > 0 ? `<span>• អនុគ្រោះគ្មានការប្រាក់៖ <strong>${graceDays} ថ្ងៃដំបូង</strong></span>` : ""}
-            <span>• កំណត់ត្រូវសង៖ <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (${escapePrintHtml(creditTermLabel)})` : ""}</span>
-          </div>
-        </div>
+        ${amountCardHtml}
 
         ${
-          unpaidRows
-            ? `<div style="font-size:${px(11.4)};font-weight:700;margin-bottom:2px">តារាងបញ្ជីវិក្កយបត្រ / បំណុលលម្អិតដែលនៅជំពាក់៖</div>
+          tableRowsHtml
+            ? `<div style="font-size:${px(11.3)};font-weight:700;margin-bottom:2px">${
+                hideTotals
+                  ? "តារាងបញ្ជីវិក្កយបត្រ / មុខសម្ភារៈទិញជំពាក់៖"
+                  : "តារាងបញ្ជីវិក្កយបត្រ / បំណុលលម្អិតដែលនៅជំពាក់៖"
+              }</div>
                <table class="legal-table">
                  <thead>
                    <tr>
@@ -1063,20 +1657,26 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
                      <th>កាលបរិច្ឆេទ</th>
                      <th>លេខកូដ</th>
                      <th>បរិយាយសម្ភារៈ</th>
-                     <th class="num">ដើម ($)</th>
-                     <th class="num">បានសង</th>
-                     <th class="num">នៅខ្វះ ($)</th>
+                     ${
+                       hideTotals
+                         ? ""
+                         : `<th class="num">ដើម ($)</th><th class="num">បានសង</th><th class="num">នៅខ្វះ ($)</th>`
+                     }
                    </tr>
                  </thead>
-                 <tbody>${unpaidRows}</tbody>
-                 <tfoot>
-                   <tr>
-                     <td colspan="4" class="num">សរុបបំណុលប្រាក់ដើម</td>
-                     <td class="num">${fmt(totalOrigRow)}</td>
-                     <td class="num" style="color:#047857">${fmt(totalPaidRow)}</td>
-                     <td class="num" style="color:#991b1b">${fmt(principalUsd)}</td>
-                   </tr>
-                 </tfoot>
+                 <tbody>${tableRowsHtml}</tbody>
+                 ${
+                   hideTotals
+                     ? ""
+                     : `<tfoot>
+                          <tr>
+                            <td colspan="4" class="num">សរុបបំណុលប្រាក់ដើម</td>
+                            <td class="num">${fmt(totalOrigRow)}</td>
+                            <td class="num" style="color:#047857">${fmt(totalPaidRow)}</td>
+                            <td class="num" style="color:#991b1b">${fmt(principalUsd)}</td>
+                          </tr>
+                        </tfoot>`
+                 }
                </table>`
             : ""
         }
@@ -1085,32 +1685,13 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
           ${clausesHtml}
         </div>
 
-        <div class="sign-block">
-          <div class="date-line">
-            ${escapePrintHtml(placeDateText)}
-          </div>
-
-          <div class="thumb-grid">
-            <div>
-              <div class="thumb-title">ស្នាមមេដៃស្តាំ កូនបំណុល</div>
-              <div class="thumb-box"></div>
-              <div class="thumb-name">${escapePrintHtml(account.name)}</div>
-              ${account.phone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(account.phone)}</div>` : ""}
-            </div>
-            <div>
-              <div class="thumb-title">ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី</div>
-              <div class="thumb-box"></div>
-              <div class="thumb-name">${escapePrintHtml(account.guarantorName || "................................")}</div>
-              ${account.guarantorPhone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(account.guarantorPhone)}</div>` : ""}
-            </div>
-            <div>
-              <div class="thumb-title">ហត្ថលេខា ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)</div>
-              <div class="thumb-box"></div>
-              <div class="thumb-name">${escapePrintHtml(info.nameKm)}</div>
-              <div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
-            </div>
-          </div>
-        </div>
+        ${renderOfficialThumbprintBlockHtml({
+          account,
+          info,
+          witnessName,
+          witnessPhone,
+          placeDateText,
+        })}
       </div>
     </div>
   `;
@@ -1124,8 +1705,239 @@ export function printDepotDebtAgreement(account, depotSettings = null, customOpt
 }
 
 /**
- * Generates a crisp high-DPI Pure-Khmer Cambodian Thumbprint Debt Agreement PNG
- * so smartphone / iOS PWA users can 1-tap share, save, or print the official agreement cleanly!
+ * Document 2 — Official 1-Page A4 Cambodian Debt Settlement & Remaining Balance / Full Payoff Certificate
+ * (លិខិតទូទាត់សងបំណុល និងបញ្ជាក់សមតុល្យនៅសល់ / លិខិតបញ្ជាក់ការសងផ្តាច់បំណុល ១០០%)
+ * Shows Original Purchase Date, Original Principal, Interest + Optional Waiver, Payment History,
+ * Updated Remaining Balance (or 100% Paid Off), editable legal articles, and generous open thumbprint block.
+ */
+export function printDepotDebtSettlementDoc(account, depotSettings = null, customOptions = null) {
+  if (!account) return;
+  const opts = customOptions && typeof customOptions === "object" ? customOptions : {};
+  const info = getHeaderInfo(depotSettings);
+  const rate = getRuntimeExchangeRate();
+  const snap = computeDebtSettlementSnapshot(account, opts);
+  const intRule = formatKhmerInterestRule(account);
+  const nationalId = String(opts.nationalId ?? account.nationalId ?? "").trim();
+  const witnessName = String(opts.guarantorName ?? account.guarantorName ?? "").trim();
+  const witnessPhone = String(opts.guarantorPhone ?? account.guarantorPhone ?? "").trim();
+  const dueDateKh =
+    String(opts.dueDateText || "").trim() ||
+    (account.nextDueDate
+      ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
+      : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........");
+  const defaultTitle = snap.isFullPayoff
+    ? "លិខិតបញ្ជាក់ការទូទាត់សងផ្តាច់បំណុល"
+    : "លិខិតទូទាត់សងបំណុល និងបញ្ជាក់សមតុល្យនៅសល់";
+  const docTitleText = String(opts.docTitle || "").trim() || defaultTitle;
+  const placeDateText =
+    String(opts.placeDateLine || "").trim() || `ធ្វើនៅខេត្តព្រៃវែង ${snap.settlementDateKh}`;
+
+  const activeRules =
+    Array.isArray(opts.rules) && opts.rules.length > 0
+      ? opts.rules.filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
+      : buildDefaultDebtSettlementRules(account, depotSettings, {
+          ...opts,
+          dueDateText: dueDateKh,
+          guarantorName: witnessName,
+        });
+
+  const clausesHtml = activeRules
+    .map((rule, idx) => {
+      const rawTitle = String(rule.title || "").trim() || `ប្រការ ${toKhmerNumber(idx + 1)}`;
+      const heading = rawTitle.endsWith("៖") ? rawTitle : `${rawTitle}៖`;
+      const body = String(rule.body || "").trim();
+      return `
+        <div class="clause-item">
+          <span class="clause-head">${escapePrintHtml(heading)}</span>
+          ${escapePrintHtml(body)}
+        </div>`;
+    })
+    .join("");
+
+  // Build compact history rows (original credit invoices + recorded repayments, capped to fit 1 page A4)
+  const historyRows = [];
+  for (const o of (account.allOrders || []).slice(0, 5)) {
+    const desc =
+      (o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 68) ||
+      "ទិញជំពាក់សម្ភារៈ";
+    historyRows.push({
+      date: formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10),
+      ref: o.id,
+      typeKm: "ទិញជំពាក់ (+)",
+      desc,
+      debit: round2(Number(o.total_usd || 0)),
+      credit: 0,
+    });
+  }
+  for (const p of (account.accountPayments || []).filter((x) => Number(x?.amount_usd || 0) > 0).slice(-5)) {
+    historyRows.push({
+      date: formatKhmerDateTime(p.created_at, false) || String(p.created_at || "").slice(0, 10),
+      ref: p.order_id || "PAY",
+      typeKm: p.payment_method === "bank" ? "សងតាម ABA (−)" : "សងសាច់ប្រាក់ (−)",
+      desc: String(p.reference_note || "បង់សងបំណុល").slice(0, 68),
+      debit: 0,
+      credit: round2(Number(p.amount_usd || 0)),
+    });
+  }
+
+  const historyRowsHtml = historyRows
+    .map(
+      (r, idx) => `
+      <tr>
+        <td class="center">${idx + 1}</td>
+        <td style="white-space:nowrap">${escapePrintHtml(r.date)}</td>
+        <td style="font-family:ui-monospace,monospace;font-size:9.3px;white-space:nowrap">${escapePrintHtml(r.ref)}</td>
+        <td><strong>${escapePrintHtml(r.typeKm)}</strong> — ${escapePrintHtml(r.desc)}</td>
+        <td class="num">${r.debit > 0 ? fmt(r.debit) : "—"}</td>
+        <td class="num" style="color:#047857;font-weight:700">${r.credit > 0 ? fmt(r.credit) : "—"}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const fontScale = resolvePrintFontScale(depotSettings, opts.fontScale);
+  const px = (base) => `${Math.round(base * fontScale * 10) / 10}px`;
+  const css = buildOfficialAgreementCss(fontScale, {
+    compactMode: historyRows.length > 4 || activeRules.length > 4,
+  });
+
+  const html = `
+    <div class="legal-page">
+      <div class="legal-border">
+        <div class="kingdom-head">
+          <div class="moul kingdom-main">ព្រះរាជាណាចក្រកម្ពុជា</div>
+          <div class="moul kingdom-motto">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
+          <div class="title-band">
+            <div class="moul">${escapePrintHtml(docTitleText)}</div>
+            <div class="status-pill ${snap.isFullPayoff ? "full" : "partial"}">
+              ${
+                snap.isFullPayoff
+                  ? "ស្ថានភាព៖ បានទូទាត់សងផ្តាច់ ១០០% — បិទបំណុលរួចរាល់"
+                  : "ស្ថានភាព៖ សងប្រាក់ជាដំណាក់កាល — បញ្ជាក់សមតុល្យនៅជំពាក់បន្ត"
+              }
+            </div>
+          </div>
+        </div>
+
+        <div class="ref-strip">
+          <span><strong>ម្ចាស់បំណុល៖</strong> ${escapePrintHtml(info.nameKm)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</span>
+          <span style="font-family:ui-monospace,monospace">លេខ៖ ${escapePrintHtml(snap.settlementRef)} (យោង ${escapePrintHtml(snap.agreementRef)})</span>
+        </div>
+
+        <div class="party-box">
+          <div class="party-grid">
+            <div><strong>កូនបំណុល៖</strong> ${escapePrintHtml(account.name)}</div>
+            <div><strong>លេខអត្តសញ្ញាណប័ណ្ណ៖</strong> ${escapePrintHtml(nationalId || "........................................")}</div>
+            <div><strong>លេខទូរស័ព្ទ៖</strong> ${escapePrintHtml(account.phone || "........................................")}</div>
+            <div><strong>កាលបរិច្ឆេទជំពាក់ដំបូង៖</strong> ${escapePrintHtml(snap.originalDateKh)}</div>
+            <div><strong>កាលបរិច្ឆេទទូទាត់សង៖</strong> ${escapePrintHtml(snap.settlementDateKh)}</div>
+            <div><strong>រយៈពេលជំពាក់សរុប៖</strong> ${escapePrintHtml(snap.durationKm)}${intRule ? ` (${escapePrintHtml(intRule)})` : ""}</div>
+          </div>
+          <div style="margin-top:3px">
+            <strong>អាសយដ្ឋានបច្ចុប្បន្ន៖</strong> ${escapePrintHtml(account.siteLocation || "ភូមិ........................ ឃុំ........................ ស្រុក........................ ខេត្តព្រៃវែង")}
+          </div>
+          ${
+            witnessName
+              ? `<div style="margin-top:3px;border-top:1px dashed #cbd5e1;padding-top:3px">
+                   <strong>អ្នកធានា / សាក្សី៖</strong> ${escapePrintHtml(witnessName)}
+                   ${witnessPhone ? ` • <strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(witnessPhone)}` : ""}
+                 </div>`
+              : ""
+          }
+        </div>
+
+        <div class="amount-card ${snap.isFullPayoff ? "settled" : ""}">
+          <div style="font-size:${px(10.8)};font-weight:700;color:${snap.isFullPayoff ? "#065f46" : "#475569"};margin-bottom:1px">
+            ${
+              snap.isFullPayoff
+                ? "សមតុល្យបំណុលបច្ចុប្បន្ន (បានទូទាត់សងផ្តាច់គ្រប់ចំនួន)"
+                : `សមតុល្យនៅជំពាក់បន្តត្រូវសងជូន ${escapePrintHtml(info.nameKm)}`
+            }
+          </div>
+          <div class="amount-main">
+            ${
+              snap.isFullPayoff
+                ? "$0.00 — សងផ្តាច់ ១០០% រួចរាល់"
+                : `${fmt(snap.remainingTotalDueUsd)}  (ស្មើនឹង ${fmtKHR(snap.remainingTotalDueUsd, rate)})`
+            }
+          </div>
+          <div class="settle-grid">
+            <div>
+              <div class="settle-cell-lbl">ប្រាក់ដើមជំពាក់ដំបូង</div>
+              <div class="settle-cell-val">${fmt(snap.originalPrincipalUsd)}</div>
+            </div>
+            <div>
+              <div class="settle-cell-lbl">ការប្រាក់ព្រមព្រៀង${snap.interestWaiverUsd > 0.009 ? " (ក្រោយបញ្ចុះ)" : ""}</div>
+              <div class="settle-cell-val" style="color:#b45309">+${fmt(snap.totalInterestAgreedUsd)}</div>
+            </div>
+            <div>
+              <div class="settle-cell-lbl">សរុបរួម (ដើម+ការប្រាក់)</div>
+              <div class="settle-cell-val">${fmt(snap.grandTotalWithInterestUsd)}</div>
+            </div>
+            <div>
+              <div class="settle-cell-lbl">បានទូទាត់សងសរុប</div>
+              <div class="settle-cell-val" style="color:#047857">-${fmt(snap.totalPaidAllUsd)}</div>
+            </div>
+          </div>
+          ${
+            snap.thisPaymentUsd > 0.009 || snap.interestWaiverUsd > 0.009 || !snap.isFullPayoff
+              ? `<div class="amount-breakdown" style="margin-top:4px;">
+                   ${snap.thisPaymentUsd > 0.009 ? `<span>បង់សងលើកនេះ៖ <strong style="color:#047857">${fmt(snap.thisPaymentUsd)} (${fmtKHR(snap.thisPaymentUsd, rate)})</strong></span>` : ""}
+                   ${snap.interestWaiverUsd > 0.009 ? `<span>• អនុគ្រោះ/បញ្ចុះការប្រាក់៖ <strong style="color:#047857">-${fmt(snap.interestWaiverUsd)}</strong></span>` : ""}
+                   ${!snap.isFullPayoff ? `<span>• កំណត់សងនៅសល់៖ <strong>${escapePrintHtml(dueDateKh)}</strong></span>` : ""}
+                 </div>`
+              : ""
+          }
+        </div>
+
+        ${
+          historyRowsHtml
+            ? `<div style="font-size:${px(11.2)};font-weight:700;margin-bottom:2px">តារាងសង្ខេបបំណុលដើម និងប្រវត្តិការបង់សង៖</div>
+               <table class="legal-table">
+                 <thead>
+                   <tr>
+                     <th class="center" style="width:24px">ល.រ</th>
+                     <th>កាលបរិច្ឆេទ</th>
+                     <th>លេខកូដ</th>
+                     <th>ប្រតិបត្តិការ / បរិយាយ</th>
+                     <th class="num">ជំពាក់ ($)</th>
+                     <th class="num">បានសង ($)</th>
+                   </tr>
+                 </thead>
+                 <tbody>${historyRowsHtml}</tbody>
+               </table>`
+            : ""
+        }
+
+        <div class="clauses">
+          ${clausesHtml}
+        </div>
+
+        ${renderOfficialThumbprintBlockHtml({
+          account,
+          info,
+          witnessName,
+          witnessPhone,
+          placeDateText,
+        })}
+      </div>
+    </div>
+  `;
+
+  printHtmlIsolated({
+    pageCss: "@page { size: A4 portrait; margin: 0; }",
+    bodyCss: css,
+    html,
+    docTitle: snap.isFullPayoff
+      ? `លិខិតសងផ្តាច់បំណុល-${account.name || ""}`
+      : `លិខិតសងបំណុល-${account.name || ""}`,
+  });
+}
+
+/**
+ * Generates a crisp high-DPI Pure-Khmer Cambodian Thumbprint PNG for BOTH:
+ *  - Document 1: Initial Debt Acknowledgment Agreement (honoring no_total_no_interest / principal_only / full_with_interest)
+ *  - Document 2: Partial Settlement / Full Payoff Certificate (with original date, principal, interest, paid & remaining!)
+ * Uses the upgraded open solid-line thumbprint area with generous space for big thumbprints.
  */
 export async function shareOrDownloadDebtAgreementImage(
   account,
@@ -1136,40 +1948,60 @@ export async function shareOrDownloadDebtAgreementImage(
     return { shared: false, downloaded: false };
   }
   const opts = customOptions && typeof customOptions === "object" ? customOptions : {};
+  const isSettlement = opts.docMode === "settlement";
+  const mode = normalizeAgreementAmountMode(opts.amountDisplayMode);
   const info = getHeaderInfo(depotSettings);
   const rate = getRuntimeExchangeRate();
-  const principalUsd = round2(Number(account.balanceDueUsd || 0));
+  const snap = computeDebtSettlementSnapshot(account, opts);
+  const principalUsd = round2(Number(account.balanceDueUsd || account.totalDebitUsd || 0));
   const accruedInterestUsd = round2(Number(account.accruedInterestUsd || 0));
   const hasInterest = accruedInterestUsd > 0.009;
   const totalPayable = round2(
     Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd),
   );
   const intRule = formatKhmerInterestRule(account);
-  const unpaidOrders = (account.unpaidOrders || []).slice(0, 8);
+  const sourceOrders = (
+    (account.unpaidOrders || []).length > 0 ? account.unpaidOrders : account.allOrders || []
+  ).slice(0, 7);
   const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
   const nationalId = String(opts.nationalId ?? account.nationalId ?? "").trim();
+  const witnessName = String(opts.guarantorName ?? account.guarantorName ?? "").trim();
+  const witnessPhone = String(opts.guarantorPhone ?? account.guarantorPhone ?? "").trim();
   const dueDateText =
     String(opts.dueDateText || "").trim() ||
     account.nextDueDate ||
     "........ / ........ / 20........";
-  const docTitleText =
-    String(opts.docTitle || "").trim() || "លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់";
+  const defaultTitle = isSettlement
+    ? snap.isFullPayoff
+      ? "លិខិតបញ្ជាក់ការទូទាត់សងផ្តាច់បំណុល"
+      : "លិខិតទូទាត់សងបំណុល និងបញ្ជាក់សមតុល្យនៅសល់"
+    : "លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់";
+  const docTitleText = String(opts.docTitle || "").trim() || defaultTitle;
   const placeDateText =
-    String(opts.placeDateLine || "").trim() || `ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`;
+    String(opts.placeDateLine || "").trim() || `ធ្វើនៅខេត្តព្រៃវែង ${isSettlement ? snap.settlementDateKh : todayKh}`;
   const customRules =
     Array.isArray(opts.rules) && opts.rules.length > 0
       ? opts.rules.filter((r) => r && (String(r.title || "").trim() || String(r.body || "").trim()))
-      : buildDefaultDebtAgreementRules(account, depotSettings, { dueDateText });
+      : isSettlement
+        ? buildDefaultDebtSettlementRules(account, depotSettings, {
+            ...opts,
+            dueDateText,
+            guarantorName: witnessName,
+          })
+        : buildDefaultDebtAgreementRules(account, depotSettings, {
+            dueDateText,
+            amountDisplayMode: mode,
+            guarantorName: witnessName,
+          });
 
   const fs = Math.min(1.26, Math.max(0.9, resolvePrintFontScale(depotSettings, opts.fontScale)));
   const fpx = (b) => Math.round(b * fs * 10) / 10;
   const W = 800;
   const PAD = 40;
-  const rowH = Math.round(42 * Math.max(1, fs * 0.96));
+  const rowH = Math.round(40 * Math.max(1, fs * 0.96));
   const clauseLineH = Math.round(23 * fs);
   const maxTextW = W - PAD * 2;
 
-  // Measure wrapped clause lines so canvas height always fits cleanly without clipping
   const measureCanvas = document.createElement("canvas");
   const mCtx = measureCanvas.getContext("2d");
   mCtx.font = `500 ${fpx(14)}px "Battambang", "Noto Sans Khmer", system-ui, sans-serif`;
@@ -1195,10 +2027,19 @@ export async function shareOrDownloadDebtAgreementImage(
     return wrapText(`${prefix} ${String(r.body || "").trim()}`, maxTextW);
   });
   const totalClauseLines = wrappedClauses.reduce((s, lines) => s + lines.length, 0);
-  const clausesH = totalClauseLines * clauseLineH + wrappedClauses.length * 10 + 20;
+  const clausesH = totalClauseLines * clauseLineH + wrappedClauses.length * 10 + 24;
 
-  const tableH = unpaidOrders.length > 0 ? 76 + unpaidOrders.length * rowH : 0;
-  const H = 660 + tableH + clausesH + (hasInterest ? 38 : 0);
+  const tableH = sourceOrders.length > 0 ? 74 + sourceOrders.length * rowH : 0;
+  const amountBoxH = isSettlement
+    ? 124
+    : mode === "no_total_no_interest"
+      ? 62
+      : mode === "principal_only"
+        ? 86
+        : hasInterest
+          ? 96
+          : 68;
+  const H = 610 + amountBoxH + tableH + clausesH;
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -1214,7 +2055,7 @@ export async function shareOrDownloadDebtAgreementImage(
   ctx.strokeRect(16, 16, W - 32, H - 32);
 
   // Kingdom of Cambodia Official Header
-  let y = 54;
+  let y = 52;
   ctx.textAlign = "center";
   ctx.fillStyle = "#0f172a";
   ctx.font = '800 20px "Moul", "Noto Sans Khmer", serif';
@@ -1222,7 +2063,7 @@ export async function shareOrDownloadDebtAgreementImage(
   y += 26;
   ctx.font = '700 16px "Moul", "Noto Sans Khmer", serif';
   ctx.fillText("ជាតិ  សាសនា  ព្រះមហាក្សត្រ", W / 2, y);
-  y += 18;
+  y += 16;
 
   ctx.strokeStyle = "#0f172a";
   ctx.lineWidth = 2;
@@ -1232,7 +2073,7 @@ export async function shareOrDownloadDebtAgreementImage(
   ctx.stroke();
 
   y += 32;
-  ctx.font = '800 21px "Moul", "Noto Sans Khmer", serif';
+  ctx.font = '800 20px "Moul", "Noto Sans Khmer", serif';
   ctx.fillText(docTitleText, W / 2, y, maxTextW);
   y += 24;
   ctx.fillStyle = "#475569";
@@ -1250,61 +2091,133 @@ export async function shareOrDownloadDebtAgreementImage(
   // Debtor Information Block
   y += 26;
   ctx.fillStyle = "#0f172a";
-  ctx.font = '600 15px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '600 14.5px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
     `កូនបំណុល៖ ${account.name || "—"}   •   អត្តសញ្ញាណប័ណ្ណ៖ ${nationalId || ".................."}   •   ទូរស័ព្ទ៖ ${account.phone || ".................."}`,
     PAD,
     y,
     maxTextW,
   );
-  y += 26;
+  y += 24;
   ctx.fillStyle = "#334155";
-  ctx.font = '500 14.5px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '500 14px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
     `អាសយដ្ឋាន៖ ${account.siteLocation || "................................................................"}`,
     PAD,
     y,
     maxTextW,
   );
-  y += 20;
+  y += 22;
+  ctx.fillStyle = "#475569";
+  ctx.font = '600 13.5px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.fillText(
+    isSettlement
+      ? `ថ្ងៃជំពាក់ដំបូង៖ ${snap.originalDateKh}   •   ថ្ងៃទូទាត់សង៖ ${snap.settlementDateKh}   •   រយៈពេល៖ ${snap.durationKm}`
+      : `កាលបរិច្ឆេទជំពាក់ដំបូង៖ ${snap.originalDateKh}   •   កំណត់ត្រូវសង៖ ${dueDateText}`,
+    PAD,
+    y,
+    maxTextW,
+  );
+  y += 18;
 
-  // Highlighted Debt Total Box (Principal + Accrued Interest)
-  const boxH = hasInterest ? 96 : 68;
-  ctx.fillStyle = "#f8fafc";
-  ctx.strokeStyle = "#0f172a";
+  // Highlighted Summary Box (adapts cleanly to Doc 1 mode or Doc 2 Settlement)
+  ctx.fillStyle = isSettlement && snap.isFullPayoff ? "#ecfdf5" : "#f8fafc";
+  ctx.strokeStyle = isSettlement && snap.isFullPayoff ? "#059669" : "#0f172a";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(PAD, y, maxTextW, boxH, 10);
+  ctx.roundRect(PAD, y, maxTextW, amountBoxH, 10);
   ctx.fill();
   ctx.stroke();
 
   ctx.textAlign = "center";
-  ctx.fillStyle = "#991b1b";
-  ctx.font = '900 23px "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(
-    `${fmt(totalPayable)}  (ស្មើនឹង ${fmtKHR(totalPayable, rate)})`,
-    W / 2,
-    y + 38,
-    maxTextW - 24,
-  );
-  if (hasInterest) {
-    ctx.fillStyle = "#92400e";
-    ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+  if (isSettlement) {
+    ctx.fillStyle = snap.isFullPayoff ? "#065f46" : "#991b1b";
+    ctx.font = '900 22px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(
-      `ប្រាក់ដើមនៅជំពាក់៖ ${fmt(principalUsd)}   +   ការប្រាក់កើតឡើង${intRule ? ` (${intRule})` : ""}៖ +${fmt(accruedInterestUsd)}`,
+      snap.isFullPayoff
+        ? "$0.00 — បានទូទាត់សងផ្តាច់ ១០០% រួចរាល់"
+        : `នៅជំពាក់បន្ត៖ ${fmt(snap.remainingTotalDueUsd)} (${fmtKHR(snap.remainingTotalDueUsd, rate)})`,
+      W / 2,
+      y + 38,
+      maxTextW - 24,
+    );
+    ctx.fillStyle = "#334155";
+    ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `ប្រាក់ដើម៖ ${fmt(snap.originalPrincipalUsd)}  +  ការប្រាក់៖ ${fmt(snap.totalInterestAgreedUsd)}  =  សរុប ${fmt(snap.grandTotalWithInterestUsd)}`,
       W / 2,
       y + 72,
       maxTextW - 24,
     );
+    ctx.fillStyle = "#047857";
+    ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `បានទូទាត់សងសរុប៖ -${fmt(snap.totalPaidAllUsd)}${snap.thisPaymentUsd > 0.009 ? ` (បង់លើកនេះ ${fmt(snap.thisPaymentUsd)})` : ""}${snap.interestWaiverUsd > 0.009 ? ` • បញ្ចុះការប្រាក់ -${fmt(snap.interestWaiverUsd)}` : ""}`,
+      W / 2,
+      y + 102,
+      maxTextW - 24,
+    );
+  } else if (mode === "no_total_no_interest") {
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '700 15px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      "លិខិតទទួលស្គាល់បំណុលដំបូង — តម្លៃសរុប និងការប្រាក់គណនានៅថ្ងៃទូទាត់សង",
+      W / 2,
+      y + 37,
+      maxTextW - 24,
+    );
+  } else if (mode === "principal_only") {
+    ctx.fillStyle = "#991b1b";
+    ctx.font = '900 22px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `ប្រាក់ដើម៖ ${fmt(principalUsd)}  (ស្មើនឹង ${fmtKHR(principalUsd, rate)})`,
+      W / 2,
+      y + 38,
+      maxTextW - 24,
+    );
+    ctx.fillStyle = "#475569";
+    ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `អត្រាការប្រាក់ព្រមព្រៀង៖ ${intRule ? `${intRule} (គិតនៅថ្ងៃមកទូទាត់សង)` : "0% (គ្មានការប្រាក់)"}`,
+      W / 2,
+      y + 68,
+      maxTextW - 24,
+    );
+  } else {
+    ctx.fillStyle = "#991b1b";
+    ctx.font = '900 23px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `${fmt(totalPayable)}  (ស្មើនឹង ${fmtKHR(totalPayable, rate)})`,
+      W / 2,
+      y + 38,
+      maxTextW - 24,
+    );
+    if (hasInterest) {
+      ctx.fillStyle = "#92400e";
+      ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        `ប្រាក់ដើមនៅជំពាក់៖ ${fmt(principalUsd)}   +   ការប្រាក់កើតឡើង${intRule ? ` (${intRule})` : ""}៖ +${fmt(accruedInterestUsd)}`,
+        W / 2,
+        y + 72,
+        maxTextW - 24,
+      );
+    }
   }
   ctx.textAlign = "left";
-  y += boxH + 20;
+  y += amountBoxH + 18;
 
-  // Unpaid Entries Table
-  if (unpaidOrders.length > 0) {
+  // Entries Table
+  if (sourceOrders.length > 0) {
+    const hideTablePrices = !isSettlement && mode === "no_total_no_interest";
     ctx.fillStyle = "#0f172a";
     ctx.font = '700 14px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText("បញ្ជីវិក្កយបត្រ / បំណុលដែលនៅជំពាក់៖", PAD, y + 8);
+    ctx.fillText(
+      hideTablePrices
+        ? "បញ្ជីវិក្កយបត្រ / មុខសម្ភារៈទិញជំពាក់៖"
+        : "បញ្ជីវិក្កយបត្រ / បំណុលដើម៖",
+      PAD,
+      y + 8,
+    );
     y += 18;
 
     ctx.fillStyle = "#f1f5f9";
@@ -1313,13 +2226,14 @@ export async function shareOrDownloadDebtAgreementImage(
     ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText("ល.រ   លេខកូដ / បរិយាយសម្ភារៈ", PAD + 10, y + 22);
     ctx.textAlign = "right";
-    ctx.fillText("កាលបរិច្ឆេទ", W - PAD - 125, y + 22);
-    ctx.fillText("នៅខ្វះ", W - PAD - 10, y + 22);
+    ctx.fillText("កាលបរិច្ឆេទ", hideTablePrices ? W - PAD - 10 : W - PAD - 125, y + 22);
+    if (!hideTablePrices) ctx.fillText(isSettlement ? "ដើម ($)" : "នៅខ្វះ", W - PAD - 10, y + 22);
     ctx.textAlign = "left";
     y += 34;
 
-    unpaidOrders.forEach((o, idx) => {
-      const rem = round2(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)));
+    sourceOrders.forEach((o, idx) => {
+      const orig = round2(Number(o.total_usd || 0));
+      const rem = round2(Math.max(0, orig - Number(o.paid_usd || 0)));
       const desc = (o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ");
       ctx.strokeStyle = "#e2e8f0";
       ctx.lineWidth = 1;
@@ -1334,19 +2248,21 @@ export async function shareOrDownloadDebtAgreementImage(
         `${idx + 1}. ${o.id}${desc ? ` • ${desc}` : ""}`,
         PAD + 10,
         y + 24,
-        maxTextW - 260,
+        hideTablePrices ? maxTextW - 180 : maxTextW - 260,
       );
       ctx.textAlign = "right";
       ctx.fillStyle = "#64748b";
       ctx.font = '500 12.5px "Noto Sans Khmer", system-ui, sans-serif';
       ctx.fillText(
         formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10),
-        W - PAD - 125,
+        hideTablePrices ? W - PAD - 10 : W - PAD - 125,
         y + 24,
       );
-      ctx.fillStyle = "#991b1b";
-      ctx.font = "800 14px system-ui, sans-serif";
-      ctx.fillText(fmt(rem), W - PAD - 10, y + 24);
+      if (!hideTablePrices) {
+        ctx.fillStyle = isSettlement ? "#0f172a" : "#991b1b";
+        ctx.font = "800 14px system-ui, sans-serif";
+        ctx.fillText(fmt(isSettlement ? orig : rem), W - PAD - 10, y + 24);
+      }
       ctx.textAlign = "left";
       y += rowH;
     });
@@ -1364,53 +2280,35 @@ export async function shareOrDownloadDebtAgreementImage(
     y += 10;
   });
 
-  // Date & 3 Official Thumbprint Boxes
-  y += 22;
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#334155";
-  ctx.font = '600 14px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
-  ctx.fillText(placeDateText, W - PAD, y);
-  ctx.textAlign = "left";
-
-  y += 28;
-  const colW = (W - PAD * 2) / 3;
-  const cols = [
-    { title: "ស្នាមមេដៃស្តាំ កូនបំណុល", sub: account.name || "—" },
-    { title: "ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី", sub: account.guarantorName || "........................" },
-    { title: "ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)", sub: info.nameKm },
-  ];
-  cols.forEach((col, i) => {
-    const cx = PAD + colW * i + colW / 2;
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#0f172a";
-    ctx.font = '700 14.5px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(col.title, cx, y);
-
-    ctx.strokeStyle = "#64748b";
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx - 44, y + 14, 88, 96);
-    ctx.setLineDash([]);
-
-    ctx.fillStyle = "#334155";
-    ctx.font = '600 14px "Noto Sans Khmer", system-ui, sans-serif';
-    ctx.fillText(col.sub, cx, y + 132, colW - 16);
+  // Upgraded Open Solid-Line Thumbprint & Signature Block
+  drawOfficialThumbprintBlockCanvas(ctx, {
+    W,
+    PAD,
+    yStart: y + 24,
+    account,
+    info,
+    witnessName,
+    witnessPhone,
+    placeDateText,
   });
-  ctx.textAlign = "left";
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return { shared: false, downloaded: false };
   const safeName = String(account.name || "debtor")
     .replace(/[^a-zA-Z0-9\u1780-\u17FF_-]+/g, "-")
     .slice(0, 32);
-  const fileName = `debt-agreement-${safeName}.png`;
+  const fileName = isSettlement
+    ? `debt-settlement-${safeName}.png`
+    : `debt-agreement-${safeName}.png`;
 
   try {
     const file = new File([blob], fileName, { type: "image/png" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        title: `លិខិតទទួលស្គាល់បំណុល — ${account.name}`,
-        text: `លិខិតទទួលស្គាល់បំណុល ${account.name} • ${fmt(totalPayable)}`,
+        title: `${docTitleText} — ${account.name}`,
+        text: isSettlement
+          ? `${docTitleText} ${account.name} • នៅជំពាក់ ${fmt(snap.remainingTotalDueUsd)}`
+          : `${docTitleText} ${account.name}`,
         files: [file],
       });
       return { shared: true, downloaded: false };
@@ -1876,7 +2774,7 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   ctx.fillStyle = "#94a3b8";
   ctx.font = '600 13px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.textAlign = "center";
-  ctx.fillText(`${info.nameKm} • 📞 ${info.phone} • ${info.footer}`, W / 2, H - 22);
+  ctx.fillText(`${info.nameKm} • ទូរស័ព្ទ៖ ${info.phone} • ${info.footer}`, W / 2, H - 22);
   ctx.textAlign = "left";
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));

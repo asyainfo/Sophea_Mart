@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FiFileText,
@@ -10,14 +10,22 @@ import {
   FiChevronDown,
   FiRotateCcw,
   FiSave,
+  FiCheckCircle,
+  FiRefreshCw,
+  FiEyeOff,
+  FiDollarSign,
 } from "react-icons/fi";
 import Modal from "../../../shared/components/ui/Modal";
 import Button from "../../../shared/components/ui/Button";
 import DepotFontSizePicker from "../components/DepotFontSizePicker";
 import {
+  AGREEMENT_AMOUNT_DISPLAY_MODES,
   buildDefaultDebtAgreementRules,
+  buildDefaultDebtSettlementRules,
+  computeDebtSettlementSnapshot,
   KHMER_AGREEMENT_RULE_PRESETS,
   printDepotDebtAgreement,
+  resolveAccountOriginalPurchaseDate,
   shareOrDownloadDebtAgreementImage,
   toKhmerNumber,
 } from "../utils/printer/creditBook";
@@ -26,10 +34,16 @@ import { depotApi } from "../services/depotApi";
 import { clampPrintFontScale, normalizeDepotSettings } from "../utils/depotSettings";
 import { fmt, fmtKHR } from "../../../shared/utils/currency";
 
+const TITLE_AGREEMENT = "លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់";
+const TITLE_SETTLEMENT_PARTIAL = "លិខិតទូទាត់សងបំណុល និងបញ្ជាក់សមតុល្យនៅសល់";
+const TITLE_SETTLEMENT_FULL = "លិខិតបញ្ជាក់ការទូទាត់សងផ្តាច់បំណុល";
+
 export default function DepotDebtAgreementModal({
   open = false,
   onClose,
   account = null,
+  initialDocMode = "agreement", // "agreement" | "settlement"
+  initialSettlementContext = null,
   depotSettings = null,
   actorEmail = "",
   onSettingsUpdated,
@@ -38,8 +52,22 @@ export default function DepotDebtAgreementModal({
   const { i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
-  const [docTitle, setDocTitle] = useState("លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់");
+  const [docMode, setDocMode] = useState("agreement");
+  // Document 1 option: hide grand total & interest by default for initial thumbprint agreement
+  const [amountDisplayMode, setAmountDisplayMode] = useState("no_total_no_interest");
+  // Document 2 options (Partial Settlement / Full Payoff Certificate)
+  const [settlementType, setSettlementType] = useState("partial"); // "partial" | "full"
+  const [originalDateIso, setOriginalDateIso] = useState("");
+  const [settlementDateIso, setSettlementDateIso] = useState("");
+  const [accruedInterestInput, setAccruedInterestInput] = useState("0");
+  const [interestWaiverInput, setInterestWaiverInput] = useState("0");
+  const [thisPaymentInput, setThisPaymentInput] = useState("0");
+
+  // Shared official legal fields
+  const [docTitle, setDocTitle] = useState(TITLE_AGREEMENT);
   const [nationalId, setNationalId] = useState("");
+  const [guarantorName, setGuarantorName] = useState("");
+  const [guarantorPhone, setGuarantorPhone] = useState("");
   const [dueDateText, setDueDateText] = useState("");
   const [placeDateLine, setPlaceDateLine] = useState("");
   const [rules, setRules] = useState([]);
@@ -51,17 +79,150 @@ export default function DepotDebtAgreementModal({
 
   useEffect(() => {
     if (!open || !account) return;
-    const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const settleIso =
+      String(initialSettlementContext?.settlementDateIso || "").slice(0, 10) || todayIso;
+    const origMeta = resolveAccountOriginalPurchaseDate(account, settleIso);
+    const todayKh = formatKhmerDateTime(`${settleIso}T05:00:00Z`, false);
     const defaultDue = account.nextDueDate
       ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
       : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........";
-    setDocTitle("លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់");
+
+    const nextMode = initialDocMode === "settlement" ? "settlement" : "agreement";
+    const autoFull =
+      Number(account.balanceDueUsd || 0) <= 0.009 &&
+      Number(account.accruedInterestUsd || 0) <= 0.009;
+    const nextSettleType = autoFull ? "full" : "partial";
+    const defaultAccrued = String(Number(account.accruedInterestUsd || 0));
+    const latestPay =
+      initialSettlementContext?.thisPaymentUsd !== undefined
+        ? Number(initialSettlementContext.thisPaymentUsd || 0)
+        : Number(
+            (account.accountPayments || [])
+              .filter((p) => Number(p?.amount_usd || 0) > 0)
+              .slice(-1)[0]?.amount_usd || 0,
+          );
+    const initAmountMode = "no_total_no_interest";
+    const initWitness = String(account.guarantorName || "").trim();
+
+    setDocMode(nextMode);
+    setAmountDisplayMode(initAmountMode);
+    setSettlementType(nextSettleType);
+    setOriginalDateIso(origMeta.isoDate);
+    setSettlementDateIso(settleIso);
+    setAccruedInterestInput(defaultAccrued);
+    setInterestWaiverInput("0");
+    setThisPaymentInput(latestPay > 0 ? String(latestPay) : "0");
     setNationalId(String(account.nationalId || "").trim());
+    setGuarantorName(initWitness);
+    setGuarantorPhone(String(account.guarantorPhone || "").trim());
     setDueDateText(defaultDue);
     setPlaceDateLine(`ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`);
     setFontScale(clampPrintFontScale(depotSettings?.print_font_scale, 1.0));
-    setRules(buildDefaultDebtAgreementRules(account, depotSettings, { dueDateText: defaultDue }));
-  }, [open, account, depotSettings]);
+
+    if (nextMode === "settlement") {
+      setDocTitle(autoFull ? TITLE_SETTLEMENT_FULL : TITLE_SETTLEMENT_PARTIAL);
+      setRules(
+        buildDefaultDebtSettlementRules(account, depotSettings, {
+          settlementType: nextSettleType,
+          originalDateIso: origMeta.isoDate,
+          settlementDateIso: settleIso,
+          accruedInterestUsd: Number(defaultAccrued || 0),
+          interestWaiverUsd: 0,
+          thisPaymentUsd: latestPay,
+          dueDateText: defaultDue,
+          guarantorName: initWitness,
+        }),
+      );
+    } else {
+      setDocTitle(TITLE_AGREEMENT);
+      setRules(
+        buildDefaultDebtAgreementRules(account, depotSettings, {
+          dueDateText: defaultDue,
+          amountDisplayMode: initAmountMode,
+          guarantorName: initWitness,
+        }),
+      );
+    }
+  }, [open, account, initialDocMode, initialSettlementContext, depotSettings]);
+
+  const liveSettlementSnap = useMemo(() => {
+    if (!account) return null;
+    return computeDebtSettlementSnapshot(account, {
+      settlementType,
+      originalDateIso,
+      settlementDateIso,
+      accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
+      interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
+      thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+    });
+  }, [
+    account,
+    settlementType,
+    originalDateIso,
+    settlementDateIso,
+    accruedInterestInput,
+    interestWaiverInput,
+    thisPaymentInput,
+  ]);
+
+  const regenerateRulesForMode = (
+    nextMode,
+    {
+      nextAmountMode = amountDisplayMode,
+      nextSettleType = settlementType,
+      useSavedTemplate = true,
+    } = {},
+  ) => {
+    if (!account) return;
+    if (nextMode === "settlement") {
+      setRules(
+        buildDefaultDebtSettlementRules(account, depotSettings, {
+          settlementType: nextSettleType,
+          originalDateIso,
+          settlementDateIso,
+          accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
+          interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
+          thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+          dueDateText,
+          guarantorName,
+        }),
+      );
+    } else {
+      setRules(
+        buildDefaultDebtAgreementRules(account, depotSettings, {
+          useSavedTemplate,
+          dueDateText,
+          amountDisplayMode: nextAmountMode,
+          guarantorName,
+        }),
+      );
+    }
+  };
+
+  const handleSwitchDocMode = (nextMode) => {
+    if (nextMode === docMode) return;
+    setDocMode(nextMode);
+    if (nextMode === "settlement") {
+      setDocTitle(
+        settlementType === "full" ? TITLE_SETTLEMENT_FULL : TITLE_SETTLEMENT_PARTIAL,
+      );
+    } else {
+      setDocTitle(TITLE_AGREEMENT);
+    }
+    regenerateRulesForMode(nextMode);
+  };
+
+  const handleSwitchAmountDisplayMode = (nextAmountMode) => {
+    setAmountDisplayMode(nextAmountMode);
+    regenerateRulesForMode("agreement", { nextAmountMode });
+  };
+
+  const handleSwitchSettlementType = (nextType) => {
+    setSettlementType(nextType);
+    setDocTitle(nextType === "full" ? TITLE_SETTLEMENT_FULL : TITLE_SETTLEMENT_PARTIAL);
+    regenerateRulesForMode("settlement", { nextSettleType: nextType });
+  };
 
   const handleUpdateRule = (idx, field, val) => {
     setRules((prev) =>
@@ -114,14 +275,9 @@ export default function DepotDebtAgreementModal({
 
   const handleResetStandard = () => {
     if (!account) return;
-    setRules(
-      buildDefaultDebtAgreementRules(account, depotSettings, {
-        useSavedTemplate: false,
-        dueDateText,
-      }),
-    );
+    regenerateRulesForMode(docMode, { useSavedTemplate: false });
     triggerToast?.(
-      isKm ? "បានកំណត់ប្រការលំនាំដើមស្តង់ដារឡើងវិញ!" : "Reset to standard Cambodian rules!",
+      isKm ? "បានបង្កើតប្រការស្តង់ដារតាមតួលេខបច្ចុប្បន្នឡើងវិញ!" : "Regenerated standard Cambodian clauses!",
       "info",
     );
   };
@@ -140,14 +296,14 @@ export default function DepotDebtAgreementModal({
       const merged = normalizeDepotSettings({
         ...(depotSettings || {}),
         print_font_scale: fontScale,
-        debt_agreement_rules: cleanRules,
+        ...(docMode === "agreement" ? { debt_agreement_rules: cleanRules } : {}),
       });
       const res = await depotApi.saveDepotSettings(merged, actorEmail);
       onSettingsUpdated?.(res.settings);
       triggerToast?.(
         isKm
-          ? `បានរក្សាទុកប្រការទាំង ${cleanRules.length} និងទំហំអក្សរ ${Math.round(fontScale * 100)}% ជាគំរូដេប៉ូលំនាំដើម!`
-          : `Saved ${cleanRules.length} rule(s) & ${Math.round(fontScale * 100)}% print font size as Depot default!`,
+          ? `បានរក្សាទុកទំហំអក្សរ ${Math.round(fontScale * 100)}%${docMode === "agreement" ? ` និងប្រការទាំង ${cleanRules.length}` : ""} ជាគំរូដេប៉ូលំនាំដើម!`
+          : `Saved ${Math.round(fontScale * 100)}% font scale${docMode === "agreement" ? ` & ${cleanRules.length} rule(s)` : ""} as Depot default!`,
         "success",
       );
     } finally {
@@ -156,8 +312,18 @@ export default function DepotDebtAgreementModal({
   };
 
   const buildCustomOptions = () => ({
+    docMode,
+    amountDisplayMode,
+    settlementType,
+    originalDateIso,
+    settlementDateIso,
+    accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
+    interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
+    thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
     docTitle: docTitle.trim(),
     nationalId: nationalId.trim(),
+    guarantorName: guarantorName.trim(),
+    guarantorPhone: guarantorPhone.trim(),
     dueDateText: dueDateText.trim(),
     placeDateLine: placeDateLine.trim(),
     fontScale,
@@ -180,7 +346,13 @@ export default function DepotDebtAgreementModal({
       );
       if (res?.downloaded) {
         triggerToast?.(
-          isKm ? "បានរក្សាទុករូបភាពលិខិតបំណុល (PNG)!" : "Saved debt agreement PNG!",
+          docMode === "settlement"
+            ? isKm
+              ? "បានរក្សាទុករូបភាពលិខិតសងបំណុល (PNG)!"
+              : "Saved settlement document PNG!"
+            : isKm
+              ? "បានរក្សាទុករូបភាពលិខិតបំណុល (PNG)!"
+              : "Saved debt agreement PNG!",
           "success",
         );
       }
@@ -204,13 +376,272 @@ export default function DepotDebtAgreementModal({
         <span className="flex items-center gap-2">
           <FiFileText className="text-slate-700 dark:text-slate-300" />
           {isKm
-            ? "កែសម្រួលប្រការ & បោះពុម្ពលិខិតបំណុល (១ ទំព័រ A4)"
-            : "Edit Rules & Print Debt Agreement (1-Page A4)"}
+            ? "លិខិតបំណុល & លិខិតសងប្រាក់ផ្តិតស្នាមមេដៃ (១ ទំព័រ A4)"
+            : "Debt Agreement & Settlement Thumbprint Docs (1-Page A4)"}
         </span>
       }
       subtitle={`${account.name || ""} • ${fmt(totalPayable)} (${fmtKHR(totalPayable)})`}
     >
       <div className="space-y-4 text-xs sm:text-sm">
+        {/* 2-Document Switcher: Doc 1 (Initial Agreement) vs Doc 2 (Partial/Full Settlement) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => handleSwitchDocMode("agreement")}
+            className={`flex items-start gap-2.5 p-2.5 rounded-xl text-left transition cursor-pointer ${
+              docMode === "agreement"
+                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/70"
+            }`}
+          >
+            <FiFileText size={16} className="mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold leading-snug">
+                {isKm
+                  ? "១. លិខិតទទួលស្គាល់បំណុល (ដំបូង)"
+                  : "1. Initial Debt Acknowledgment"}
+              </div>
+              <div className="text-[10.5px] opacity-75 leading-tight mt-0.5">
+                {isKm
+                  ? "អាចលាក់តម្លៃសរុប និងការប្រាក់ សម្រាប់ផ្តិតស្នាមមេដៃដំបូង"
+                  : "Option to hide total price & interest for initial thumbprint"}
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchDocMode("settlement")}
+            className={`flex items-start gap-2.5 p-2.5 rounded-xl text-left transition cursor-pointer ${
+              docMode === "settlement"
+                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/70"
+            }`}
+          >
+            <FiCheckCircle size={16} className="mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold leading-snug">
+                {isKm
+                  ? "២. លិខិតសងបំណុល / បិទបំណុល (សងខ្លះ ឬ ផ្តាច់)"
+                  : "2. Partial Settlement / Full Payoff"}
+              </div>
+              <div className="text-[10.5px] opacity-75 leading-tight mt-0.5">
+                {isKm
+                  ? "បង្ហាញថ្ងៃទិញដើម ប្រាក់ដើម ការប្រាក់ ប្រាក់បានសង និងនៅសល់"
+                  : "Shows original purchase date, principal, interest, paid & remaining"}
+              </div>
+            </div>
+          </button>
+        </div>
+
+        {/* DOC 1 PANEL: Amount & Interest Visibility Switch */}
+        {docMode === "agreement" && (
+          <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-900 dark:text-amber-300">
+              <FiEyeOff size={13} />
+              {isKm
+                ? "របៀបបង្ហាញតម្លៃ និងការប្រាក់លើលិខិតទទួលស្គាល់បំណុលដំបូង៖"
+                : "Amount & Interest Visibility on Initial Agreement:"}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+              {AGREEMENT_AMOUNT_DISPLAY_MODES.map((m) => {
+                const active = amountDisplayMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleSwitchAmountDisplayMode(m.id)}
+                    className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                      active
+                        ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400"
+                    }`}
+                  >
+                    <div className="text-[11px] font-extrabold leading-snug">
+                      {isKm ? m.km : m.en}
+                    </div>
+                    <div className="text-[10px] opacity-75 leading-tight mt-0.5">
+                      {isKm ? m.hintKm : m.hintEn}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* DOC 2 PANEL: Partial Settlement vs Full Payoff Calculator */}
+        {docMode === "settlement" && liveSettlementSnap && (
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-800 dark:text-slate-200">
+                <FiDollarSign size={13} />
+                {isKm ? "ប្រភេទលិខិតទូទាត់សងបំណុល" : "Settlement Certificate Type"}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSettlementType("partial")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    settlementType === "partial"
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {isKm ? "សងប្រាក់ខ្លះ (នៅជំពាក់បន្ត)" : "Partial Pay (Remaining)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSettlementType("full")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    settlementType === "full"
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {isKm ? "សងផ្តាច់ ១០០% (បិទបំណុល)" : "Full Payoff (100% Cleared)"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 min-w-0">
+              <div className="min-w-0 overflow-hidden">
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "ថ្ងៃទិញជំពាក់ដំបូង" : "Original Purchase Date"}
+                </label>
+                <input
+                  type="date"
+                  value={originalDateIso}
+                  onChange={(e) => setOriginalDateIso(e.target.value)}
+                  className="block w-full min-w-0 max-w-full appearance-none px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                />
+              </div>
+              <div className="min-w-0 overflow-hidden">
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "ថ្ងៃទូទាត់សងប្រាក់" : "Settlement Date"}
+                </label>
+                <input
+                  type="date"
+                  value={settlementDateIso}
+                  onChange={(e) => {
+                    const nextIso = e.target.value;
+                    setSettlementDateIso(nextIso);
+                    if (nextIso) {
+                      setPlaceDateLine(
+                        `ធ្វើនៅខេត្តព្រៃវែង ${formatKhmerDateTime(`${nextIso}T05:00:00Z`, false)}`,
+                      );
+                    }
+                  }}
+                  className="block w-full min-w-0 max-w-full appearance-none px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "ការប្រាក់គិតត្រឹមថ្ងៃសង ($)" : "Accrued Interest ($)"}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={accruedInterestInput}
+                  onChange={(e) => setAccruedInterestInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-extrabold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 mb-1">
+                  {isKm ? "អនុគ្រោះ/បញ្ចុះការប្រាក់ ($)" : "Interest Waiver ($)"}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={interestWaiverInput}
+                  onChange={(e) => setInterestWaiverInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-base sm:text-xs font-extrabold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                  {isKm ? "ប្រាក់បង់លើកនេះ ($)" : "Paid Today ($)"}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={thisPaymentInput}
+                  onChange={(e) => setThisPaymentInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-extrabold tabular-nums"
+                />
+              </div>
+            </div>
+
+            {/* Live Transparent Settlement Preview */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 tabular-nums">
+              <div>
+                <div className="text-[10px] font-bold text-slate-400">
+                  {isKm ? "ប្រាក់ដើមដំបូង" : "Original Principal"}
+                </div>
+                <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                  {fmt(liveSettlementSnap.originalPrincipalUsd)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-amber-600">
+                  {isKm ? "ការប្រាក់ព្រមព្រៀង" : "Agreed Interest"}
+                </div>
+                <div className="text-xs sm:text-sm font-black text-amber-600">
+                  +{fmt(liveSettlementSnap.totalInterestAgreedUsd)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-emerald-600">
+                  {isKm ? "បានសងសរុប" : "Total Paid"}
+                </div>
+                <div className="text-xs sm:text-sm font-black text-emerald-600">
+                  -{fmt(liveSettlementSnap.totalPaidAllUsd)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-slate-400">
+                  {liveSettlementSnap.isFullPayoff
+                    ? isKm
+                      ? "ស្ថានភាព"
+                      : "Status"
+                    : isKm
+                      ? "នៅជំពាក់បន្ត"
+                      : "Remaining"}
+                </div>
+                <div
+                  className={`text-xs sm:text-sm font-black ${
+                    liveSettlementSnap.isFullPayoff
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  {liveSettlementSnap.isFullPayoff
+                    ? isKm
+                      ? "សងផ្តាច់ ១០០%"
+                      : "100% PAID"
+                    : fmt(liveSettlementSnap.remainingTotalDueUsd)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button
+                small
+                variant="secondary"
+                type="button"
+                onClick={() => regenerateRulesForMode("settlement")}
+              >
+                <FiRefreshCw size={12} />{" "}
+                {isKm ? "ធ្វើបច្ចុប្បន្នភាពប្រការតាមតួលេខខាងលើ" : "Sync Clauses with Updated Figures"}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Adjustable Print Font Size (Small / Standard / Large / Extra Large for elders) */}
         <DepotFontSizePicker
           value={fontScale}
@@ -218,7 +649,7 @@ export default function DepotDebtAgreementModal({
           showHint
         />
 
-        {/* Document Header Fields */}
+        {/* Document Header & Witness Fields */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
           <div className="sm:col-span-2">
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -245,16 +676,30 @@ export default function DepotDebtAgreementModal({
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              {isKm ? "កាលកំណត់ត្រូវសង" : "Repayment Due Date Text"}
+              {isKm ? "ឈ្មោះអ្នកធានា / សាក្សី (កន្លែងផ្តិតមេដៃ)" : "Guarantor / Witness Name"}
             </label>
             <input
               type="text"
-              value={dueDateText}
-              onChange={(e) => setDueDateText(e.target.value)}
+              value={guarantorName}
+              onChange={(e) => setGuarantorName(e.target.value)}
+              placeholder={isKm ? "ទុកទំនេរដើម្បីសរសេរដៃលើក្រដាស" : "Leave blank to handwrite"}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-sm outline-none focus:border-slate-900 dark:focus:border-slate-400"
             />
           </div>
-          <div className="sm:col-span-2">
+          {!(docMode === "settlement" && settlementType === "full") && (
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "កាលកំណត់ត្រូវសង" : "Repayment Due Date Text"}
+              </label>
+              <input
+                type="text"
+                value={dueDateText}
+                onChange={(e) => setDueDateText(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-sm outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
+            </div>
+          )}
+          <div className={docMode === "settlement" && settlementType === "full" ? "sm:col-span-2" : ""}>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
               {isKm ? "ទីកន្លែង និងកាលបរិច្ឆេទធ្វើលិខិត" : "Place & Date Line"}
             </label>
@@ -310,7 +755,7 @@ export default function DepotDebtAgreementModal({
           </div>
 
           {/* Rules Editor List */}
-          <div className="space-y-2.5 max-h-[38vh] overflow-y-auto pr-1 custom-scroll">
+          <div className="space-y-2.5 max-h-[34vh] overflow-y-auto pr-1 custom-scroll">
             {rules.map((rule, idx) => (
               <div
                 key={rule.id || idx}
@@ -384,7 +829,14 @@ export default function DepotDebtAgreementModal({
             onClick={handlePrintA4}
             className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
           >
-            <FiPrinter size={14} /> {isKm ? "បោះពុម្ព A4 (១ ទំព័រ)" : "Print A4 (1 Page)"}
+            <FiPrinter size={14} />{" "}
+            {docMode === "settlement"
+              ? isKm
+                ? "បោះពុម្ពលិខិតសងប្រាក់ A4 (១ ទំព័រ)"
+                : "Print Settlement A4 (1 Page)"
+              : isKm
+                ? "បោះពុម្ពលិខិតបំណុល A4 (១ ទំព័រ)"
+                : "Print Agreement A4 (1 Page)"}
           </Button>
         </div>
       </div>

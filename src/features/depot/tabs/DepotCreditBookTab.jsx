@@ -175,7 +175,17 @@ export default function DepotCreditBookTab({
   const [payInterestOverride, setPayInterestOverride] = useState("0");
   const [payBusy, setPayBusy] = useState(false);
   const [khqrOpen, setKhqrOpen] = useState(false);
-  const [agreementEditorAccount, setAgreementEditorAccount] = useState(null);
+  const [agreementModalState, setAgreementModalState] = useState(null);
+
+  const openAgreementModal = (acc, docMode = "agreement", settlementContext = null) => {
+    if (!acc) return;
+    setAgreementModalState({
+      accountKey: acc.accountKey,
+      fallbackAccount: acc,
+      docMode,
+      settlementContext,
+    });
+  };
 
   // Promise Date, Cambodian Credit Period, Grace Period, National ID, Flexible Per-Customer Interest & Guarantor
   const [termDueDate, setTermDueDate] = useState("");
@@ -247,6 +257,15 @@ export default function DepotCreditBookTab({
     if (!activeAccKey) return null;
     return creditBook.accounts.find((a) => a.accountKey === activeAccKey) || null;
   }, [activeAccKey, creditBook.accounts]);
+
+  const resolvedAgreementAccount = useMemo(() => {
+    if (!agreementModalState) return null;
+    return (
+      creditBook.accounts.find((a) => a.accountKey === agreementModalState.accountKey) ||
+      agreementModalState.fallbackAccount ||
+      null
+    );
+  }, [agreementModalState, creditBook.accounts]);
 
   // Combined USD + KHR Payment Total + Optional Agreed Interest Breakdown
   const combinedPayUsd = useMemo(() => {
@@ -350,6 +369,8 @@ export default function DepotCreditBookTab({
       const nextRemaining = round2(Math.max(0, prevBalanceUsd - principalPaid));
       const receiptObj = {
         receiptId: `CRPAY-${Date.now().toString().slice(-6)}`,
+        accountKey: activeAccount.accountKey,
+        accountSnapshot: activeAccount,
         paidAt: new Date().toISOString(),
         customerName: activeAccount.name,
         customerPhone: activeAccount.phone,
@@ -363,6 +384,8 @@ export default function DepotCreditBookTab({
           .join(" "),
         previousBalanceUsd: round2(prevBalanceUsd + interestPaid),
         paidUsd: Number(res.appliedUsd || 0),
+        interestPaidUsd: interestPaid,
+        principalPaidUsd: principalPaid,
         remainingBalanceUsd: nextRemaining,
         allocations: res.allocations || [],
       };
@@ -1431,11 +1454,32 @@ export default function DepotCreditBookTab({
                 <Button
                   small
                   variant="secondary"
-                  onClick={() => setAgreementEditorAccount(acc)}
-                  title={isKm ? "កែប្រការ & បោះពុម្ពលិខិតទទួលស្គាល់បំណុល (១ ទំព័រ A4)" : "Edit Rules & Print 1-Page Debt Agreement"}
+                  onClick={() => openAgreementModal(acc, "agreement")}
+                  title={isKm ? "លិខិតទទួលស្គាល់បំណុលដំបូង (អាចលាក់តម្លៃសរុប & ការប្រាក់)" : "Initial Debt Agreement (with option to hide totals & interest)"}
                 >
                   <FiFileText size={13} /> {isKm ? "លិខិតបំណុល" : "Agreement"}
                 </Button>
+                {(acc.totalCreditPaidUsd > 0.009 || acc.balanceDueUsd <= 0.009) && (
+                  <Button
+                    small
+                    variant="secondary"
+                    onClick={() => openAgreementModal(acc, "settlement")}
+                    title={
+                      isKm
+                        ? "លិខិតសងបំណុល / បិទបំណុល A4 (បង្ហាញថ្ងៃទិញដើម ការប្រាក់ ប្រាក់សង និងផ្តិតមេដៃ)"
+                        : "Print A4 Partial Settlement / Full Payoff Thumbprint Certificate"
+                    }
+                  >
+                    <FiCheckCircle size={13} />{" "}
+                    {acc.balanceDueUsd <= 0.009
+                      ? isKm
+                        ? "លិខិតបិទបំណុល"
+                        : "Payoff Doc"
+                      : isKm
+                        ? "លិខិតសងប្រាក់"
+                        : "Settlement"}
+                  </Button>
+                )}
                 {acc.balanceDueUsd > 0.009 && (
                   <Button
                     small
@@ -2871,17 +2915,26 @@ export default function DepotCreditBookTab({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <Button
                     variant="secondary"
+                    onClick={() => openAgreementModal(activeAccount, "agreement")}
+                  >
+                    <FiFileText size={14} />{" "}
+                    {isKm ? "១. លិខិតទទួលស្គាល់បំណុល (ដំបូង)" : "1. Initial Debt Agreement"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => openAgreementModal(activeAccount, "settlement")}
+                  >
+                    <FiCheckCircle size={14} />{" "}
+                    {isKm
+                      ? "២. លិខិតសងបំណុល / បិទបំណុល (ផ្តិតមេដៃ)"
+                      : "2. Settlement / Payoff Doc (Thumbprint)"}
+                  </Button>
+                  <Button
+                    variant="secondary"
                     onClick={() => printDepotRunningCreditLedger(activeAccount, depotSettings)}
                   >
                     <FiPrinter size={14} />{" "}
                     {isKm ? "បោះពុម្ពតារាង ឥណពន្ធ-ឥណទាន A4" : "Print A4 Debit/Credit Ledger"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => setAgreementEditorAccount(activeAccount)}
-                  >
-                    <FiFileText size={14} />{" "}
-                    {isKm ? "កែប្រការ & បោះពុម្ពលិខិតបំណុល (១ ទំព័រ)" : "Edit Rules & Print Agreement"}
                   </Button>
                   <Button
                     variant="secondary"
@@ -2906,7 +2959,6 @@ export default function DepotCreditBookTab({
                     loading={sendingTgKey === activeAccount.accountKey}
                     loadingText={isKm ? "កំពុងផ្ញើ..." : "Sending..."}
                     onClick={() => handleSendTg(activeAccount)}
-                    className="sm:col-span-2"
                   >
                     <FiSend size={14} /> {isKm ? "ផ្ញើសង្ខេបទៅ Telegram" : "Send Summary to Telegram"}
                   </Button>
@@ -3168,6 +3220,36 @@ export default function DepotCreditBookTab({
               </Button>
             </div>
 
+            {/* 1-Tap Official A4 Settlement / Payoff Thumbprint Document */}
+            {(paymentReceipt.accountKey || paymentReceipt.accountSnapshot) && (
+              <Button
+                full
+                variant="secondary"
+                onClick={() => {
+                  const targetAcc =
+                    creditBook.accounts.find((a) => a.accountKey === paymentReceipt.accountKey) ||
+                    paymentReceipt.accountSnapshot;
+                  if (targetAcc) {
+                    openAgreementModal(targetAcc, "settlement", {
+                      thisPaymentUsd: paymentReceipt.paidUsd,
+                      interestPaidUsd: paymentReceipt.interestPaidUsd || 0,
+                      settlementDateIso: String(paymentReceipt.paidAt || "").slice(0, 10),
+                    });
+                  }
+                  setPaymentReceipt(null);
+                }}
+              >
+                <FiFileText size={14} />{" "}
+                {paymentReceipt.remainingBalanceUsd <= 0.009
+                  ? isKm
+                    ? "បោះពុម្ពលិខិតបិទបំណុល ១០០% A4 (ផ្តិតមេដៃ)"
+                    : "Print A4 Full Payoff Certificate (Thumbprint)"
+                  : isKm
+                    ? "បោះពុម្ពលិខិតសងប្រាក់ & នៅសល់ A4 (ផ្តិតមេដៃ)"
+                    : "Print A4 Partial Settlement Doc (Thumbprint)"}
+              </Button>
+            )}
+
             <Button
               full
               onClick={() => setPaymentReceipt(null)}
@@ -3179,11 +3261,13 @@ export default function DepotCreditBookTab({
         )}
       </Modal>
 
-      {/* Editable Rules & 1-Page A4 Debt Agreement Editor Modal */}
+      {/* Editable 2-Document A4 Debt Agreement & Settlement Thumbprint Editor Modal */}
       <DepotDebtAgreementModal
-        open={Boolean(agreementEditorAccount)}
-        onClose={() => setAgreementEditorAccount(null)}
-        account={agreementEditorAccount}
+        open={Boolean(resolvedAgreementAccount)}
+        onClose={() => setAgreementModalState(null)}
+        account={resolvedAgreementAccount}
+        initialDocMode={agreementModalState?.docMode || "agreement"}
+        initialSettlementContext={agreementModalState?.settlementContext || null}
         depotSettings={depotSettings}
         actorEmail={actorEmail}
         onSettingsUpdated={onSettingsUpdated}

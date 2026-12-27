@@ -4604,3 +4604,143 @@ test("Pre-deploy maintenance audit: History Sync savedCount, Telegram HTML safet
   assert.ok(analyticsSrc.includes("T23:59:59.999+07:00"));
   assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v9"'));
 });
+
+test("2-Document Cambodian Debt Workflow (Doc 1 Hide Total/Interest + Doc 2 Partial/Full Settlement) & Open Solid-Line Thumbprint Layout", async () => {
+  const {
+    AGREEMENT_AMOUNT_DISPLAY_MODES,
+    buildDefaultDebtAgreementRules,
+    buildDefaultDebtSettlementRules,
+    computeDebtSettlementSnapshot,
+  } = await import("../src/features/depot/utils/printer/creditBook.js");
+
+  assert.equal(AGREEMENT_AMOUNT_DISPLAY_MODES.length, 3);
+
+  const sampleLongTermAcc = {
+    name: "តាកឿន",
+    phone: "012 555 666",
+    siteLocation: "ភូមិជូនកឹង, ឃុំជូនកឹង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង",
+    totalDebitUsd: 835,
+    totalCreditPaidUsd: 0,
+    balanceDueUsd: 835,
+    accruedInterestUsd: 2448.22,
+    totalPayableWithInterestUsd: 3283.22,
+    interestMode: "percent",
+    interestRateMonthly: 3,
+    oldestUnpaidDate: "2018-12-17",
+    allOrders: [
+      { id: "CR-20181217-85224", total_usd: 835, paid_usd: 0, created_at: "2018-12-17T05:00:00Z" },
+    ],
+    unpaidOrders: [
+      { id: "CR-20181217-85224", total_usd: 835, paid_usd: 0, created_at: "2018-12-17T05:00:00Z" },
+    ],
+    accountPayments: [],
+  };
+
+  // 1. Doc 1 ("no_total_no_interest"): hides grand total & accrued interest completely for initial thumbprint
+  const noTotalRules = buildDefaultDebtAgreementRules(sampleLongTermAcc, null, {
+    amountDisplayMode: "no_total_no_interest",
+  });
+  const noTotalJoined = noTotalRules.map((r) => `${r.title} ${r.body}`).join(" ");
+  assert.equal(noTotalRules.length, 4);
+  assert.ok(noTotalJoined.includes("តាកឿន"));
+  assert.equal(noTotalJoined.includes("$3283.22"), false, "Must hide grand total in no_total_no_interest mode");
+  assert.equal(noTotalJoined.includes("$2448.22"), false, "Must hide accrued interest in no_total_no_interest mode");
+  assert.equal(noTotalJoined.includes("$835.00"), false, "Must hide total dollar price in no_total_no_interest mode");
+
+  // 2. Doc 1 ("principal_only"): shows principal + rate only, hides accrued interest & grand total
+  const principalOnlyRules = buildDefaultDebtAgreementRules(sampleLongTermAcc, null, {
+    amountDisplayMode: "principal_only",
+  });
+  const principalJoined = principalOnlyRules.map((r) => `${r.title} ${r.body}`).join(" ");
+  assert.ok(principalJoined.includes("$835.00") && principalJoined.includes("3%/ខែ"));
+  assert.equal(principalJoined.includes("$2448.22"), false, "Must hide accrued interest in principal_only mode");
+  assert.equal(principalJoined.includes("$3283.22"), false, "Must hide grand total in principal_only mode");
+
+  // 3. Doc 2 Partial Settlement with Interest Waiver keeps math exact to the cent
+  const partialAcc = {
+    name: "ពូ សុខ",
+    totalDebitUsd: 2000,
+    totalCreditPaidUsd: 500,
+    balanceDueUsd: 1500,
+    accruedInterestUsd: 400,
+    interestMode: "percent",
+    interestRateMonthly: 2,
+    oldestUnpaidDate: "2024-01-15",
+    allOrders: [{ id: "CR-20240115-10001", total_usd: 2000, paid_usd: 500, created_at: "2024-01-15T05:00:00Z" }],
+    unpaidOrders: [{ id: "CR-20240115-10001", total_usd: 2000, paid_usd: 500, created_at: "2024-01-15T05:00:00Z" }],
+    accountPayments: [{ id: 1, order_id: "CR-20240115-10001", amount_usd: 500, payment_method: "cash", reference_note: "បង់សង", created_at: "2026-12-27T06:00:00Z" }],
+  };
+  const partialSnap = computeDebtSettlementSnapshot(partialAcc, {
+    settlementDateIso: "2026-12-27",
+    accruedInterestUsd: 400,
+    interestWaiverUsd: 100,
+    thisPaymentUsd: 500,
+  });
+  assert.equal(partialSnap.originalDateIso, "2024-01-15");
+  assert.equal(partialSnap.originalPrincipalUsd, 2000);
+  assert.equal(partialSnap.totalInterestAgreedUsd, 300);
+  assert.equal(partialSnap.grandTotalWithInterestUsd, 2300);
+  assert.equal(partialSnap.totalPaidAllUsd, 500);
+  assert.equal(partialSnap.remainingTotalDueUsd, 1800);
+  assert.equal(partialSnap.isFullPayoff, false);
+  const partialRules = buildDefaultDebtSettlementRules(partialAcc, null, {
+    settlementDateIso: "2026-12-27",
+    accruedInterestUsd: 400,
+    interestWaiverUsd: 100,
+    thisPaymentUsd: 500,
+  });
+  const partialJoined = partialRules.map((r) => `${r.title} ${r.body}`).join(" ");
+  assert.ok(partialJoined.includes("$1800.00") && partialJoined.includes("$100.00") && partialJoined.includes("2024"));
+
+  // 4. Doc 2 Full Payoff (100% Settled) resolves original purchase date from allOrders & voids original agreement
+  const fullAcc = {
+    name: "តាកឿន",
+    totalDebitUsd: 835,
+    totalCreditPaidUsd: 835,
+    balanceDueUsd: 0,
+    accruedInterestUsd: 0,
+    oldestUnpaidDate: "",
+    allOrders: [{ id: "CR-20181217-85224", total_usd: 835, paid_usd: 835, created_at: "2018-12-17T05:00:00Z" }],
+    unpaidOrders: [],
+    accountPayments: [
+      { id: 1, order_id: "CR-20181217-85224", amount_usd: 1000, payment_method: "cash", reference_note: "ទូទាត់ការប្រាក់", created_at: "2026-12-27T06:00:00Z" },
+      { id: 2, order_id: "CR-20181217-85224", amount_usd: 835, payment_method: "cash", reference_note: "សងផ្តាច់ប្រាក់ដើម", created_at: "2026-12-27T06:00:01Z" },
+    ],
+  };
+  const fullSnap = computeDebtSettlementSnapshot(fullAcc, { settlementDateIso: "2026-12-27" });
+  assert.equal(fullSnap.isFullPayoff, true);
+  assert.equal(fullSnap.originalDateIso, "2018-12-17");
+  assert.equal(fullSnap.totalPaidAllUsd, 1835);
+  assert.equal(fullSnap.remainingTotalDueUsd, 0);
+  const fullRules = buildDefaultDebtSettlementRules(fullAcc, null, { settlementDateIso: "2026-12-27" });
+  const fullJoined = fullRules.map((r) => `${r.title} ${r.body}`).join(" ");
+  assert.ok(fullJoined.includes("និរាករណ៍") && fullJoined.includes("១០០%") && fullJoined.includes("2018"));
+
+  // 5. Enlarged Open Solid-Line Thumbprint Layout (NO cramped dashed square box; retains Debtor, Witness & Owner!)
+  const creditPrinterSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/utils/printer/creditBook.js"),
+    "utf8",
+  );
+  assert.equal(creditPrinterSrc.includes(".thumb-box"), false, "Cramped dashed .thumb-box must be removed");
+  assert.equal(creditPrinterSrc.includes("setLineDash([5, 4])"), false, "Dashed PNG thumbprint box must be removed");
+  assert.ok(creditPrinterSrc.includes(".thumb-space") && creditPrinterSrc.includes(".thumb-line"));
+  assert.ok(
+    creditPrinterSrc.includes("ស្នាមមេដៃស្តាំ កូនបំណុល") &&
+      creditPrinterSrc.includes("ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី") &&
+      creditPrinterSrc.includes("ហត្ថលេខា / ស្នាមមេដៃ ម្ចាស់ដេប៉ូ"),
+  );
+
+  // 6. Modal & Credit Book Tab clean wiring + zero raw OS emojis
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/modals/DepotDebtAgreementModal.jsx"),
+    "utf8",
+  );
+  const creditTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"),
+    "utf8",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(modalSrc), false, "DepotDebtAgreementModal must have zero raw OS emojis");
+  assert.ok(modalSrc.includes("AGREEMENT_AMOUNT_DISPLAY_MODES") && modalSrc.includes("interestWaiverInput"));
+  assert.ok(creditTabSrc.includes('openAgreementModal(acc, "settlement")'));
+  assert.ok(creditTabSrc.includes('openAgreementModal(targetAcc, "settlement"'));
+});

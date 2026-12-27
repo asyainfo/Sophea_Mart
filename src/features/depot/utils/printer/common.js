@@ -136,8 +136,8 @@ export function buildDepotDocCss(fontScale = 1.0) {
   .t-row.bold { font-weight: 800; font-size: ${px(14)}; border-top: 1.5px solid #0f172a; padding-top: 5px; margin-top: 3px; }
   .t-row.due { font-weight: 800; font-size: ${px(13)}; color: #b91c1c; border-top: 1px dashed #94a3b8; padding-top: 4px; margin-top: 3px; }
   .note-box { margin-top: 10px; padding: 6px 8px; border: 1px dashed #94a3b8; border-radius: 4px; font-size: ${px(11)}; color: #334155; }
-  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; text-align: center; font-size: ${px(11)}; }
-  .sig-line { border-top: 1px solid #475569; margin-top: 34px; padding-top: 4px; font-weight: 600; }
+  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 24px; text-align: center; font-size: ${px(11)}; }
+  .sig-line { border-top: 1.2px solid #1e293b; margin-top: 56px; padding-top: 5px; font-weight: 600; }
   .foot-note { margin-top: 14px; text-align: center; font-size: ${px(10.5)}; color: #475569; }
 `;
 }
