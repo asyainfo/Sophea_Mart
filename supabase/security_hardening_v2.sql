@@ -578,7 +578,33 @@ BEGIN
 END;
 $$;
 
--- 8. Default future tables/functions in public to zero anon access too
+-- 8. Free-Tier Composite Performance Indexes (instant lookups across 1-5yr debts, orders & credits; ZERO new tables)
+DO $$
+BEGIN
+  IF to_regclass('public.depot_orders') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_depot_orders_status_created
+      ON public.depot_orders (status, created_at DESC);
+  END IF;
+  IF to_regclass('public.depot_payments') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_depot_payments_created
+      ON public.depot_payments (created_at DESC);
+  END IF;
+  IF to_regclass('public.depot_deliveries') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_depot_deliveries_created
+      ON public.depot_deliveries (created_at DESC);
+  END IF;
+  IF to_regclass('public.customer_credits') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_customer_credits_status_created
+      ON public.customer_credits (status, created_at DESC);
+  END IF;
+  IF to_regclass('public."Orders"') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_orders_status_created
+      ON public."Orders" (status, created_at DESC);
+  END IF;
+END;
+$$;
+
+-- 9. Default future tables/functions in public to zero anon access too
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon;

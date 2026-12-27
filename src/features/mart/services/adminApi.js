@@ -45,35 +45,91 @@ export function extractStorageFileName(url, bucketName = "product-images") {
   return decodeURIComponent(url.slice(idx + marker.length).split("?")[0]);
 }
 
-export async function compressImage(file, maxSize = 640, quality = 0.78) {
+export const IMAGE_COMPRESSION_PRESETS = {
+  // Catalog thumbnails (Mart products + Depot materials): ~20-55 KB WebP -> 1,000 items ~= 35 MB on Free Tier
+  catalog: { maxSize: 560, quality: 0.72, maxBytes: 75 * 1024 },
+  // Credit proof documents (old paper book, ID card, thumbprint paper): crisp handwriting in ~65-125 KB
+  proof: { maxSize: 920, quality: 0.74, maxBytes: 135 * 1024 },
+  // Static bank QR photos: sharp scannable modules in <95 KB
+  qr: { maxSize: 640, quality: 0.85, maxBytes: 95 * 1024 },
+};
+
+export function resolveImageCompressionOptions(maxSizeOrOptions = 560, quality = 0.72) {
+  if (maxSizeOrOptions && typeof maxSizeOrOptions === "object") {
+    const preset = IMAGE_COMPRESSION_PRESETS[maxSizeOrOptions.preset] || IMAGE_COMPRESSION_PRESETS.catalog;
+    return {
+      maxSize: Number(maxSizeOrOptions.maxSize || preset.maxSize),
+      quality: Number(maxSizeOrOptions.quality || preset.quality),
+      maxBytes: Number(maxSizeOrOptions.maxBytes || preset.maxBytes),
+    };
+  }
+  return {
+    maxSize: Number(maxSizeOrOptions || 560),
+    quality: Number(quality || 0.72),
+    maxBytes: 75 * 1024,
+  };
+}
+
+function encodeCanvasSafe(canvas, targetQuality) {
+  return new Promise((resolve) => {
+    canvas.toBlob(
+      (webpBlob) => {
+        if (webpBlob && webpBlob.type === "image/webp") {
+          return resolve({ blob: webpBlob, mime: "image/webp", ext: "webp" });
+        }
+        // Older iOS Safari silently falls back from WebP to huge PNG — force compact JPEG instead!
+        canvas.toBlob(
+          (jpgBlob) => {
+            if (jpgBlob) return resolve({ blob: jpgBlob, mime: "image/jpeg", ext: "jpg" });
+            resolve(webpBlob ? { blob: webpBlob, mime: webpBlob.type || "image/png", ext: "png" } : null);
+          },
+          "image/jpeg",
+          Math.min(0.84, targetQuality),
+        );
+      },
+      "image/webp",
+      targetQuality,
+    );
+  });
+}
+
+export async function compressImage(file, maxSizeOrOptions = 560, quality = 0.72) {
   if (!file || !file.type?.startsWith("image/")) return file;
-  if (file.type === "image/webp" && file.size < 45 * 1024) return file;
+  const opts = resolveImageCompressionOptions(maxSizeOrOptions, quality);
+  if (file.type === "image/webp" && file.size <= Math.min(45 * 1024, opts.maxBytes)) return file;
 
   return new Promise((resolve) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
     img.src = objectUrl;
 
-    img.onload = () => {
+    img.onload = async () => {
       URL.revokeObjectURL(objectUrl);
-      const canvas = document.createElement("canvas");
-      const longestSide = Math.max(img.width, img.height) || 1;
-      const scale = Math.min(1, maxSize / longestSide);
-      canvas.width = Math.max(1, Math.round(img.width * scale));
-      canvas.height = Math.max(1, Math.round(img.height * scale));
+      try {
+        const canvas = document.createElement("canvas");
+        const longestSide = Math.max(img.width, img.height) || 1;
+        const scale = Math.min(1, opts.maxSize / longestSide);
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
 
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) return resolve(file);
-          const cleanName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.webp`;
-          resolve(new File([blob], cleanName, { type: "image/webp" }));
-        },
-        "image/webp",
-        quality,
-      );
+        let encoded = await encodeCanvasSafe(canvas, opts.quality);
+        // 2nd adaptive pass if photo is dense & still above Free-Tier KB budget
+        if (encoded?.blob && encoded.blob.size > opts.maxBytes) {
+          const lowerQ = Math.max(0.5, Math.round((opts.quality - 0.16) * 100) / 100);
+          const second = await encodeCanvasSafe(canvas, lowerQ);
+          if (second?.blob && second.blob.size < encoded.blob.size) {
+            encoded = second;
+          }
+        }
+        if (!encoded?.blob) return resolve(file);
+        const cleanName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.${encoded.ext}`;
+        resolve(new File([encoded.blob], cleanName, { type: encoded.mime }));
+      } catch {
+        resolve(file);
+      }
     };
 
     img.onerror = () => {
@@ -361,6 +417,10 @@ export const adminApi = {
 
   updateProduct: async (id, productData, actorEmail = "") => {
     try {
+      const prevCachedProduct = Array.isArray(cache.products.data)
+        ? cache.products.data.find((p) => p.id === id)
+        : null;
+      const previousImageUrl = prevCachedProduct?.image || "";
       let caps = await getSchemaCapabilities();
       if (Array.isArray(cache.products.data) && cache.products.data.length > 0) {
         caps = inferSchemaCapabilities(cache.products.data) || caps;
@@ -426,6 +486,18 @@ export const adminApi = {
             data: cache.products.data.map((p) => (p.id === id ? data[0] : p)),
             timestamp: Date.now(),
           };
+        }
+        // Automatically reclaim old replaced Storage photo so Supabase Free Tier never bloats
+        const nextImageUrl = data[0].image || "";
+        if (previousImageUrl && previousImageUrl !== nextImageUrl) {
+          const oldPath = extractStorageFileName(previousImageUrl, "product-images");
+          const stillShared =
+            Boolean(oldPath) &&
+            Array.isArray(cache.products.data) &&
+            cache.products.data.some((p) => p.id !== id && p.image === previousImageUrl);
+          if (oldPath && !stillShared) {
+            supabase.storage.from("product-images").remove([oldPath]).catch(() => {});
+          }
         }
       }
 
@@ -533,6 +605,18 @@ export const adminApi = {
             timestamp: Date.now(),
           };
         }
+        // Automatically reclaim old replaced Storage photo so Supabase Free Tier never bloats
+        const nextImageUrl = data[0].image || "";
+        if (previousImageUrl && previousImageUrl !== nextImageUrl) {
+          const oldPath = extractStorageFileName(previousImageUrl, "product-images");
+          const stillShared =
+            Boolean(oldPath) &&
+            Array.isArray(cache.products.data) &&
+            cache.products.data.some((p) => p.id !== id && p.image === previousImageUrl);
+          if (oldPath && !stillShared) {
+            supabase.storage.from("product-images").remove([oldPath]).catch(() => {});
+          }
+        }
       }
 
       recordAdminActivity(
@@ -569,6 +653,18 @@ export const adminApi = {
             data: cache.products.data.map((p) => (p.id === id ? data[0] : p)),
             timestamp: Date.now(),
           };
+        }
+        // Automatically reclaim old replaced Storage photo so Supabase Free Tier never bloats
+        const nextImageUrl = data[0].image || "";
+        if (previousImageUrl && previousImageUrl !== nextImageUrl) {
+          const oldPath = extractStorageFileName(previousImageUrl, "product-images");
+          const stillShared =
+            Boolean(oldPath) &&
+            Array.isArray(cache.products.data) &&
+            cache.products.data.some((p) => p.id !== id && p.image === previousImageUrl);
+          if (oldPath && !stillShared) {
+            supabase.storage.from("product-images").remove([oldPath]).catch(() => {});
+          }
         }
       }
 
@@ -1037,14 +1133,16 @@ export const adminApi = {
     }
   },
 
-  uploadImage: async (file, bucketName = "product-images") => {
+  uploadImage: async (file, bucketName = "product-images", options = {}) => {
     try {
       const validation = validateImageFile(file);
       if (!validation.valid) {
         throw new Error(validation.error);
       }
 
-      const optimizedFile = await compressImage(file);
+      const preset =
+        options?.preset || (bucketName === "credit_images" ? "proof" : "catalog");
+      const optimizedFile = await compressImage(file, { preset });
       const fileExt = optimizedFile.name.split(".").pop() || "webp";
       const filePath = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.${fileExt}`;
 
@@ -1066,6 +1164,6 @@ export const adminApi = {
     }
   },
 
-  uploadProductImage: (file, bucketName = "product-images") =>
-    adminApi.uploadImage(file, bucketName),
+  uploadProductImage: (file, bucketName = "product-images", options = {}) =>
+    adminApi.uploadImage(file, bucketName, { preset: "catalog", ...options }),
 };

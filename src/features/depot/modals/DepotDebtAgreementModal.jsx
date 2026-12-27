@@ -628,6 +628,14 @@ export default function DepotDebtAgreementModal({
               </div>
             </div>
 
+            {Number(thisPaymentInput || 0) > liveSettlementSnap.totalPaidAllUsd + 0.009 && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                {isKm
+                  ? "ចំណាំ៖ សូមចុច «បង់សងប្រាក់» កត់ត្រាការទូទាត់ចូលប្រព័ន្ធជាមុន ដើម្បីឱ្យតួលេខបានសងសរុប និងសមតុល្យនៅសល់កាត់ដោយស្វ័យប្រវត្តិ និងត្រឹមត្រូវ ១០០% ដូចក្នុងសៀវភៅ!"
+                  : "Tip: Record the payment via Pay Debt first so Total Paid and Remaining Balance update automatically to stay 100% synced with your ledger."}
+              </div>
+            )}
+
             <div className="flex justify-end">
               <Button
                 small

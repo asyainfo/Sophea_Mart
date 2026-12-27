@@ -243,7 +243,8 @@ export default function DepotSettingsTab({
     }
     setUploadingStaticQr(true);
     try {
-      const { url, error } = await depotApi.uploadMaterialImage(file);
+      const prevQrUrl = draft.khqr?.static_qr_image || "";
+      const { url, error } = await depotApi.uploadMaterialImage(file, { preset: "qr" });
       if (error || !url) {
         triggerToast?.(error?.message || "Upload failed", "error");
         return;
@@ -255,6 +256,9 @@ export default function DepotSettingsTab({
       setDraft(next);
       const res = await depotApi.saveDepotSettings(next, actorEmail);
       onSettingsUpdated?.(res.settings);
+      if (prevQrUrl && prevQrUrl !== url) {
+        depotApi.deleteCreditProofPhotoFromStorage(prevQrUrl).catch(() => {});
+      }
       triggerToast?.(
         isKm ? "បានបង្ហោះរូបភាព QR របស់ដេប៉ូរួចរាល់!" : "Uploaded Depot QR photo!",
         "success",
@@ -785,12 +789,20 @@ export default function DepotSettingsTab({
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setDraft({
+                  onClick={() => {
+                    const prevQrUrl = draft.khqr?.static_qr_image || "";
+                    const next = {
                       ...draft,
                       khqr: { ...draft.khqr, static_qr_image: "" },
-                    })
-                  }
+                    };
+                    setDraft(next);
+                    depotApi.saveDepotSettings(next, actorEmail).then((res) => {
+                      onSettingsUpdated?.(res.settings);
+                      if (prevQrUrl) {
+                        depotApi.deleteCreditProofPhotoFromStorage(prevQrUrl).catch(() => {});
+                      }
+                    });
+                  }}
                   className="text-rose-600 font-bold hover:underline cursor-pointer shrink-0"
                 >
                   {isKm ? "លុបរូប QR" : "Remove Image"}

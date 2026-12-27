@@ -216,11 +216,14 @@ CREATE INDEX IF NOT EXISTS idx_depot_materials_sku ON public.depot_materials (sk
 CREATE INDEX IF NOT EXISTS idx_depot_materials_stock ON public.depot_materials (stock_qty);
 CREATE INDEX IF NOT EXISTS idx_depot_customers_name ON public.depot_customers (name);
 CREATE INDEX IF NOT EXISTS idx_depot_orders_created ON public.depot_orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_depot_orders_status_created ON public.depot_orders (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_depot_orders_customer ON public.depot_orders (customer_id);
 CREATE INDEX IF NOT EXISTS idx_depot_orders_delivery_status ON public.depot_orders (delivery_status);
 CREATE INDEX IF NOT EXISTS idx_depot_deliveries_order ON public.depot_deliveries (order_id, trip_number);
+CREATE INDEX IF NOT EXISTS idx_depot_deliveries_created ON public.depot_deliveries (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_depot_payments_order ON public.depot_payments (order_id);
 CREATE INDEX IF NOT EXISTS idx_depot_payments_customer ON public.depot_payments (customer_id);
+CREATE INDEX IF NOT EXISTS idx_depot_payments_created ON public.depot_payments (created_at DESC);
 
 -- 7. Automatic updated_at trigger
 CREATE OR REPLACE FUNCTION public.depot_set_updated_at()

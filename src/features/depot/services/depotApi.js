@@ -450,9 +450,11 @@ export const depotApi = {
     }
   },
 
-  uploadMaterialImage(file) {
-    // Reuses product-images bucket with WebP compression (zero extra Storage setup needed!)
-    return adminApi.uploadProductImage(file, "product-images");
+  uploadMaterialImage(file, options = {}) {
+    // Reuses product-images bucket with adaptive WebP/JPEG compression (~20-55 KB catalog / ~95 KB QR)
+    return adminApi.uploadImage(file, "product-images", {
+      preset: options?.preset || "catalog",
+    });
   },
 
   // ==========================================================================
@@ -509,6 +511,8 @@ export const depotApi = {
 
   async updateMaterial(id, updates, actorEmail = "") {
     try {
+      const prevCached = (memCache.materials || []).find((m) => m.id === id);
+      const previousImageUrl = prevCached?.image || prevCached?.image_url || "";
       const { image_url: legacyImgUrl, ...restUpdates } = updates || {};
       const cleanUpdates = {
         ...restUpdates,
@@ -548,6 +552,20 @@ export const depotApi = {
       if (memCache.materials) {
         memCache.materials = memCache.materials.map((m) => (m.id === id ? data : m));
       }
+      // Auto-reclaim old replaced Depot material image from Supabase Storage
+      const nextImageUrl = data?.image || data?.image_url || "";
+      if (previousImageUrl && previousImageUrl !== nextImageUrl) {
+        const oldPath = extractStorageObjectPath(previousImageUrl, "product-images");
+        const isShared =
+          Boolean(oldPath) &&
+          Array.isArray(memCache.materials) &&
+          memCache.materials.some(
+            (m) => m.id !== id && (m.image || m.image_url) === previousImageUrl,
+          );
+        if (oldPath && !isShared) {
+          supabase.storage.from("product-images").remove([oldPath]).catch(() => {});
+        }
+      }
       recordAdminActivity(
         "product.update",
         `[Sokleang Depot] Updated material "${data.name}"`,
@@ -562,7 +580,7 @@ export const depotApi = {
   async deleteMaterial(id, name = "", actorEmail = "", imageUrl = "") {
     try {
       const cachedMat = (memCache.materials || []).find((m) => m.id === id);
-      const targetImageUrl = imageUrl || cachedMat?.image_url || "";
+      const targetImageUrl = imageUrl || cachedMat?.image || cachedMat?.image_url || "";
       const { error } = await supabase.from("depot_materials").delete().eq("id", id);
       if (error) throw error;
       if (memCache.materials) {
@@ -572,7 +590,7 @@ export const depotApi = {
       const isShared =
         Boolean(objPath) &&
         Array.isArray(memCache.materials) &&
-        memCache.materials.some((m) => m.image_url === targetImageUrl);
+        memCache.materials.some((m) => (m.image || m.image_url) === targetImageUrl);
       if (objPath && !isShared) {
         supabase.storage.from("product-images").remove([objPath]).catch(() => {});
       }
@@ -2105,10 +2123,10 @@ export const depotApi = {
   },
 
   async uploadCreditProofPhoto(file) {
-    // Reuses existing compressed upload (WebP ~60-110KB) on credit_images with product-images fallback
-    const primary = await adminApi.uploadImage(file, "credit_images");
+    // Uses crisp document preset (~65-125 KB WebP/JPEG) on credit_images with product-images fallback
+    const primary = await adminApi.uploadImage(file, "credit_images", { preset: "proof" });
     if (!primary.error && primary.url) return primary;
-    return adminApi.uploadImage(file, "product-images");
+    return adminApi.uploadImage(file, "product-images", { preset: "proof" });
   },
 
   async deleteCreditProofPhotoFromStorage(url) {

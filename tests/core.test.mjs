@@ -4600,9 +4600,9 @@ test("Pre-deploy maintenance audit: History Sync savedCount, Telegram HTML safet
   assert.ok(!repCatSrc.includes("BASE_DOC_CSS"));
   assert.ok(!repCatSrc.includes('<div class="sub">📞'));
 
-  // 7. Full-day endDate precision (.999+07:00) & fresh PWA shell cache v9
+  // 7. Full-day endDate precision (.999+07:00) & versioned PWA shell cache
   assert.ok(analyticsSrc.includes("T23:59:59.999+07:00"));
-  assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v9"'));
+  assert.match(swSrc, /const CACHE_NAME = "sophea-mart-shell-v\d+"/);
 });
 
 test("2-Document Cambodian Debt Workflow (Doc 1 Hide Total/Interest + Doc 2 Partial/Full Settlement) & Open Solid-Line Thumbprint Layout", async () => {
@@ -4743,4 +4743,62 @@ test("2-Document Cambodian Debt Workflow (Doc 1 Hide Total/Interest + Doc 2 Part
   assert.ok(modalSrc.includes("AGREEMENT_AMOUNT_DISPLAY_MODES") && modalSrc.includes("interestWaiverInput"));
   assert.ok(creditTabSrc.includes('openAgreementModal(acc, "settlement")'));
   assert.ok(creditTabSrc.includes('openAgreementModal(targetAcc, "settlement"'));
+});
+
+test("Free-Tier Storage & Performance Hardening: adaptive WebP/JPEG presets, auto-reclaim replaced images, Depot .image fix, composite DB indexes & clean public/", async () => {
+  const adminApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/adminApi.js"),
+    "utf8",
+  );
+  const depotApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  const depotSettingsTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotSettingsTab.jsx"),
+    "utf8",
+  );
+  const hardeningSql = fs.readFileSync(
+    path.join(ROOT, "supabase/security_hardening_v2.sql"),
+    "utf8",
+  );
+  const swSrc = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+
+  // 1. Adaptive Free-Tier image compression presets + Safari JPEG fallback guard + 1-yr cacheControl
+  assert.ok(adminApiSrc.includes("IMAGE_COMPRESSION_PRESETS"));
+  assert.ok(adminApiSrc.includes("catalog:") && adminApiSrc.includes("proof:") && adminApiSrc.includes("qr:"));
+  assert.ok(adminApiSrc.includes('blob.type === "image/webp"') || adminApiSrc.includes('webpBlob.type === "image/webp"'));
+  assert.ok(adminApiSrc.includes('"image/jpeg"'));
+  assert.ok(adminApiSrc.includes('cacheControl: "31536000"'));
+
+  // 2. Replaced product, material, and QR photos auto-reclaimed from Supabase Storage; Depot deleteMaterial reads .image
+  assert.ok(adminApiSrc.includes("previousImageUrl && previousImageUrl !== nextImageUrl"));
+  assert.ok(depotApiSrc.includes("cachedMat?.image || cachedMat?.image_url"));
+  assert.ok(depotApiSrc.includes("previousImageUrl && previousImageUrl !== nextImageUrl"));
+  assert.ok(depotApiSrc.includes('{ preset: "proof" }'));
+  assert.ok(depotSettingsTabSrc.includes('{ preset: "qr" }'));
+  assert.ok(depotSettingsTabSrc.includes("deleteCreditProofPhotoFromStorage(prevQrUrl)"));
+
+  // 3. Composite Free-Tier PostgreSQL performance indexes exist in security_hardening_v2.sql
+  for (const idx of [
+    "idx_depot_orders_status_created",
+    "idx_depot_payments_created",
+    "idx_depot_deliveries_created",
+    "idx_customer_credits_status_created",
+    "idx_orders_status_created",
+  ]) {
+    assert.ok(hardeningSql.includes(idx), `Missing performance index ${idx} in security_hardening_v2.sql`);
+  }
+
+  // 4. Dead legacy QR/seed clutter removed from public/ & Service Worker bumped to v10
+  for (const legacyFile of [
+    "public/aba-qr.png",
+    "public/acleda-qr.JPG",
+    "public/aba-logo.png",
+    "public/logo-acleda.jpg",
+    "public/products.json",
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, legacyFile)), false, `${legacyFile} should be removed`);
+  }
+  assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v10"'));
 });
