@@ -104,3 +104,16 @@ export function clearAdminActivityLog() {
     // Ignore storage errors
   }
 }
+
+/**
+ * Progressive brute-force lockout backoff:
+ *  - 1st strike (5 failed tries): 60s
+ *  - 2nd strike (10 failed tries): 180s (3 min)
+ *  - 3rd+ strike (15+ failed tries): 300s (5 min)
+ */
+export function computeProgressiveLockoutSeconds(strikeCount = 1) {
+  const s = Math.max(1, Math.floor(Number(strikeCount || 1)));
+  if (s === 1) return 60;
+  if (s === 2) return 180;
+  return 300;
+}

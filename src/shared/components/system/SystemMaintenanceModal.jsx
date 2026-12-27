@@ -10,13 +10,19 @@ import {
   FiTrash2,
   FiRefreshCw,
   FiShield,
+  FiImage,
+  FiDatabase,
+  FiZap,
 } from "react-icons/fi";
 import Modal from "../ui/Modal";
 import Button from "../ui/Button";
 import { supabase } from "../../services/supabase";
+import { analyticsApi } from "../../../features/mart/services/analyticsApi";
 import { depotApi } from "../../../features/depot/services/depotApi";
 import {
+  clearSafeLocalBrowserCache,
   findArchivableOldRecords,
+  findTrashRecords,
   inspectBackupJsonText,
 } from "../../utils/backupPrefs";
 import { downloadBlobFile } from "../../utils/security";
@@ -25,25 +31,236 @@ export default function SystemMaintenanceModal({
   open = false,
   onClose,
   actorEmail = "",
+  initialTab = "trash", // "trash" | "verify" | "archive"
   onSettingsRestored,
+  onDataCleaned,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
   const isKm = (i18n.language || "en").toLowerCase().startsWith("km");
 
-  const [tab, setTab] = useState("verify"); // "verify" | "archive"
+  const [tab, setTab] = useState(initialTab || "trash");
 
-  // Tab 1: JSON Backup Inspector & Safe Settings Restore
+  useEffect(() => {
+    if (open && initialTab) setTab(initialTab);
+  }, [open, initialTab]);
+
+  // Tab 1: Clear Trash & Performance Cleaner (Voided Depot/Mart, Audit Logs, Orphan Photos, Cache)
+  const [trashScanning, setTrashScanning] = useState(false);
+  const [trashResult, setTrashResult] = useState(null);
+  const [logKeepDays, setLogKeepDays] = useState(60);
+  const [cleaningAction, setCleaningAction] = useState(""); // "" | "depot_void" | "mart_void" | "logs" | "photos" | "cache" | "all"
+
+  // Tab 2: JSON Backup Inspector & Safe Settings Restore
   const [backupFileName, setBackupFileName] = useState("");
   const [inspection, setInspection] = useState(null);
   const [restoringPrefs, setRestoringPrefs] = useState(false);
 
-  // Tab 2: Free-Tier Annual Settled Invoice Archiver (>1 Year)
+  // Tab 3: Free-Tier Annual Settled Invoice Archiver (>1 Year)
   const [olderThanDays, setOlderThanDays] = useState(365);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState(null);
   const [archiveDownloaded, setArchiveDownloaded] = useState(false);
   const [pruning, setPruning] = useState(false);
+
+  const scanTrashData = useCallback(async () => {
+    setTrashScanning(true);
+    try {
+      const [depotRes, martRes, storageHealthRes, orphanRes] = await Promise.all([
+        depotApi.fetchAll(true).catch(() => ({ orders: [] })),
+        supabase
+          .from("Orders")
+          .select("id, status, created_at")
+          .in("status", ["voided", "cancelled", "canceled"])
+          .limit(500)
+          .then((r) => r)
+          .catch(() => ({ data: [] })),
+        analyticsApi.fetchStorageHealth().catch(() => ({ data: null })),
+        analyticsApi.auditUnusedStorageImages().catch(() => ({ orphaned: [], orphanedBytes: 0 })),
+      ]);
+
+      const trashOrders = findTrashRecords({
+        depotOrders: depotRes?.orders || [],
+        martOrders: Array.isArray(martRes?.data) ? martRes.data : [],
+      });
+
+      setTrashResult({
+        ...trashOrders,
+        auditLogsCount: Number(storageHealthRes?.data?.audit_logs_count || 0),
+        dbBytes: storageHealthRes?.data?.db_bytes ?? null,
+        orphanedPhotos: Array.isArray(orphanRes?.orphaned) ? orphanRes.orphaned : [],
+        orphanedBytes: Number(orphanRes?.orphanedBytes || 0),
+      });
+    } finally {
+      setTrashScanning(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && tab === "trash" && !trashResult && !trashScanning) {
+      scanTrashData();
+    }
+  }, [open, tab, trashResult, trashScanning, scanTrashData]);
+
+  const handlePurgeVoidedDepot = async () => {
+    if (!trashResult?.voidedDepotOrders?.length || cleaningAction) return;
+    setCleaningAction("depot_void");
+    try {
+      const ids = trashResult.voidedDepotOrders.map((o) => o.id);
+      const { deletedCount, error } = await depotApi.purgeVoidedDepotTrash(ids, actorEmail);
+      if (error) throw error;
+      triggerToast?.(
+        isKm
+          ? `បានសម្អាតវិក្កយបត្រ និងការកក់បោះបង់ដេប៉ូចំនួន ${deletedCount}!`
+          : `Purged ${deletedCount} voided Depot order(s) & cancelled booking(s)!`,
+        "success",
+      );
+      onDataCleaned?.();
+      await scanTrashData();
+    } catch (err) {
+      triggerToast?.(err?.message || "Failed to purge Depot trash", "error");
+    } finally {
+      setCleaningAction("");
+    }
+  };
+
+  const handlePurgeVoidedMart = async () => {
+    if (!trashResult?.voidedMartOrders?.length || cleaningAction) return;
+    setCleaningAction("mart_void");
+    try {
+      const ids = trashResult.voidedMartOrders.map((o) => o.id);
+      const { deletedCount, error } = await analyticsApi.deleteOrders({ orderIds: ids });
+      if (error) throw error;
+      triggerToast?.(
+        isKm
+          ? `បានសម្អាតវិក្កយបត្រលុបចោល Mart ចំនួន ${deletedCount}!`
+          : `Purged ${deletedCount} voided/cancelled Mart order(s)!`,
+        "success",
+      );
+      onDataCleaned?.();
+      await scanTrashData();
+    } catch (err) {
+      triggerToast?.(err?.message || "Failed to purge Mart trash", "error");
+    } finally {
+      setCleaningAction("");
+    }
+  };
+
+  const handlePruneAuditLogs = async () => {
+    if (cleaningAction) return;
+    setCleaningAction("logs");
+    try {
+      const { data, error } = await analyticsApi.pruneOldLogs(logKeepDays);
+      if (error) throw error;
+      const total = Number(data?.deleted_logs || 0) + Number(data?.deleted_tombstones || 0);
+      triggerToast?.(
+        isKm
+          ? `បានសម្អាតកំណត់ត្រា Audit ចាស់ជាង ${logKeepDays} ថ្ងៃចំនួន ${total}!`
+          : `Pruned ${total} audit log & tombstone record(s) older than ${logKeepDays}d!`,
+        "success",
+      );
+      onDataCleaned?.();
+      await scanTrashData();
+    } catch (err) {
+      triggerToast?.(err?.message || "Log pruning requires security_v2.sql", "info");
+    } finally {
+      setCleaningAction("");
+    }
+  };
+
+  const handlePurgeOrphanPhotos = async () => {
+    if (!trashResult?.orphanedPhotos?.length || cleaningAction) return;
+    setCleaningAction("photos");
+    try {
+      const { deletedCount, error } = await analyticsApi.deleteUnusedStorageImages(
+        trashResult.orphanedPhotos,
+      );
+      if (error) throw error;
+      triggerToast?.(
+        isKm
+          ? `បានលុបរូបភាពសំរាមមិនប្រើចំនួន ${deletedCount} ពី Supabase Storage!`
+          : `Deleted ${deletedCount} unused image(s) from Supabase Storage!`,
+        "success",
+      );
+      onDataCleaned?.();
+      await scanTrashData();
+    } catch (err) {
+      triggerToast?.(err?.message || "Failed to clean unused images", "error");
+    } finally {
+      setCleaningAction("");
+    }
+  };
+
+  const handleClearBrowserCache = () => {
+    const res = clearSafeLocalBrowserCache();
+    depotApi.clearCache();
+    onDataCleaned?.();
+    triggerToast?.(
+      isKm
+        ? `បានសម្អាត Cache ក្នុងកម្មវិធី (${res.clearedKeys} ធាតុ • ${res.freedKb} KB) ដោយមិនប៉ះពាល់ការចូលគណនី និងការកំណត់ទេ!`
+        : `Cleared local app cache (${res.clearedKeys} items • ${res.freedKb} KB) — session & settings preserved!`,
+      "success",
+    );
+  };
+
+  const handleClearAllTrash = async () => {
+    if (!trashResult || cleaningAction) return;
+    setCleaningAction("all");
+    try {
+      const summaryParts = [];
+      if (trashResult.voidedDepotOrders.length > 0) {
+        const res = await depotApi.purgeVoidedDepotTrash(
+          trashResult.voidedDepotOrders.map((o) => o.id),
+          actorEmail,
+        );
+        if (!res.error && res.deletedCount > 0) {
+          summaryParts.push(`Depot ${res.deletedCount}`);
+        }
+      }
+      if (trashResult.voidedMartOrders.length > 0) {
+        const res = await analyticsApi.deleteOrders({
+          orderIds: trashResult.voidedMartOrders.map((o) => o.id),
+        });
+        if (!res.error && res.deletedCount > 0) {
+          summaryParts.push(`Mart ${res.deletedCount}`);
+        }
+      }
+      if (trashResult.orphanedPhotos.length > 0) {
+        const res = await analyticsApi.deleteUnusedStorageImages(trashResult.orphanedPhotos);
+        if (!res.error && res.deletedCount > 0) {
+          summaryParts.push(`${res.deletedCount} Photos`);
+        }
+      }
+      const logRes = await analyticsApi.pruneOldLogs(logKeepDays).catch(() => ({ data: null }));
+      const prunedLogs =
+        Number(logRes?.data?.deleted_logs || 0) + Number(logRes?.data?.deleted_tombstones || 0);
+      if (prunedLogs > 0) {
+        summaryParts.push(`${prunedLogs} Logs`);
+      }
+      const cacheRes = clearSafeLocalBrowserCache();
+      depotApi.clearCache();
+      if (cacheRes.clearedKeys > 0) {
+        summaryParts.push(`Cache ${cacheRes.freedKb}KB`);
+      }
+
+      triggerToast?.(
+        isKm
+          ? summaryParts.length > 0
+            ? `បានសម្អាតទិន្នន័យសំរាមរួចរាល់ (${summaryParts.join(" • ")})!`
+            : "ប្រព័ន្ធរបស់អ្នកស្អាត និងលឿនល្អរួចហើយ!"
+          : summaryParts.length > 0
+            ? `Trash cleaned successfully (${summaryParts.join(" • ")})!`
+            : "System is already clean & optimized!",
+        "success",
+      );
+      onDataCleaned?.();
+      await scanTrashData();
+    } catch (err) {
+      triggerToast?.(err?.message || "Trash cleanup failed", "error");
+    } finally {
+      setCleaningAction("");
+    }
+  };
 
   const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
@@ -172,6 +389,7 @@ export default function SystemMaintenanceModal({
           : `Pruned archived settled orders (Depot ${deletedDepot} + Mart ${deletedMart})!`,
         "success",
       );
+      onDataCleaned?.();
       await scanOldRecords(olderThanDays);
     } catch (err) {
       triggerToast?.(err?.message || "Archive prune failed", "error");
@@ -180,157 +398,374 @@ export default function SystemMaintenanceModal({
     }
   };
 
+  const isBusy = Boolean(pruning || restoringPrefs || cleaningAction);
+  const totalTrashItems =
+    (trashResult?.totalTrashCount || 0) + (trashResult?.orphanedPhotos?.length || 0);
+
   return (
     <Modal
       open={open}
-      onClose={() => !pruning && !restoringPrefs && onClose?.()}
+      onClose={() => !isBusy && onClose?.()}
       title={
         <span className="flex items-center gap-2">
           <FiHardDrive className="text-slate-700 dark:text-slate-300" />
           {isKm
-            ? "ថែទាំប្រព័ន្ធ — ពិនិត្យ Backup & ប័ណ្ណសារ >១ឆ្នាំ"
-            : "System Maintenance — Backup Verifier & Annual Archiver"}
+            ? "ថែទាំប្រព័ន្ធ — សម្អាតសំរាម, Backup & ប័ណ្ណសារ"
+            : "System Maintenance — Trash Cleaner, Backup & Archiver"}
         </span>
       }
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4">
-        {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-extrabold">
+        {/* 3-Tab Mode Switcher */}
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] sm:text-xs font-extrabold">
+          <button
+            type="button"
+            onClick={() => setTab("trash")}
+            className={`py-2 px-1.5 rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              tab === "trash"
+                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                : "text-slate-600 dark:text-slate-300"
+            }`}
+          >
+            <FiTrash2 size={13} />
+            <span className="truncate">{isKm ? "សម្អាតសំរាម" : "Clear Trash"}</span>
+          </button>
           <button
             type="button"
             onClick={() => setTab("verify")}
-            className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-2 px-1.5 rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 ${
               tab === "verify"
                 ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                 : "text-slate-600 dark:text-slate-300"
             }`}
           >
-            <FiUploadCloud size={14} />{" "}
-            {isKm ? "ពិនិត្យឯកសារ Backup" : "Verify / Preview Backup"}
+            <FiUploadCloud size={13} />
+            <span className="truncate">{isKm ? "ពិនិត្យ Backup" : "Verify Backup"}</span>
           </button>
           <button
             type="button"
             onClick={() => setTab("archive")}
-            className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-2 px-1.5 rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 ${
               tab === "archive"
                 ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
                 : "text-slate-600 dark:text-slate-300"
             }`}
           >
-            <FiArchive size={14} />{" "}
-            {isKm ? "ប័ណ្ណសារ >១ឆ្នាំ (Free Tier)" : "Annual Archiver (>1 Yr)"}
+            <FiArchive size={13} />
+            <span className="truncate">{isKm ? "ប័ណ្ណសារ >១ឆ្នាំ" : "Archive >1Yr"}</span>
           </button>
         </div>
 
-        {/* TAB 1: JSON BACKUP INSPECTOR */}
-        {tab === "verify" ? (
+        {/* TAB 1: CLEAR TRASH DATA & PERFORMANCE CLEANER */}
+        {tab === "trash" && (
+          <div className="space-y-3.5">
+            <div className="rounded-xl p-3 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
+              <FiShield size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <div className="font-extrabold">
+                  {isKm
+                    ? "សម្អាតទិន្នន័យសំរាមដោយសុវត្ថិភាព ១០០% — បង្កើនល្បឿន Supabase Free Tier"
+                    : "100% Safe Trash Cleaner — Keeps Supabase Free Tier Fast & Lightweight"}
+                </div>
+                <div className="text-[11px] opacity-85 mt-0.5">
+                  {isKm
+                    ? "លុបតែវិក្កយបត្របោះបង់ (Voided) ការកក់បោះបង់ រូបភាពមិនប្រើ Log ចាស់ៗ និង Cache ក្នុងកម្មវិធីប៉ុណ្ណោះ — មិនប៉ះពាល់ការលក់សកម្ម ឬសៀវភៅបំណុលឡើយ។"
+                    : "Removes ONLY voided orders, cancelled bookings, orphaned Storage photos, old audit logs & disposable cache — active sales and open debts are never touched."}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {trashResult?.dbBytes != null ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                  <FiDatabase size={13} className="text-emerald-600 dark:text-emerald-400" />
+                  Supabase DB: {(Number(trashResult.dbBytes) / (1024 * 1024)).toFixed(1)} MB / 500 MB
+                </span>
+              ) : (
+                <span className="text-xs font-bold text-slate-500">
+                  {isKm ? "ស្ថានភាពទិន្នន័យសំរាម (Mart + Depot)" : "Trash Scan (Mart + Depot)"}
+                </span>
+              )}
+              <div className="flex items-center gap-1.5">
+                <Button
+                  small
+                  variant="secondary"
+                  disabled={trashScanning || Boolean(cleaningAction)}
+                  onClick={scanTrashData}
+                >
+                  <FiRefreshCw size={13} className={trashScanning ? "animate-spin" : ""} />{" "}
+                  {isKm ? "ស្កេនម្តងទៀត" : "Rescan"}
+                </Button>
+                <Button
+                  small
+                  variant="primary"
+                  loading={cleaningAction === "all"}
+                  loadingText={isKm ? "កំពុងសម្អាត..." : "Cleaning..."}
+                  disabled={trashScanning || Boolean(cleaningAction)}
+                  onClick={handleClearAllTrash}
+                  className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
+                >
+                  <FiZap size={13} />{" "}
+                  {isKm
+                    ? `សម្អាតសំរាមទាំងអស់${totalTrashItems > 0 ? ` (${totalTrashItems})` : ""}`
+                    : `Clean All Trash${totalTrashItems > 0 ? ` (${totalTrashItems})` : ""}`}
+                </Button>
+              </div>
+            </div>
+
+            {trashScanning ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                {isKm
+                  ? "កំពុងស្កេនវិក្កយបត្របោះបង់ ការកក់បោះបង់ រូបភាពមិនប្រើ និងកំណត់ត្រាចាស់ៗ..."
+                  : "Scanning voided orders, cancelled bookings, unused Storage images & logs..."}
+              </div>
+            ) : trashResult ? (
+              <div className="space-y-2.5 text-xs">
+                {/* 1. Voided Depot Orders & Cancelled Phone Bookings */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      {isKm
+                        ? `វិក្កយបត្រ & ការកក់បោះបង់ដេប៉ូ (Voided Depot): ${trashResult.voidedDepotOrders.length}`
+                        : `Voided Depot Orders & Cancelled Bookings: ${trashResult.voidedDepotOrders.length}`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isKm
+                        ? `ការកក់បោះបង់ ${trashResult.cancelledBookings.length} • វិក្កយបត្រលុបចោល ${trashResult.voidedDepotInvoices.length}`
+                        : `${trashResult.cancelledBookings.length} cancelled bookings • ${trashResult.voidedDepotInvoices.length} voided invoices`}
+                    </div>
+                  </div>
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={trashResult.voidedDepotOrders.length === 0 || Boolean(cleaningAction)}
+                    loading={cleaningAction === "depot_void"}
+                    onClick={handlePurgeVoidedDepot}
+                  >
+                    <FiTrash2 size={12} /> {isKm ? "លុបចោល" : "Purge"}
+                  </Button>
+                </div>
+
+                {/* 2. Voided / Cancelled Mart Orders */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      {isKm
+                        ? `វិក្កយបត្រលុបចោល Sophea Mart (Voided): ${trashResult.voidedMartOrders.length}`
+                        : `Voided / Cancelled Mart Orders: ${trashResult.voidedMartOrders.length}`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isKm
+                        ? "សម្អាតវិក្កយបត្រ Void ដើម្បីកាត់បន្ថយជួរទិន្នន័យលើ Supabase"
+                        : "Removes voided retail receipts & linked order items"}
+                    </div>
+                  </div>
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={trashResult.voidedMartOrders.length === 0 || Boolean(cleaningAction)}
+                    loading={cleaningAction === "mart_void"}
+                    onClick={handlePurgeVoidedMart}
+                  >
+                    <FiTrash2 size={12} /> {isKm ? "លុបចោល" : "Purge"}
+                  </Button>
+                </div>
+
+                {/* 3. Orphaned Supabase Storage Photos */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <FiImage size={13} className="text-amber-600 dark:text-amber-400" />
+                      {isKm
+                        ? `រូបភាពសំរាមមិនប្រើក្នុង Storage: ${trashResult.orphanedPhotos.length} រូប`
+                        : `Unused Orphaned Storage Images: ${trashResult.orphanedPhotos.length}`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {trashResult.orphanedPhotos.length > 0
+                        ? isKm
+                          ? `អាចសន្សំទំហំបានប្រហែល ${(trashResult.orphanedBytes / 1024).toFixed(0)} KB ក្នុង Supabase Storage`
+                          : `Reclaims ~${(trashResult.orphanedBytes / 1024).toFixed(0)} KB in Supabase Storage`
+                        : isKm
+                          ? "គ្មានរូបភាពសំរាមទេ — ទំហំផ្ទុករូបភាពស្អាតល្អ!"
+                          : "No orphaned images found — Storage is clean!"}
+                    </div>
+                  </div>
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={trashResult.orphanedPhotos.length === 0 || Boolean(cleaningAction)}
+                    loading={cleaningAction === "photos"}
+                    onClick={handlePurgeOrphanPhotos}
+                  >
+                    <FiTrash2 size={12} /> {isKm ? "លុបរូបសំរាម" : "Delete"}
+                  </Button>
+                </div>
+
+                {/* 4. Old Audit Logs & Tombstones */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      {isKm
+                        ? `កំណត់ត្រា Audit Logs សរុប៖ ${trashResult.auditLogsCount}`
+                        : `Server Audit Logs Total: ${trashResult.auditLogsCount}`}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[30, 60, 90].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setLogKeepDays(d)}
+                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border cursor-pointer ${
+                            logKeepDays === d
+                              ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                              : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                          }`}
+                        >
+                          {isKm ? `លុបចាស់ >${d} ថ្ងៃ` : `>${d}d old`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={Boolean(cleaningAction)}
+                    loading={cleaningAction === "logs"}
+                    onClick={handlePruneAuditLogs}
+                  >
+                    <FiTrash2 size={12} /> {isKm ? "សម្អាត Logs" : "Prune Logs"}
+                  </Button>
+                </div>
+
+                {/* 5. Disposable Browser Cache Reset */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      {isKm
+                        ? "សម្អាត Cache ក្នុងទូរស័ព្ទ / កុំព្យូទ័រ (បង្កើនល្បឿន)"
+                        : "Clear Local App Cache (Speed Boost)"}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isKm
+                        ? "រក្សាទុកការចូលគណនី KHQR ការកំណត់ និងបញ្ជីលក់ Offline ដោយសុវត្ថិភាព"
+                        : "Safely preserves login session, KHQR settings & pending offline sales"}
+                    </div>
+                  </div>
+                  <Button
+                    small
+                    variant="secondary"
+                    disabled={Boolean(cleaningAction)}
+                    onClick={handleClearBrowserCache}
+                  >
+                    <FiZap size={12} /> {isKm ? "សម្អាត Cache" : "Clear Cache"}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {/* TAB 2: JSON BACKUP INSPECTOR */}
+        {tab === "verify" && (
           <div className="space-y-4">
             <label className="block rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-6 text-center cursor-pointer hover:border-slate-500 transition">
               <FiUploadCloud size={26} className="mx-auto text-slate-500 mb-2" />
               <div className="text-sm font-extrabold text-slate-900 dark:text-white">
                 {backupFileName ||
                   (isKm
-                    ? "ជ្រើសឯកសារ JSON Backup ដើម្បីផ្ទៀងផ្ទាត់សុវត្ថិភាព"
-                    : "Choose a downloaded JSON Backup file to verify")}
+                    ? "ជ្រើសឯកសារ Backup JSON ដើម្បីពិនិត្យសុវត្ថិភាព"
+                    : "Choose a Backup JSON File to Inspect")}
               </div>
-              <div className="text-[11px] text-slate-500 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 {isKm
-                  ? "គាំទ្រទាំង Backup រួម (Mart + Depot) និង Backup ដេប៉ូ សុខលាង • មិនលុបទិន្នន័យបច្ចុប្បន្នទេ"
-                  : "Supports Combined (Mart + Depot) and Depot-only JSON files • Read-only verification"}
-              </div>
+                  ? "គាំទ្រទាំង Backup រួម (Mart + Depot) និង Backup ដេប៉ូ — មិនកែប្រែទិន្នន័យលើ Supabase ដោយស្វ័យប្រវត្តិទេ"
+                  : "Supports Combined (Mart + Depot) & Depot-only backups — read-only inspection, zero automatic overwrites"}
+              </p>
               <input
                 type="file"
-                accept=".json,application/json"
+                accept="application/json,.json"
                 onChange={handleFileChange}
                 className="hidden"
               />
             </label>
 
             {inspection && !inspection.valid && (
-              <div className="rounded-xl p-3.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
-                <FiAlertTriangle size={16} className="shrink-0" />
-                <span>{inspection.error}</span>
+              <div className="rounded-2xl p-4 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex items-start gap-2.5 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+                <FiAlertTriangle size={16} className="shrink-0 mt-0.5" />
+                <div>{inspection.error}</div>
               </div>
             )}
 
-            {inspection && inspection.valid && (
-              <div className="space-y-3">
-                <div className="rounded-2xl p-3.5 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 font-extrabold">
+            {inspection?.valid && (
+              <div className="rounded-2xl p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-extrabold text-sm">
                     <FiCheckCircle size={16} />
-                    <span>
-                      {inspection.format === "combined"
-                        ? isKm
-                          ? "ឯកសារ Backup រួមត្រឹមត្រូវ ១០០% (Sophea Mart + ដេប៉ូ សុខលាង)"
-                          : "Valid Combined Backup (Sophea Mart + Sokleang Depot)"
-                        : isKm
-                          ? "ឯកសារ Backup ដេប៉ូត្រឹមត្រូវ ១០០%"
-                          : "Valid Sokleang Depot Backup"}
-                    </span>
+                    {isKm ? "ឯកសារ Backup ត្រឹមត្រូវ ១០០%" : "Backup Integrity Verified"}
                   </div>
-                  <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
-                    {inspection.exportedAt ? inspection.exportedAt.slice(0, 19).replace("T", " ") : inspection.schemaVersion}
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {inspection.schemaVersion} • {inspection.exportedAt?.slice(0, 10) || "—"}
                   </span>
                 </div>
 
-                {inspection.warnings.length > 0 && (
-                  <div className="rounded-xl p-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                {inspection.warnings?.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300 font-semibold space-y-0.5">
                     {inspection.warnings.map((w, i) => (
-                      <div key={i} className="flex items-center gap-1.5 font-semibold">
-                        <FiAlertTriangle size={13} /> {w}
-                      </div>
+                      <div key={i}>• {w}</div>
                     ))}
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                   {[
-                    { label: isKm ? "ទំនិញ Mart" : "Mart Products", val: inspection.counts.martProducts },
+                    { label: isKm ? "ផលិតផល Mart" : "Mart Products", val: inspection.counts.martProducts },
                     { label: isKm ? "វិក្កយបត្រ Mart" : "Mart Orders", val: inspection.counts.martOrders },
-                    { label: isKm ? "ជំពាក់ Mart" : "Mart Credits", val: inspection.counts.martCredits },
+                    { label: isKm ? "បំណុល Mart" : "Mart Credits", val: inspection.counts.martCredits },
                     { label: isKm ? "សម្ភារៈដេប៉ូ" : "Depot Materials", val: inspection.counts.depotMaterials },
-                    { label: isKm ? "មេជាង / អតិថិជន" : "Contractors", val: inspection.counts.depotCustomers },
+                    { label: isKm ? "អតិថិជន / មេជាង" : "Depot Customers", val: inspection.counts.depotCustomers },
                     { label: isKm ? "វិក្កយបត្រដេប៉ូ" : "Depot Orders", val: inspection.counts.depotOrders },
-                    { label: isKm ? "ការបង់ប្រាក់ដេប៉ូ" : "Depot Payments", val: inspection.counts.depotPayments },
-                    { label: isKm ? "ទទួលស្តុករោងចក្រ" : "Stock-In Bills", val: inspection.counts.depotStockReceipts },
+                    { label: isKm ? "ការទូទាត់ដេប៉ូ" : "Depot Payments", val: inspection.counts.depotPayments },
+                    { label: isKm ? "ទទួលស្តុកចូល" : "Stock-In Bills", val: inspection.counts.depotStockReceipts },
                     { label: isKm ? "ចំណាយដេប៉ូ" : "Depot Expenses", val: inspection.counts.depotExpenses },
                   ].map((item) => (
                     <div
                       key={item.label}
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                      className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     >
                       <div className="text-[10.5px] font-bold text-slate-500">{item.label}</div>
                       <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">
-                        {item.val}
+                        {item.val.toLocaleString()}
                       </div>
                     </div>
                   ))}
                 </div>
 
                 {(inspection.restorable?.depotSettings || inspection.restorable?.deliveryZones) && (
-                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                    <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
                       {isKm
-                        ? "រកឃើញការកំណត់ដេប៉ូ (KHQR, អ្នកដឹក, តារាងថ្លៃដឹក) ក្នុងឯកសារនេះ"
-                        : "Depot settings (KHQR, drivers, delivery zone rates) found in backup"}
+                        ? "អាចស្ដារការកំណត់ដេប៉ូ (KHQR, អ្នកដឹក, តារាងថ្លៃដឹក) ដោយសុវត្ថិភាព ដោយមិនប៉ះពាល់ស្តុក ឬបំណុល"
+                        : "Safely restore Depot settings (KHQR, drivers, delivery rates) without touching live orders or debts"}
                     </span>
                     <Button
                       small
-                      variant="secondary"
                       loading={restoringPrefs}
                       onClick={handleRestoreSettingsOnly}
+                      className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
                     >
-                      <FiRefreshCw size={13} />{" "}
-                      {isKm ? "ស្ដារការកំណត់ដេប៉ូ" : "Restore Settings"}
+                      <FiShield size={13} />{" "}
+                      {isKm ? "ស្ដារការកំណត់ដេប៉ូ" : "Restore Settings Only"}
                     </Button>
                   </div>
                 )}
               </div>
             )}
           </div>
-        ) : (
-          /* TAB 2: ANNUAL FREE-TIER ARCHIVER */
+        )}
+
+        {/* TAB 3: ANNUAL SETTLED INVOICE ARCHIVER */}
+        {tab === "archive" && (
           <div className="space-y-4">
             <div className="rounded-xl p-3 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
               <FiShield size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />

@@ -85,6 +85,7 @@ export function resolveOrderInterestInfo(order, opts = {}) {
           monthlyRatePct: meta.interestRateMonthly,
           interestMode: meta.interestMode,
           interestFixedUsd: meta.interestFixedUsd,
+          gracePeriodDays: meta.gracePeriodDays,
         })
       : 0;
   return {
@@ -173,17 +174,21 @@ export async function buildQrCanvasForInvoice(khqrCfg, { amountUsd, billNumber, 
   const res = buildDynamicKhqr({
     bakongAccountID: khqrCfg.bakong_account_id,
     accountType: khqrCfg.account_type || "individual",
-    merchantName: khqrCfg.merchant_name || "SOKLEANG DEPOT",
-    merchantCity: khqrCfg.merchant_city || "Prey Veng",
+    merchantName: khqrCfg.merchant_name || "ASYA KRI",
+    merchantCity: khqrCfg.merchant_city || "Phnom Penh",
     merchantID: khqrCfg.merchant_id || "",
     accountInformation: khqrCfg.account_information || "",
+    usdAccountInformation: khqrCfg.usd_account_information || "",
+    khrAccountInformation: khqrCfg.khr_account_information || "",
     acquiringBank: khqrCfg.acquiring_bank || "",
+    rawKhqrString: khqrCfg.raw_khqr_string || "",
     amount: amountUsd,
     currency: "USD",
     billNumber: billNumber || "",
     storeLabel: khqrCfg.store_label || "Sokleang Depot",
     mobileNumber: String(depotPhone || "012239140").replace(/\D/g, ""),
-    purposeOfTransaction: customerName ? `Depot ${customerName}`.slice(0, 25) : "Sokleang Depot",
+    purposeOfTransaction: "Sokleang Depot",
+    expirationMinutes: 10080, // 7 days validity for shared PNG invoices & credit statements
   });
   if (!res?.qr) return null;
 

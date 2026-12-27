@@ -361,6 +361,7 @@ export default function DepotWorkspace({
           stockReceipts={state.stockReceipts}
           expenses={state.expenses}
           actorEmail={actorEmail}
+          onReload={loadDepotData}
           onSettingsUpdated={handleSettingsUpdated}
           onZonesUpdated={handleZonesUpdated}
           triggerToast={triggerToast}

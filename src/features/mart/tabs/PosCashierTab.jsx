@@ -1013,8 +1013,8 @@ export default function PosCashierTab({
   };
 
     const khqrDisplay = useMemo(
-      () => getCustomerKhqrPresentation(khqrCfg, "SOPHEA MART"),
-      [khqrCfg],
+      () => getCustomerKhqrPresentation(khqrCfg, "ASYA KRI", qrCurrency),
+      [khqrCfg, qrCurrency],
     );
 
     const khqrPayload = useMemo(() => {
@@ -1028,11 +1028,16 @@ export default function PosCashierTab({
         merchantCity: khqrCfg.merchant_city,
         merchantID: khqrCfg.merchant_id,
         accountInformation: khqrCfg.account_information,
+        usdAccountInformation: khqrCfg.usd_account_information,
+        khrAccountInformation: khqrCfg.khr_account_information,
         acquiringBank: khqrCfg.acquiring_bank,
+        rawKhqrString: khqrCfg.raw_khqr_string,
         amount: qrCurrency === "KHR" ? totals.totalKhr : totals.totalUsd,
         currency: qrCurrency,
-        storeLabel: khqrCfg.store_label,
+        storeLabel: khqrCfg.store_label || "Sophea Mart",
+        mobileNumber: "85561470636",
         billNumber: `POS-${Date.now().toString().slice(-6)}`,
+        expirationMinutes: 60,
       });
     }, [paymentMethod, cart.length, khqrCfg, qrCurrency, totals.totalUsd, totals.totalKhr]);
 

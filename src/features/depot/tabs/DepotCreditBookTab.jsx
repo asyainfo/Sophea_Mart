@@ -36,7 +36,10 @@ import DepotKhqrModal from "../modals/DepotKhqrModal";
 import {
   allocateFifoPayment,
   buildDepotCreditBook,
+  CAMBODIA_CREDIT_PERIOD_PRESETS,
+  CAMBODIA_GRACE_PERIOD_OPTIONS,
   computeCreditBookMonthlyCollections,
+  computeDueDateFromCreditPeriod,
   CREDIT_AGING_BUCKETS,
   extractDepotCreditMeta,
   formatDebtAgeHuman,
@@ -92,11 +95,14 @@ const EMPTY_LEGACY_FORM = {
   customerName: "",
   customerPhone: "",
   siteLocation: "",
+  nationalId: "",
   description: "",
   amountUsd: "",
   paidUsd: "0",
   purchaseDate: new Date().toISOString().slice(0, 10),
   dueDate: "",
+  creditTermLabel: "",
+  gracePeriodDays: "0",
   guarantorName: "",
   guarantorPhone: "",
   interestMode: "percent",
@@ -165,8 +171,11 @@ export default function DepotCreditBookTab({
   const [payBusy, setPayBusy] = useState(false);
   const [khqrOpen, setKhqrOpen] = useState(false);
 
-  // Promise Date, Flexible Per-Customer Interest & Guarantor follow-up editor state
+  // Promise Date, Cambodian Credit Period, Grace Period, National ID, Flexible Per-Customer Interest & Guarantor
   const [termDueDate, setTermDueDate] = useState("");
+  const [termCreditPeriodLabel, setTermCreditPeriodLabel] = useState("");
+  const [termNationalId, setTermNationalId] = useState("");
+  const [termGraceDays, setTermGraceDays] = useState("0");
   const [termGuarantorName, setTermGuarantorName] = useState("");
   const [termGuarantorPhone, setTermGuarantorPhone] = useState("");
   const [termInterestMode, setTermInterestMode] = useState("percent");
@@ -285,6 +294,9 @@ export default function DepotCreditBookTab({
     setPayMethod("cash");
     setPayNote("");
     setTermDueDate(acc.nextDueDate || "");
+    setTermCreditPeriodLabel(acc.creditTermLabel || "");
+    setTermNationalId(acc.nationalId || "");
+    setTermGraceDays(String(acc.gracePeriodDays || 0));
     setTermGuarantorName(acc.guarantorName || "");
     setTermGuarantorPhone(acc.guarantorPhone || "");
     setTermInterestMode(acc.interestMode || "percent");
@@ -388,6 +400,9 @@ export default function DepotCreditBookTab({
         targetOrders,
         {
           dueDate: termDueDate,
+          creditTermLabel: termCreditPeriodLabel.trim(),
+          nationalId: termNationalId.trim(),
+          gracePeriodDays: Math.max(0, Math.min(365, Math.floor(Number(termGraceDays || 0)))),
           guarantorName: termGuarantorName.trim(),
           guarantorPhone: termGuarantorPhone.trim(),
           interestMode: safeMode,
@@ -423,6 +438,9 @@ export default function DepotCreditBookTab({
       customerName: prefillAcc?.name || "",
       customerPhone: prefillAcc?.phone || "",
       siteLocation: prefillAcc?.siteLocation || "",
+      nationalId: prefillAcc?.nationalId || "",
+      creditTermLabel: prefillAcc?.creditTermLabel || "",
+      gracePeriodDays: String(prefillAcc?.gracePeriodDays || 0),
       guarantorName: prefillAcc?.guarantorName || "",
       guarantorPhone: prefillAcc?.guarantorPhone || "",
       interestMode: prefillAcc?.interestMode || "percent",
@@ -443,11 +461,14 @@ export default function DepotCreditBookTab({
       customerName: order.customer_name || "",
       customerPhone: order.customer_phone || "",
       siteLocation: order.site_location || "",
+      nationalId: meta.nationalId || "",
       description: firstItem.name || "",
       amountUsd: String(order.total_usd ?? ""),
       paidUsd: String(order.paid_usd ?? "0"),
       purchaseDate: String(order.created_at || "").slice(0, 10) || new Date().toISOString().slice(0, 10),
       dueDate: meta.dueDate || "",
+      creditTermLabel: meta.creditTermLabel || "",
+      gracePeriodDays: String(meta.gracePeriodDays || 0),
       guarantorName: meta.guarantorName || "",
       guarantorPhone: meta.guarantorPhone || "",
       interestMode: meta.interestMode || "percent",
@@ -807,6 +828,9 @@ export default function DepotCreditBookTab({
         paidUsd: Number(legacyForm.paidUsd || 0),
         purchaseDate: legacyForm.purchaseDate,
         dueDate: legacyForm.dueDate,
+        nationalId: legacyForm.nationalId,
+        creditTermLabel: legacyForm.creditTermLabel,
+        gracePeriodDays: Math.max(0, Math.min(365, Math.floor(Number(legacyForm.gracePeriodDays || 0)))),
         guarantorName: legacyForm.guarantorName,
         guarantorPhone: legacyForm.guarantorPhone,
         interestMode: safeIntMode,
@@ -1509,6 +1533,20 @@ export default function DepotCreditBookTab({
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm"
               />
             </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm
+                  ? "លេខអត្តសញ្ញាណប័ណ្ណកូនបំណុល (ជម្រើស — បង្ហាញលើលិខិតកិច្ចសន្យាផ្លូវការ)"
+                  : "Debtor National ID No. (Optional — Printed on Official Debt Agreement)"}
+              </label>
+              <input
+                type="text"
+                value={legacyForm.nationalId}
+                onChange={(e) => setLegacyForm({ ...legacyForm, nationalId: e.target.value })}
+                placeholder={isKm ? "ឧ. ០១២៣៤៥៦៧៨ (ទុកទំនេរដើម្បីសរសេរដៃលើក្រដាសបាន)" : "e.g. 012345678 (optional)"}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-mono"
+              />
+            </div>
           </div>
 
           <CambodiaLocationPicker
@@ -1590,6 +1628,45 @@ export default function DepotCreditBookTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden">
+            {/* Standard Cambodian Credit Period Quick Chips (Auto-computes Due Date) */}
+            <div className="sm:col-span-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
+                  {isKm ? "ជ្រើសរយៈពេលជំពាក់ស្តង់ដារកម្ពុជា (គណនាថ្ងៃសងស្វ័យប្រវត្តិ)៖" : "Standard Cambodian Credit Period (Auto-sets Due Date):"}
+                </span>
+                {legacyForm.creditTermLabel && (
+                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                    {legacyForm.creditTermLabel}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CAMBODIA_CREDIT_PERIOD_PRESETS.map((p) => {
+                  const active = legacyForm.creditTermLabel === (isKm ? p.km : p.en) || legacyForm.creditTermLabel === p.km;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        setLegacyForm((prev) => ({
+                          ...prev,
+                          creditTermLabel: p.km,
+                          dueDate: computeDueDateFromCreditPeriod(prev.purchaseDate, p.days),
+                        }))
+                      }
+                      className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition cursor-pointer ${
+                        active
+                          ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400"
+                      }`}
+                    >
+                      {isKm ? p.km : p.en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="min-w-0 overflow-hidden">
               <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                 {isKm ? "ថ្ងៃសន្យាសង (ជម្រើស)" : "Promised Pay Date"}
@@ -1640,7 +1717,7 @@ export default function DepotCreditBookTab({
 
             {/* Flexible Per-Customer Interest Rate / Custom Price */}
             <div className="sm:col-span-3 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                     {isKm ? "របៀបគិតការប្រាក់ (តាមអតិថិជនម្នាក់ៗ)" : "Interest Type (Per Customer)"}
@@ -1705,6 +1782,24 @@ export default function DepotCreditBookTab({
                       className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-extrabold"
                     />
                   )}
+                </div>
+                <div>
+                  <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                    {isKm ? "ថ្ងៃអនុគ្រោះគ្មានការប្រាក់" : "Interest-Free Grace Period"}
+                  </label>
+                  <select
+                    value={legacyForm.gracePeriodDays}
+                    onChange={(e) =>
+                      setLegacyForm({ ...legacyForm, gracePeriodDays: e.target.value })
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                  >
+                    {CAMBODIA_GRACE_PERIOD_OPTIONS.map((g) => (
+                      <option key={g.days} value={String(g.days)}>
+                        {isKm ? g.km : g.en}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2349,9 +2444,36 @@ export default function DepotCreditBookTab({
               </div>
             )}
 
-            {/* TAB 3: PROMISE DATE, GUARANTOR & FOLLOW-UP LOG */}
+            {/* TAB 3: PROMISE DATE, CAMBODIAN PERIOD & GRACE RULES, GUARANTOR & FOLLOW-UP LOG */}
             {bookTab === "terms" && (
               <form onSubmit={handleSaveTermsAndFollowUp} className="space-y-3 min-w-0 max-w-full overflow-x-hidden">
+                {/* 1-Tap Standard Cambodian Credit Periods */}
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
+                    {isKm ? "ជ្រើសរយៈពេលសងស្តង់ដារកម្ពុជា (គិតពីថ្ងៃជំពាក់ដំបូង ឬថ្ងៃនេះ)៖" : "Standard Credit Period Presets:"}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CAMBODIA_CREDIT_PERIOD_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          const anchorDate = activeAccount?.oldestUnpaidDate || todayKey;
+                          setTermCreditPeriodLabel(p.km);
+                          setTermDueDate(computeDueDateFromCreditPeriod(anchorDate, p.days));
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition cursor-pointer ${
+                          termCreditPeriodLabel === p.km
+                            ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                            : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400"
+                        }`}
+                      >
+                        {isKm ? p.km : p.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
                   <div className="min-w-0 overflow-hidden">
                     <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
@@ -2365,6 +2487,18 @@ export default function DepotCreditBookTab({
                     />
                   </div>
                   <div className="min-w-0">
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      {isKm ? "លេខអត្តសញ្ញាណប័ណ្ណកូនបំណុល" : "Debtor National ID No."}
+                    </label>
+                    <input
+                      type="text"
+                      value={termNationalId}
+                      onChange={(e) => setTermNationalId(e.target.value)}
+                      placeholder={isKm ? "ឧ. ០១២៣៤៥៦៧៨" : "e.g. 012345678"}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-mono"
+                    />
+                  </div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
                       <FiUserCheck size={12} /> {isKm ? "ឈ្មោះអ្នកធានា" : "Guarantor Name"}
                     </label>
@@ -2375,7 +2509,7 @@ export default function DepotCreditBookTab({
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm"
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="min-w-0">
                     <label className="block text-[11px] font-bold text-slate-500 mb-1">
                       {isKm ? "លេខទូរស័ព្ទអ្នកធានា" : "Guarantor Phone"}
                     </label>
@@ -2388,16 +2522,16 @@ export default function DepotCreditBookTab({
                   </div>
                 </div>
 
-                {/* Per-Customer Interest Rate & Custom Price Box */}
+                {/* Per-Customer Interest Rate & Grace Period Box */}
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
                       {isKm
-                        ? "កំណត់អត្រា ឬតម្លៃការប្រាក់សម្រាប់អតិថិជននេះ (អនុវត្តលើគ្រប់បំណុល)"
-                        : "Per-Customer Interest Rate / Custom Price (Applies to All Active Credits)"}
+                        ? "កំណត់អត្រា ឬតម្លៃការប្រាក់ & ថ្ងៃអនុគ្រោះ (អនុវត្តលើគ្រប់បំណុល)"
+                        : "Per-Customer Interest Rate & Free Grace Period"}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
                         {isKm ? "របៀបគិតការប្រាក់" : "Interest Mode"}
@@ -2452,6 +2586,22 @@ export default function DepotCreditBookTab({
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-sm font-black"
                         />
                       )}
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                        {isKm ? "ថ្ងៃអនុគ្រោះគ្មានការប្រាក់" : "Free Grace Period"}
+                      </label>
+                      <select
+                        value={termGraceDays}
+                        onChange={(e) => setTermGraceDays(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+                      >
+                        {CAMBODIA_GRACE_PERIOD_OPTIONS.map((g) => (
+                          <option key={g.days} value={String(g.days)}>
+                            {isKm ? g.km : g.en}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">

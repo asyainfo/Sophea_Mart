@@ -22,10 +22,11 @@ import Button from "../shared/components/ui/Button";
 import BrandLogo from "../shared/components/ui/BrandLogo";
 import ForgotPasswordModal from "../shared/components/auth/ForgotPasswordModal";
 import { useToast } from "../shared/components/ui/Toast";
+import { computeProgressiveLockoutSeconds } from "../shared/utils/security";
 
 const MAX_ATTEMPTS = 5;
-const LOCKOUT_SECONDS = 30;
 const LOCKOUT_STORAGE_KEY = "sophea_admin_login_lockout_until";
+const LOCKOUT_STRIKES_KEY = "sophea_admin_login_lockout_strikes";
 const REMEMBERED_ACCOUNTS_KEY = "sophea_remembered_accounts_v2";
 const KEEP_SIGNED_IN_KEY = "sophea_keep_signed_in_v1";
 const LEGACY_REMEMBER_PREF_KEY = "sophea_remember_me_pref_v2";
@@ -63,16 +64,37 @@ function getKeepSignedInPref() {
 
 function getRemainingLockoutSeconds() {
   try {
-    const until = Number(sessionStorage.getItem(LOCKOUT_STORAGE_KEY) || 0);
+    const sessUntil = Number(sessionStorage.getItem(LOCKOUT_STORAGE_KEY) || 0);
+    const localUntil = Number(localStorage.getItem(LOCKOUT_STORAGE_KEY) || 0);
+    const until = Math.max(sessUntil, localUntil);
     if (!until) return 0;
     const diff = Math.ceil((until - Date.now()) / 1000);
     if (diff <= 0) {
       sessionStorage.removeItem(LOCKOUT_STORAGE_KEY);
+      localStorage.removeItem(LOCKOUT_STORAGE_KEY);
       return 0;
     }
     return diff;
   } catch {
     return 0;
+  }
+}
+
+function getLockoutStrikeCount() {
+  try {
+    return Math.max(0, Number(localStorage.getItem(LOCKOUT_STRIKES_KEY) || 0));
+  } catch {
+    return 0;
+  }
+}
+
+function clearLockoutState() {
+  try {
+    sessionStorage.removeItem(LOCKOUT_STORAGE_KEY);
+    localStorage.removeItem(LOCKOUT_STORAGE_KEY);
+    localStorage.removeItem(LOCKOUT_STRIKES_KEY);
+  } catch {
+    // Ignore storage error
   }
 }
 
@@ -182,6 +204,12 @@ export default function AdminLogin() {
       );
       return;
     }
+    if (cleanEmail.length > 120 || !cleanEmail.includes("@") || rawPassword.length > 128) {
+      setErrorMessage(
+        t("login.invalid_credentials", "Invalid email or password."),
+      );
+      return;
+    }
 
     submittingRef.current = true;
     setLoading(true);
@@ -201,11 +229,7 @@ export default function AdminLogin() {
         // can detect and offer to save the submitted credentials cleanly!
         setFailedAttempts(0);
         setLockoutRemaining(0);
-        try {
-          sessionStorage.removeItem(LOCKOUT_STORAGE_KEY);
-        } catch {
-          // Ignore storage error
-        }
+        clearLockoutState();
         toast(t("login.welcome_back", "Welcome back!"), "success");
       } else {
         setPassword("");
@@ -215,16 +239,20 @@ export default function AdminLogin() {
         setFailedAttempts(nextAttempts);
 
         if (nextAttempts >= MAX_ATTEMPTS) {
-          const lockUntil = Date.now() + LOCKOUT_SECONDS * 1000;
+          const nextStrike = getLockoutStrikeCount() + 1;
+          const lockSec = computeProgressiveLockoutSeconds(nextStrike);
+          const lockUntil = Date.now() + lockSec * 1000;
           try {
             sessionStorage.setItem(LOCKOUT_STORAGE_KEY, String(lockUntil));
+            localStorage.setItem(LOCKOUT_STORAGE_KEY, String(lockUntil));
+            localStorage.setItem(LOCKOUT_STRIKES_KEY, String(nextStrike));
           } catch {
             // Ignore storage error
           }
-          setLockoutRemaining(LOCKOUT_SECONDS);
+          setLockoutRemaining(lockSec);
           setErrorMessage(
-            t("login.locked_error", `Too many failed attempts. Locked for ${LOCKOUT_SECONDS}s.`, {
-              seconds: LOCKOUT_SECONDS,
+            t("login.locked_error", `Too many failed attempts. Locked for ${lockSec}s.`, {
+              seconds: lockSec,
             }),
           );
         } else {

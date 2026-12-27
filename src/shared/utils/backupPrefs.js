@@ -260,3 +260,82 @@ export function findArchivableOldRecords({
     skippedUnpaidCount,
   };
 }
+
+/**
+ * Identifies strictly safe-to-delete trash records across Depot & Mart:
+ *  - Voided Depot orders & cancelled Phone Bookings (status === "voided")
+ *  - Voided / cancelled Mart orders (status === "voided" | "cancelled")
+ * NEVER touches active sales, unconverted bookings, or unpaid 1–5yr Credit Book accounts!
+ */
+export function findTrashRecords({ depotOrders = [], martOrders = [] } = {}) {
+  const voidedDepotOrders = [];
+  const cancelledBookings = [];
+  const voidedDepotInvoices = [];
+
+  for (const o of depotOrders || []) {
+    if (!o?.id) continue;
+    if (String(o.status || "").toLowerCase() !== "voided") continue;
+    voidedDepotOrders.push(o);
+    if (String(o.id).startsWith("BK-")) cancelledBookings.push(o);
+    else voidedDepotInvoices.push(o);
+  }
+
+  const voidedMartOrders = [];
+  for (const mo of martOrders || []) {
+    if (!mo?.id) continue;
+    const st = String(mo.status || "").toLowerCase();
+    if (st === "voided" || st === "cancelled" || st === "canceled") {
+      voidedMartOrders.push(mo);
+    }
+  }
+
+  return {
+    voidedDepotOrders,
+    cancelledBookings,
+    voidedDepotInvoices,
+    voidedMartOrders,
+    totalTrashCount: voidedDepotOrders.length + voidedMartOrders.length,
+  };
+}
+
+const SAFE_CLEARABLE_CACHE_KEYS = [
+  "sophea_depot_snapshot_v1",
+  "sophea_admin_audit_v2",
+  "sophea_rpc_daily_missing",
+  "sophea_rpc_dash_missing",
+  "sophea_rpc_fin_missing",
+];
+
+/**
+ * Clears ONLY disposable local browser cache & stale snapshots while 100% preserving
+ * Supabase auth sessions, KHQR/Depot settings, exchange rate, shifts & offline POS queues.
+ */
+export function clearSafeLocalBrowserCache() {
+  let clearedKeys = 0;
+  let freedBytes = 0;
+  try {
+    if (typeof localStorage !== "undefined") {
+      for (const k of SAFE_CLEARABLE_CACHE_KEYS) {
+        const val = localStorage.getItem(k);
+        if (val !== null) {
+          freedBytes += val.length * 2;
+          localStorage.removeItem(k);
+          clearedKeys += 1;
+        }
+      }
+    }
+    if (typeof sessionStorage !== "undefined") {
+      for (const k of SAFE_CLEARABLE_CACHE_KEYS) {
+        const val = sessionStorage.getItem(k);
+        if (val !== null) {
+          freedBytes += val.length * 2;
+          sessionStorage.removeItem(k);
+          clearedKeys += 1;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { clearedKeys, freedKb: Math.round((freedBytes / 1024) * 10) / 10 };
+}

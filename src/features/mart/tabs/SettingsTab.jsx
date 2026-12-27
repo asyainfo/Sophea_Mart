@@ -130,6 +130,7 @@ export default function SettingsTab({
   productsCount = 0,
   onResyncCatalog,
   onOpenDailyClosing,
+  onDataCleaned,
   exchangeRate = 4000,
   onSaveExchangeRate,
   khqrConfig = DEFAULT_KHQR_CONFIG,
@@ -154,6 +155,7 @@ export default function SettingsTab({
   }));
   const [savingKhqr, setSavingKhqr] = useState(false);
   const [importingQr, setImportingQr] = useState(false);
+  const [khqrPreviewCurrency, setKhqrPreviewCurrency] = useState("USD");
   const [storageHealth, setStorageHealth] = useState(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
   const [pruningLogs, setPruningLogs] = useState(false);
@@ -279,6 +281,12 @@ export default function SettingsTab({
     }
   }, [khqrConfig]);
 
+  const previewKhrAmt = Math.round(Number(exchangeRate || 4000) / 100) * 100;
+  const khqrPreviewPresentation = getCustomerKhqrPresentation(
+    khqrDraft,
+    "ASYA KRI",
+    khqrPreviewCurrency,
+  );
   const khqrPreview = buildDynamicKhqr({
     bakongAccountID: khqrDraft.bakong_account_id,
     accountType: khqrDraft.account_type,
@@ -286,9 +294,12 @@ export default function SettingsTab({
     merchantCity: khqrDraft.merchant_city,
     merchantID: khqrDraft.merchant_id,
     accountInformation: khqrDraft.account_information,
+    usdAccountInformation: khqrDraft.usd_account_information,
+    khrAccountInformation: khqrDraft.khr_account_information,
     acquiringBank: khqrDraft.acquiring_bank,
-    amount: 1.0,
-    currency: "USD",
+    rawKhqrString: khqrDraft.raw_khqr_string,
+    amount: khqrPreviewCurrency === "KHR" ? previewKhrAmt : 1.0,
+    currency: khqrPreviewCurrency,
     billNumber: "TEST-01",
     storeLabel: khqrDraft.store_label,
   });
@@ -730,7 +741,7 @@ export default function SettingsTab({
           <div className="flex flex-wrap items-center gap-2">
             <Button small variant="secondary" onClick={() => setMaintenanceOpen(true)}>
               <FiHardDrive size={13} />{" "}
-              {isKm ? "ពិនិត្យ Backup & ប័ណ្ណសារ" : "Verify & Archive"}
+              {isKm ? "សម្អាតសំរាម & Backup" : "Trash Cleaner & Backup"}
             </Button>
             <Button
               small
@@ -861,7 +872,7 @@ export default function SettingsTab({
                 onChange={(e) =>
                   setKhqrDraft((d) => ({ ...d, bakong_account_id: e.target.value }))
                 }
-                placeholder="Bakong ID (e.g. sophea@aba)"
+                placeholder="Bakong ID (e.g. abaakhppxxx@abaa)"
                 className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
               />
               <input
@@ -870,30 +881,50 @@ export default function SettingsTab({
                 onChange={(e) =>
                   setKhqrDraft((d) => ({ ...d, merchant_name: e.target.value }))
                 }
-                placeholder="Merchant Name (SOPHEA MART)"
+                placeholder="Merchant Name (ASYA KRI)"
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+              <input
+                type="text"
+                value={khqrDraft.usd_account_information || khqrDraft.account_information || ""}
+                onChange={(e) =>
+                  setKhqrDraft((d) => ({
+                    ...d,
+                    account_information: e.target.value,
+                    usd_account_information: e.target.value,
+                  }))
+                }
+                placeholder={isKm ? "លេខគណនី USD (ឧ. 500602067)" : "USD Account No. (e.g. 500602067)"}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+              <input
+                type="text"
+                value={khqrDraft.khr_account_information || ""}
+                onChange={(e) =>
+                  setKhqrDraft((d) => ({ ...d, khr_account_information: e.target.value }))
+                }
+                placeholder={isKm ? "លេខគណនី KHR (ឧ. 010837563)" : "KHR Account No. (e.g. 010837563)"}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+              <input
+                type="text"
+                value={khqrDraft.acquiring_bank || ""}
+                onChange={(e) =>
+                  setKhqrDraft((d) => ({ ...d, acquiring_bank: e.target.value }))
+                }
+                placeholder="Bank (e.g. ABA Bank)"
                 className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500"
               />
               {khqrDraft.account_type === "merchant" && (
-                <>
-                  <input
-                    type="text"
-                    value={khqrDraft.merchant_id}
-                    onChange={(e) =>
-                      setKhqrDraft((d) => ({ ...d, merchant_id: e.target.value }))
-                    }
-                    placeholder="Merchant ID"
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={khqrDraft.acquiring_bank}
-                    onChange={(e) =>
-                      setKhqrDraft((d) => ({ ...d, acquiring_bank: e.target.value }))
-                    }
-                    placeholder="Acquiring Bank (e.g. ABA Bank)"
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white outline-none"
-                  />
-                </>
+                <input
+                  type="text"
+                  value={khqrDraft.merchant_id}
+                  onChange={(e) =>
+                    setKhqrDraft((d) => ({ ...d, merchant_id: e.target.value }))
+                  }
+                  placeholder="Merchant ID"
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white outline-none"
+                />
               )}
             </div>
 
@@ -902,8 +933,8 @@ export default function SettingsTab({
                 <FiCheckCircle size={12} className="shrink-0" />
                 <span>
                   {isKm
-                    ? `អតិថិជននឹងឃើញ៖ "${getCustomerKhqrPresentation(khqrDraft).merchantName} • ${getCustomerKhqrPresentation(khqrDraft).subtitle}" (លាក់លេខកូដធនាគារខាងក្នុង)`
-                    : `Customer view: "${getCustomerKhqrPresentation(khqrDraft).merchantName} • ${getCustomerKhqrPresentation(khqrDraft).subtitle}" (routing ID hidden)`}
+                    ? `អតិថិជននឹងឃើញ៖ "${khqrPreviewPresentation.merchantName} • ${khqrPreviewPresentation.subtitle}" (លាក់លេខកូដធនាគារខាងក្នុង)`
+                    : `Customer view: "${khqrPreviewPresentation.merchantName} • ${khqrPreviewPresentation.subtitle}" (routing ID hidden)`}
                 </span>
               </div>
             )}
@@ -934,22 +965,58 @@ export default function SettingsTab({
               </span>
             </label>
 
-            <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               {khqrPreview.qr ? (
-                <div className="flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
-                  <div className="p-1 bg-white rounded-lg border border-slate-200">
-                    <QRCodeSVG value={khqrPreview.qr} size={36} />
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-white rounded-xl border border-slate-200 shadow-xs shrink-0">
+                    <QRCodeSVG value={khqrPreview.qr} size={108} level="M" />
                   </div>
-                  <span>{isKm ? "KHQR រួចរាល់សម្រាប់ POS ($1 Test)" : "Live KHQR ready in POS"}</span>
+                  <div className="space-y-1.5 text-[11px]">
+                    <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 font-extrabold">
+                      {[
+                        { id: "USD", label: "$1 USD" },
+                        { id: "KHR", label: `${previewKhrAmt.toLocaleString()}៛ KHR` },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setKhqrPreviewCurrency(opt.id)}
+                          className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                            khqrPreviewCurrency === opt.id
+                              ? "bg-blue-600 text-white"
+                              : "text-slate-600 dark:text-slate-300"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                      {isKm ? "ស្កេនសាកល្បងជាមួយ ABA បាន" : "Live ABA scan-test ready"}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {khqrPreviewPresentation.subtitle}
+                    </div>
+                  </div>
                 </div>
               ) : (
                 <span className="text-[11px] text-slate-400">
                   {isKm ? "បញ្ចូល Bakong ID ដើម្បីបង្កើត QR ស្វ័យប្រវត្តិក្នុង POS" : "Enter Bakong ID to auto-generate bill QR in POS"}
                 </span>
               )}
-              <Button small onClick={handleSaveKhqrClick} loading={savingKhqr}>
-                <FiCheck size={13} /> {t("product_inspector.save", "Save")}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setKhqrDraft({ ...DEFAULT_KHQR_CONFIG })}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title={isKm ? "កំណត់ឡើងវិញទៅ ABA ដើម (ASYA KRI)" : "Reset to Default ABA (ASYA KRI)"}
+                >
+                  {isKm ? "ABA ដើម" : "Reset ABA"}
+                </button>
+                <Button small onClick={handleSaveKhqrClick} loading={savingKhqr}>
+                  <FiCheck size={13} /> {t("product_inspector.save", "Save")}
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -1249,6 +1316,10 @@ export default function SettingsTab({
             open={maintenanceOpen}
             onClose={() => setMaintenanceOpen(false)}
             actorEmail={userEmail || ""}
+            onDataCleaned={() => {
+              loadStorageHealth();
+              onDataCleaned?.();
+            }}
             triggerToast={triggerToast}
           />
         </Suspense>

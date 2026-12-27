@@ -118,17 +118,21 @@ export async function buildMartQrCanvas(khqrCfg, { amountUsd, billNumber, custom
   const res = buildDynamicKhqr({
     bakongAccountID: cfg.bakong_account_id,
     accountType: cfg.account_type || "individual",
-    merchantName: cfg.merchant_name || SHOP_NAME_EN,
+    merchantName: cfg.merchant_name || "ASYA KRI",
     merchantCity: cfg.merchant_city || "Phnom Penh",
     merchantID: cfg.merchant_id || "",
     accountInformation: cfg.account_information || "",
+    usdAccountInformation: cfg.usd_account_information || "",
+    khrAccountInformation: cfg.khr_account_information || "",
     acquiringBank: cfg.acquiring_bank || "",
+    rawKhqrString: cfg.raw_khqr_string || "",
     amount: round2(amountUsd),
     currency: "USD",
     billNumber: billNumber || "",
     storeLabel: cfg.store_label || SHOP_NAME_EN,
     mobileNumber: SHOP_PHONE.replace(/\D/g, ""),
-    purposeOfTransaction: customerName ? `Mart ${customerName}`.slice(0, 25) : SHOP_NAME_EN,
+    purposeOfTransaction: SHOP_NAME_EN,
+    expirationMinutes: 10080, // 7 days validity for shared PNG credit statements
   });
   if (!res?.qr) return null;
 

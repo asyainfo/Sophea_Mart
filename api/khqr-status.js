@@ -1,93 +1,41 @@
 // api/khqr-status.js
 // Verifies a dynamic KHQR payload against the National Bank of Cambodia (Bakong) Open API.
-// Requires a valid Supabase staff (admin/cashier) JWT. If BAKONG_API_TOKEN is not configured
-// on Vercel yet, responds gracefully with { configured: false, paid: false } (manual mode).
+// Enforces Origin shield, rate limit, payload validation, and verified Supabase staff JWT.
 
 const crypto = require("crypto");
-
-const cleanEnvVar = (val) =>
-  (val || "")
-    .toString()
-    .trim()
-    .replace(/^["']|["']$/g, "");
-
-async function verifyStaffJwt(authHeader) {
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return { ok: false, status: 401, error: "Missing bearer token" };
-  }
-
-  const jwt = authHeader.slice(7).trim();
-  if (!jwt || jwt.length > 4096) {
-    return { ok: false, status: 401, error: "Invalid token" };
-  }
-
-  const supabaseUrl = cleanEnvVar(
-    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
-  );
-  const supabaseAnonKey = cleanEnvVar(
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY,
-  );
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return {
-      ok: false,
-      status: 500,
-      error: "Server is missing Supabase auth configuration",
-    };
-  }
-
-  const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: {
-      apikey: supabaseAnonKey,
-      Authorization: `Bearer ${jwt}`,
-    },
-    signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-  });
-
-  if (!userRes.ok) {
-    return { ok: false, status: 401, error: "Unauthorized session" };
-  }
-
-  const userData = await userRes.json();
-  const userId = userData?.id;
-  if (!userId) {
-    return { ok: false, status: 401, error: "Invalid user session" };
-  }
-
-  const profileRes = await fetch(
-    `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=role`,
-    {
-      headers: {
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${jwt}`,
-      },
-      signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-    },
-  );
-
-  if (!profileRes.ok) {
-    return { ok: false, status: 403, error: "Unable to verify staff role" };
-  }
-
-  const rows = await profileRes.json();
-  const role = rows?.[0]?.role;
-  if (role !== "admin" && role !== "cashier") {
-    return { ok: false, status: 403, error: "Forbidden: Staff role required" };
-  }
-
-  return { ok: true, userId, role };
-}
+const {
+  cleanEnvVar,
+  applySecurityHeaders,
+  getClientIp,
+  isAllowedRequestOrigin,
+  checkRateLimit,
+  parseJsonBodySafe,
+  verifyStaffJwt,
+} = require("./_security");
 
 function computeKhqrMd5(qrString) {
   return crypto.createHash("md5").update(String(qrString)).digest("hex");
 }
 
 async function handler(req, res) {
-  res.setHeader("Cache-Control", "no-store");
+  applySecurityHeaders(res);
 
   if (req.method !== "POST") {
     res.setHeader("Allow", ["POST"]);
     return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  if (!isAllowedRequestOrigin(req)) {
+    return res.status(403).json({ error: "Forbidden request origin" });
+  }
+
+  const rl = checkRateLimit(`khqr:${getClientIp(req)}`, {
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    return res.status(429).json({ error: "Too many KHQR checks. Please wait." });
   }
 
   try {
@@ -100,18 +48,12 @@ async function handler(req, res) {
     return res.status(500).json({ error: "Authentication check failed" });
   }
 
-  let body = req.body || {};
-  if (typeof body === "string") {
-    if (body.length > 8192) {
-      return res.status(413).json({ error: "Payload too large" });
-    }
-    try {
-      body = JSON.parse(body);
-    } catch {
-      body = {};
-    }
+  const parsedBody = parseJsonBodySafe(req, 4096);
+  if (!parsedBody.ok) {
+    return res.status(parsedBody.status).json({ error: parsedBody.error });
   }
 
+  const body = parsedBody.body;
   const rawQr = typeof body.qr === "string" ? body.qr.trim() : "";
   const rawMd5 = typeof body.md5 === "string" ? body.md5.trim().toLowerCase() : "";
 

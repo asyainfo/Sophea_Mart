@@ -1269,50 +1269,91 @@ export const analyticsApi = {
       }),
     );
 
-    // Fetch all referenced image URLs across tables (paginated for safety)
+    // Fetch all referenced image URLs across ALL Mart, Depot & Store Settings tables
+    // (paginated so 1–5yr historical debt proof photos & uploaded bank QR images are NEVER falsely deleted!)
     const referencedUrls = [];
+    const collectUrlsDeep = (val) => {
+      if (!val) return;
+      if (typeof val === "string") {
+        if (val.includes("/storage/v1/object/") || /^https?:\/\//i.test(val)) {
+          referencedUrls.push(val);
+        }
+        return;
+      }
+      if (Array.isArray(val)) {
+        for (const item of val) collectUrlsDeep(item);
+        return;
+      }
+      if (typeof val === "object") {
+        for (const v of Object.values(val)) collectUrlsDeep(v);
+      }
+    };
+
     let from = 0;
-    while (true) {
-      const { data: prods } = await supabase
+    while (from < 10000) {
+      const { data: prods, error: prodErr } = await supabase
         .from("products")
         .select("image")
         .range(from, from + 999);
+      if (prodErr) break;
       const batch = prods || [];
       for (const p of batch) if (p?.image) referencedUrls.push(p.image);
       if (batch.length < 1000) break;
       from += 1000;
     }
 
-    const [{ data: credits }, { data: ordersWithReceipts }, depotMatsRes, depotOrdersRes] =
-      await Promise.all([
-        supabase.from("customer_credits").select("image_url").limit(2000),
-        supabase
-          .from("Orders")
-          .select("*")
-          .limit(2000),
-        supabase
-          .from("depot_materials")
-          .select("image")
-          .limit(1000)
-          .then((r) => r)
-          .catch(() => ({ data: [] })),
-        supabase
-          .from("depot_orders")
-          .select("items, notes")
-          .limit(1000)
-          .then((r) => r)
-          .catch(() => ({ data: [] })),
-      ]);
+    const [
+      { data: credits },
+      { data: ordersWithReceipts },
+      { data: settingsRows },
+      depotMatsRes,
+    ] = await Promise.all([
+      supabase.from("customer_credits").select("image_url").limit(5000),
+      supabase.from("Orders").select("*").limit(5000),
+      supabase
+        .from("store_settings")
+        .select("*")
+        .limit(200)
+        .then((r) => r)
+        .catch(() => ({ data: [] })),
+      supabase
+        .from("depot_materials")
+        .select("image")
+        .limit(5000)
+        .then((r) => r)
+        .catch(() => ({ data: [] })),
+    ]);
+
+    // Paginate ALL depot_orders so multi-year (1–5yr) credit proof photos & booking photos are 100% protected
+    const allDepotOrders = [];
+    let depotFrom = 0;
+    while (depotFrom < 10000) {
+      const { data: dBatch, error: dErr } = await supabase
+        .from("depot_orders")
+        .select("items, notes")
+        .range(depotFrom, depotFrom + 999);
+      if (dErr) break;
+      const rows = dBatch || [];
+      allDepotOrders.push(...rows);
+      if (rows.length < 1000) break;
+      depotFrom += 1000;
+    }
 
     for (const c of credits || []) if (c?.image_url) referencedUrls.push(c.image_url);
     for (const o of ordersWithReceipts || []) {
       if (o?.receipt_url) referencedUrls.push(o.receipt_url);
       if (o?.payment_proof_url) referencedUrls.push(o.payment_proof_url);
     }
+    // Protect custom uploaded Depot / Mart static QR images stored inside store_settings
+    for (const st of settingsRows || []) {
+      collectUrlsDeep(st?.setting_json);
+      collectUrlsDeep(st?.setting_value);
+      collectUrlsDeep(st?.value);
+    }
     for (const m of depotMatsRes?.data || []) {
       if (m?.image) referencedUrls.push(m.image);
     }
-    for (const ord of depotOrdersRes?.data || []) {
+    for (const ord of allDepotOrders) {
       const proofs = ord?.items?.[0]?.credit_meta?.proofPhotos;
       if (Array.isArray(proofs)) {
         for (const ph of proofs) {

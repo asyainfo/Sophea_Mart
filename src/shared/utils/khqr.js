@@ -1,4 +1,35 @@
 // Pure ESM EMVCo Bakong KHQR Generator (zero Node Buffer / CommonJS polyfills needed in Vite)
+// Verified byte-for-byte compatible with NBC Bakong KHQR v1.0 & ABA Mobile dual-currency routing.
+
+export const DEFAULT_REAL_ABA_KHQR_STRING =
+  "00020101021129450016abaakhppxxx@abaa01090108375630208ABA Bank40600006abaP2P011265810F61831C020901083756303095006020670404Dual5204599953031165802KH5908ASYA KRI6010Phnom Penh630473E1";
+
+export const DEFAULT_REAL_ABA_KHQR = {
+  bakong_account_id: "abaakhppxxx@abaa",
+  account_type: "individual", // "individual" | "merchant"
+  merchant_name: "ASYA KRI",
+  merchant_city: "Phnom Penh",
+  merchant_id: "",
+  account_information: "500602067", // USD default account (500 602 067)
+  usd_account_information: "500602067",
+  khr_account_information: "010837563",
+  acquiring_bank: "ABA Bank",
+  raw_khqr_string: DEFAULT_REAL_ABA_KHQR_STRING,
+  store_label: "Sophea Mart",
+  auto_verify_payment: false,
+};
+
+/**
+ * Strips non-ASCII characters (EMVCo primary tags 29/30/59/60/62 must use printable ASCII 0x20-0x7E
+ * so byte lengths match character lengths cleanly across ABA Mobile, ACLEDA, Wing & Bakong).
+ */
+export function sanitizeKhqrAscii(value, maxLen = 25) {
+  return String(value ?? "")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
 
 function encodeTag(id, value) {
   const str = String(value ?? "");
@@ -22,113 +53,6 @@ export function computeCrc16Ccitt(input) {
   return crc.toString(16).toUpperCase().padStart(4, "0");
 }
 
-function formatAmount(amount, currencyCode) {
-  const num = Number(amount);
-  if (!Number.isFinite(num) || num <= 0) return "";
-  if (currencyCode === "116") {
-    return String(Math.round(num));
-  }
-  return Number.isInteger(num) ? String(num) : num.toFixed(2);
-}
-
-/**
- * Generates an EMVCo compliant Bakong KHQR payload string for Individual or Merchant accounts.
- * Compatible with Bakong App, ABA Mobile, ACLEDA, Wing, and all KHQR-supporting banks.
- */
-export function buildDynamicKhqr({
-  bakongAccountID,
-  accountType = "individual",
-  merchantName = "SOPHEA MART",
-  merchantCity = "Phnom Penh",
-  merchantID = "",
-  accountInformation = "",
-  acquiringBank = "",
-  amount = 0,
-  currency = "USD",
-  billNumber = "",
-  storeLabel = "",
-  terminalLabel = "",
-  purposeOfTransaction = "",
-  mobileNumber = "",
-  expirationTimestamp = "",
-} = {}) {
-  const acctId = String(bakongAccountID || "").trim();
-  if (!acctId || !acctId.includes("@")) {
-    return { qr: "", error: "Valid Bakong Account ID is required (e.g. name@aba)" };
-  }
-
-  const safeName = String(merchantName || "SOPHEA MART").trim().slice(0, 25);
-  const safeCity = String(merchantCity || "Phnom Penh").trim().slice(0, 15);
-  const currencyCode = String(currency).toUpperCase() === "KHR" ? "116" : "840";
-  const formattedAmt = formatAmount(amount, currencyCode);
-  const isDynamic = Boolean(formattedAmt);
-
-  // Tag 00: Payload Format Indicator
-  let payload = encodeTag("00", "01");
-  // Tag 01: Point of Initiation Method ("12" Dynamic with amount, "11" Static)
-  payload += encodeTag("01", isDynamic ? "12" : "11");
-
-  // Tag 29 (Individual) or Tag 30 (Merchant)
-  if (accountType === "merchant" && merchantID) {
-    let sub = encodeTag("00", acctId.slice(0, 32));
-    sub += encodeTag("01", String(merchantID).trim().slice(0, 32));
-    if (acquiringBank) {
-      sub += encodeTag("02", String(acquiringBank).trim().slice(0, 32));
-    }
-    payload += encodeTag("30", sub);
-  } else {
-    let sub = encodeTag("00", acctId.slice(0, 32));
-    if (accountInformation) {
-      sub += encodeTag("01", String(accountInformation).trim().slice(0, 32));
-    }
-    if (acquiringBank) {
-      sub += encodeTag("02", String(acquiringBank).trim().slice(0, 32));
-    }
-    payload += encodeTag("29", sub);
-  }
-
-  // Tag 52: Merchant Category Code (5999 = Miscellaneous / Retail Mart)
-  payload += encodeTag("52", "5999");
-  // Tag 53: Transaction Currency (840 = USD, 116 = KHR)
-  payload += encodeTag("53", currencyCode);
-
-  // Tag 54: Transaction Amount (only on dynamic QR)
-  if (isDynamic) {
-    payload += encodeTag("54", formattedAmt);
-  }
-
-  // Tag 58: Country Code
-  payload += encodeTag("58", "KH");
-  // Tag 59: Merchant Name
-  payload += encodeTag("59", safeName);
-  // Tag 60: Merchant City
-  payload += encodeTag("60", safeCity);
-
-  // Tag 62: Additional Data Field Template
-  let addData = "";
-  if (billNumber) addData += encodeTag("01", String(billNumber).trim().slice(0, 25));
-  if (mobileNumber) addData += encodeTag("02", String(mobileNumber).trim().slice(0, 25));
-  if (storeLabel) addData += encodeTag("03", String(storeLabel).trim().slice(0, 25));
-  if (terminalLabel) addData += encodeTag("07", String(terminalLabel).trim().slice(0, 25));
-  if (purposeOfTransaction) addData += encodeTag("08", String(purposeOfTransaction).trim().slice(0, 25));
-  if (addData) {
-    payload += encodeTag("62", addData);
-  }
-
-  // Tag 99: Timestamp (required by Bakong spec for dynamic KHQR with expiration or created_at)
-  if (isDynamic) {
-    const nowMs = String(Date.now());
-    const expMs = String(expirationTimestamp || Date.now() + 15 * 60 * 1000);
-    const tsSub = encodeTag("00", nowMs) + encodeTag("01", expMs);
-    payload += encodeTag("99", tsSub);
-  }
-
-  // Tag 63: CRC placeholder ("6304") + 4-char CRC-16/CCITT-FALSE
-  const crcInput = `${payload}6304`;
-  const crc = computeCrc16Ccitt(crcInput);
-  return { qr: `${crcInput}${crc}`, error: null };
-}
-
 function parseTlvMap(tlvStr) {
   const map = {};
   let i = 0;
@@ -143,9 +67,246 @@ function parseTlvMap(tlvStr) {
   return map;
 }
 
+function formatAmount(amount, currencyCode) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  if (currencyCode === "116") {
+    return String(Math.round(num));
+  }
+  return Number.isInteger(num) ? String(num) : num.toFixed(2);
+}
+
 /**
- * Decodes an existing ABA / Bakong / ACLEDA EMVCo KHQR string so store owners
- * can upload any existing KHQR photo and auto-fill their Bakong ID & merchant details.
+ * Resolves the exact currency-matched bank account number (e.g., ABA Dual QR has separate
+ * USD and KHR account numbers; sending USD 840 to a KHR-only account is rejected by ABA Mobile!).
+ */
+export function resolveKhqrAccountForCurrency({
+  accountInformation = "",
+  usdAccountInformation = "",
+  khrAccountInformation = "",
+  rawKhqrString = "",
+  currency = "USD",
+} = {}) {
+  let usdAcct = sanitizeKhqrAscii(usdAccountInformation, 32);
+  let khrAcct = sanitizeKhqrAscii(khrAccountInformation, 32);
+  const baseAcct = sanitizeKhqrAscii(accountInformation, 32);
+
+  if ((!usdAcct || !khrAcct) && rawKhqrString && rawKhqrString.startsWith("0002")) {
+    const root = parseTlvMap(rawKhqrString);
+    if (root["40"]) {
+      const sub40 = parseTlvMap(root["40"]);
+      if (!khrAcct && sub40["02"]) khrAcct = sanitizeKhqrAscii(sub40["02"], 32);
+      if (!usdAcct && sub40["03"]) usdAcct = sanitizeKhqrAscii(sub40["03"], 32);
+    }
+    if (root["29"]) {
+      const sub29 = parseTlvMap(root["29"]);
+      const tag29Acct = sanitizeKhqrAscii(sub29["01"], 32);
+      if (tag29Acct) {
+        if (root["53"] === "116" && !khrAcct) khrAcct = tag29Acct;
+        if (root["53"] === "840" && !usdAcct) usdAcct = tag29Acct;
+      }
+    }
+  }
+
+  const isKhr = String(currency || "USD").toUpperCase() === "KHR";
+  if (isKhr) {
+    return khrAcct || baseAcct || usdAcct || "";
+  }
+  return usdAcct || baseAcct || khrAcct || "";
+}
+
+/**
+ * Detects empty, malformed, or placeholder KHQR configs (e.g., legacy test inputs like "abababa")
+ * and upgrades them cleanly to the store's verified real ABA Bank KHQR default.
+ * Any valid custom Bakong/bank QR configured by the admin is preserved intact!
+ */
+export function healKhqrConfigWithDefault(cfg = null, fallbackStoreLabel = "Sophea Mart") {
+  const base = {
+    ...DEFAULT_REAL_ABA_KHQR,
+    store_label: sanitizeKhqrAscii(fallbackStoreLabel, 25) || "Sophea Mart",
+  };
+  if (!cfg || typeof cfg !== "object") return base;
+
+  const rawId = String(cfg.bakong_account_id || "").trim();
+  const lowerId = rawId.toLowerCase();
+  const rawName = String(cfg.merchant_name || "").trim();
+  const isPlaceholder =
+    !rawId ||
+    !rawId.includes("@") ||
+    /^(abababa|test@|demo@|example@|fake@)/i.test(lowerId) ||
+    /^abababa$/i.test(rawName);
+
+  if (isPlaceholder) {
+    return {
+      ...base,
+      static_qr_image: String(cfg.static_qr_image || "").trim(),
+      auto_verify_payment: Boolean(cfg.auto_verify_payment),
+    };
+  }
+
+  // Upgrade previously imported ASYA KRI ABA Dual QR that only saved the KHR account (010837563)
+  let acctInfo = String(cfg.account_information || "").trim().slice(0, 32);
+  let usdAcct = String(cfg.usd_account_information || "").trim().slice(0, 32);
+  let khrAcct = String(cfg.khr_account_information || "").trim().slice(0, 32);
+  let rawQr = String(cfg.raw_khqr_string || "").trim();
+  let acquiring = String(cfg.acquiring_bank || "").trim().slice(0, 32);
+
+  const isDefaultAbaAccount =
+    lowerId === "abaakhppxxx@abaa" &&
+    (acctInfo === "010837563" ||
+      acctInfo === "500602067" ||
+      (!acctInfo && rawName.toUpperCase() === "ASYA KRI"));
+
+  if (isDefaultAbaAccount) {
+    usdAcct = usdAcct || "500602067";
+    khrAcct = khrAcct || "010837563";
+    acctInfo = usdAcct;
+    acquiring = acquiring || "ABA Bank";
+    rawQr = rawQr || DEFAULT_REAL_ABA_KHQR_STRING;
+  }
+
+  return {
+    bakong_account_id: rawId.slice(0, 64),
+    account_type: cfg.account_type === "merchant" ? "merchant" : "individual",
+    merchant_name: sanitizeKhqrAscii(rawName || base.merchant_name, 25) || base.merchant_name,
+    merchant_city:
+      sanitizeKhqrAscii(cfg.merchant_city || base.merchant_city, 15) || base.merchant_city,
+    merchant_id: String(cfg.merchant_id || "").trim().slice(0, 32),
+    account_information: acctInfo,
+    usd_account_information: usdAcct,
+    khr_account_information: khrAcct,
+    acquiring_bank: acquiring,
+    raw_khqr_string: rawQr,
+    store_label:
+      sanitizeKhqrAscii(cfg.store_label || fallbackStoreLabel, 25) || base.store_label,
+    ...(cfg.static_qr_image !== undefined
+      ? { static_qr_image: String(cfg.static_qr_image || "").trim() }
+      : {}),
+    auto_verify_payment: Boolean(cfg.auto_verify_payment),
+  };
+}
+
+/**
+ * Generates an EMVCo compliant Bakong KHQR payload string for Individual or Merchant accounts.
+ * Compatible with ABA Mobile, Bakong App, ACLEDA, Wing, and all KHQR-supporting banks.
+ */
+export function buildDynamicKhqr({
+  bakongAccountID,
+  accountType = "individual",
+  merchantName = "ASYA KRI",
+  merchantCity = "Phnom Penh",
+  merchantID = "",
+  accountInformation = "",
+  usdAccountInformation = "",
+  khrAccountInformation = "",
+  acquiringBank = "",
+  rawKhqrString = "",
+  amount = 0,
+  currency = "USD",
+  billNumber = "",
+  storeLabel = "",
+  terminalLabel = "",
+  purposeOfTransaction = "",
+  mobileNumber = "",
+  expirationTimestamp = "",
+  expirationMinutes = 60,
+} = {}) {
+  const acctId = sanitizeKhqrAscii(bakongAccountID, 32);
+  if (!acctId || !acctId.includes("@")) {
+    return { qr: "", error: "Valid Bakong Account ID is required (e.g. name@aba)" };
+  }
+
+  const safeName = sanitizeKhqrAscii(merchantName, 25) || "ASYA KRI";
+  const safeCity = sanitizeKhqrAscii(merchantCity, 15) || "Phnom Penh";
+  const safeBank = sanitizeKhqrAscii(acquiringBank, 32);
+  const currencyCode = String(currency).toUpperCase() === "KHR" ? "116" : "840";
+  const formattedAmt = formatAmount(amount, currencyCode);
+  const isDynamic = Boolean(formattedAmt);
+
+  const resolvedAccountInfo = resolveKhqrAccountForCurrency({
+    accountInformation,
+    usdAccountInformation,
+    khrAccountInformation,
+    rawKhqrString,
+    currency,
+  });
+
+  // Tag 00: Payload Format Indicator
+  let payload = encodeTag("00", "01");
+  // Tag 01: Point of Initiation Method ("12" Dynamic with exact amount, "11" Static)
+  payload += encodeTag("01", isDynamic ? "12" : "11");
+
+  // Tag 29 (Individual) or Tag 30 (Merchant)
+  if (accountType === "merchant" && merchantID) {
+    let sub = encodeTag("00", acctId);
+    sub += encodeTag("01", sanitizeKhqrAscii(merchantID, 32));
+    if (safeBank) {
+      sub += encodeTag("02", safeBank);
+    }
+    payload += encodeTag("30", sub);
+  } else {
+    let sub = encodeTag("00", acctId);
+    if (resolvedAccountInfo) {
+      sub += encodeTag("01", resolvedAccountInfo);
+    }
+    if (safeBank) {
+      sub += encodeTag("02", safeBank);
+    }
+    payload += encodeTag("29", sub);
+  }
+
+  // Tag 52: Merchant Category Code (5999 = Miscellaneous / Retail & Depot)
+  payload += encodeTag("52", "5999");
+  // Tag 53: Transaction Currency (840 = USD, 116 = KHR)
+  payload += encodeTag("53", currencyCode);
+
+  // Tag 54: Exact Transaction Amount (only on dynamic QR)
+  if (isDynamic) {
+    payload += encodeTag("54", formattedAmt);
+  }
+
+  // Tag 58: Country Code
+  payload += encodeTag("58", "KH");
+  // Tag 59: Merchant Name (ASCII only)
+  payload += encodeTag("59", safeName);
+  // Tag 60: Merchant City (ASCII only)
+  payload += encodeTag("60", safeCity);
+
+  // Tag 62: Additional Data Field Template (strictly printable ASCII)
+  const cleanBill = sanitizeKhqrAscii(billNumber, 25);
+  const cleanMobile = String(mobileNumber || "").replace(/[^0-9+]/g, "").slice(0, 25);
+  const cleanStore = sanitizeKhqrAscii(storeLabel, 25);
+  const cleanTerm = sanitizeKhqrAscii(terminalLabel, 25);
+  const cleanPurpose = sanitizeKhqrAscii(purposeOfTransaction, 25);
+
+  let addData = "";
+  if (cleanBill) addData += encodeTag("01", cleanBill);
+  if (cleanMobile) addData += encodeTag("02", cleanMobile);
+  if (cleanStore) addData += encodeTag("03", cleanStore);
+  if (cleanTerm) addData += encodeTag("07", cleanTerm);
+  if (cleanPurpose) addData += encodeTag("08", cleanPurpose);
+  if (addData) {
+    payload += encodeTag("62", addData);
+  }
+
+  // Tag 99: Timestamp (required by Bakong KHQR v1.0 for dynamic QR)
+  if (isDynamic) {
+    const now = Date.now();
+    const ttlMs = Math.max(5, Number(expirationMinutes || 60)) * 60 * 1000;
+    const expMs = String(expirationTimestamp || now + ttlMs);
+    const tsSub = encodeTag("00", String(now)) + encodeTag("01", expMs);
+    payload += encodeTag("99", tsSub);
+  }
+
+  // Tag 63: CRC placeholder ("6304") + 4-char CRC-16/CCITT-FALSE
+  const crcInput = `${payload}6304`;
+  const crc = computeCrc16Ccitt(crcInput);
+  return { qr: `${crcInput}${crc}`, error: null };
+}
+
+/**
+ * Decodes an existing ABA / Bakong / ACLEDA EMVCo KHQR string (including ABA Dual-Currency Tag 40!)
+ * so store owners can upload any real bank QR photo and auto-fill both USD & KHR accounts accurately.
  */
 export function parseKhqrString(qrText) {
   const raw = String(qrText || "").trim();
@@ -167,17 +328,32 @@ export function parseKhqrString(qrText) {
   }
 
   const addData = root["62"] ? parseTlvMap(root["62"]) : {};
+  const sub40 = root["40"] ? parseTlvMap(root["40"]) : {};
+
+  // Parse ABA Dual-Currency Tag 40 (subtag 02 = KHR account, subtag 03 = USD account)
+  const tag29Account = !isMerchant ? String(sub["01"] || "").trim() : "";
+  const khrFrom40 = String(sub40["02"] || "").trim();
+  const usdFrom40 = String(sub40["03"] || "").trim();
+  const isSingleKhr = root["53"] === "116";
+  const isSingleUsd = root["53"] === "840";
+
+  const khrAccountInfo = khrFrom40 || (isSingleKhr ? tag29Account : "");
+  const usdAccountInfo = usdFrom40 || (isSingleUsd ? tag29Account : "");
+  const primaryAccountInfo = usdAccountInfo || tag29Account || khrAccountInfo;
 
   return {
     data: {
       bakong_account_id: bakongAccountId,
       account_type: isMerchant ? "merchant" : "individual",
       merchant_id: isMerchant ? String(sub["01"] || "").trim() : "",
-      account_information: !isMerchant ? String(sub["01"] || "").trim() : "",
+      account_information: !isMerchant ? primaryAccountInfo : "",
+      usd_account_information: !isMerchant ? usdAccountInfo : "",
+      khr_account_information: !isMerchant ? khrAccountInfo : "",
       acquiring_bank: String(sub["02"] || "").trim(),
-      merchant_name: String(root["59"] || "SOPHEA MART").trim(),
-      merchant_city: String(root["60"] || "Phnom Penh").trim(),
-      store_label: String(addData["03"] || "").trim() || "Sophea Mart",
+      merchant_name: sanitizeKhqrAscii(root["59"] || "ASYA KRI", 25) || "ASYA KRI",
+      merchant_city: sanitizeKhqrAscii(root["60"] || "Phnom Penh", 15) || "Phnom Penh",
+      store_label: sanitizeKhqrAscii(addData["03"] || "", 25) || "Sophea Mart",
+      raw_khqr_string: raw,
     },
     error: null,
   };
@@ -199,11 +375,24 @@ const BANK_SUFFIX_LABELS = {
   bakong: "Bakong",
 };
 
+function formatAccountDigits(rawAcct) {
+  const s = String(rawAcct || "").trim();
+  const digitsOnly = s.replace(/[^0-9]/g, "");
+  if (digitsOnly.length >= 6 && digitsOnly.length <= 16 && !s.includes("@")) {
+    return digitsOnly.replace(/(\d{3})(?=\d)/g, "$1 ").trim();
+  }
+  return "";
+}
+
 /**
  * Formats customer-facing KHQR bank branding without exposing technical Bakong SWIFT routing IDs
  * like `abaakhppxxx@abaa` (which look unfamiliar/suspicious to retail customers).
  */
-export function getCustomerKhqrPresentation(khqrCfg = {}, fallbackMerchant = "SOPHEA MART") {
+export function getCustomerKhqrPresentation(
+  khqrCfg = {},
+  fallbackMerchant = "ASYA KRI",
+  currency = "USD",
+) {
   const merchantName =
     String(khqrCfg?.merchant_name || "").trim() || fallbackMerchant;
   const acquiring = String(khqrCfg?.acquiring_bank || "").trim();
@@ -219,13 +408,16 @@ export function getCustomerKhqrPresentation(khqrCfg = {}, fallbackMerchant = "SO
       "Bakong KHQR";
   }
 
-  // Only show a clean numeric bank account number if available (never raw @routing handles)
-  const rawAcct = String(khqrCfg?.account_information || "").trim();
-  const digitsOnly = rawAcct.replace(/[^0-9]/g, "");
-  const accountNumber =
-    digitsOnly.length >= 6 && digitsOnly.length <= 16 && !rawAcct.includes("@")
-      ? digitsOnly.replace(/(\d{3})(?=\d)/g, "$1 ").trim()
-      : "";
+  const activeAcct = resolveKhqrAccountForCurrency({
+    accountInformation: khqrCfg?.account_information || "",
+    usdAccountInformation: khqrCfg?.usd_account_information || "",
+    khrAccountInformation: khqrCfg?.khr_account_information || "",
+    rawKhqrString: khqrCfg?.raw_khqr_string || "",
+    currency,
+  });
+  const accountNumber = formatAccountDigits(activeAcct);
+  const usdAccountNumber = formatAccountDigits(khqrCfg?.usd_account_information || "");
+  const khrAccountNumber = formatAccountDigits(khqrCfg?.khr_account_information || "");
 
   const subtitle = accountNumber
     ? `${bankLabel} • ${accountNumber}`
@@ -235,6 +427,8 @@ export function getCustomerKhqrPresentation(khqrCfg = {}, fallbackMerchant = "SO
     merchantName,
     bankLabel,
     accountNumber,
+    usdAccountNumber,
+    khrAccountNumber,
     subtitle,
   };
 }

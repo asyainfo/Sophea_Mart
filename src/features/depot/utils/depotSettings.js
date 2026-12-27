@@ -1,6 +1,7 @@
 // Persistent Sokleang Depot Settings (Profile, Own KHQR, Saved Drivers, Delivery Slip Prefs)
 // Synced to Supabase store_settings ("depot_settings") + cached in localStorage for 0ms startup.
 import { loadLocalKhqrConfig } from "../../../shared/utils/storePrefs.js";
+import { DEFAULT_REAL_ABA_KHQR, healKhqrConfigWithDefault } from "../../../shared/utils/khqr.js";
 
 const DEPOT_SETTINGS_KEY = "sokleang_depot_settings_v1";
 
@@ -20,20 +21,13 @@ export const DEFAULT_DEPOT_SETTINGS = {
   tagline: "ស៊ីម៉ង់ត៍ • ដែកសំណង់ • ខ្សាច់ • ថ្ម • ឥដ្ឋ • ស័ង្កសី • ថ្នាំលាប • គ្រឿងសំណង់គ្រប់ប្រភេទ",
   receipt_footer: "សូមពិនិត្យទំនិញឱ្យបានត្រឹមត្រូវមុនទទួល — សូមអរគុណ!",
   invoice_prefix: "DP",
-  bank_account_text: "",
+  bank_account_text: "ABA USD: 500 602 067 • KHR: 010 837 563 (ASYA KRI)",
   hide_prices_on_driver_slip: true,
   show_cod_on_driver_slip: true,
   khqr: {
-    bakong_account_id: "",
-    account_type: "individual",
-    merchant_name: "SOKLEANG DEPOT",
-    merchant_city: "Prey Veng",
-    merchant_id: "",
-    account_information: "",
-    acquiring_bank: "",
+    ...DEFAULT_REAL_ABA_KHQR,
     store_label: "Sokleang Depot",
     static_qr_image: "",
-    auto_verify_payment: false,
   },
   drivers: [],
 };
@@ -57,6 +51,8 @@ export function normalizeDepotSettings(raw) {
         .slice(0, 40),
     }));
 
+  const healedKhqr = healKhqrConfigWithDefault(rawKhqr, "Sokleang Depot");
+
   return {
     depot_name_km:
       String(src.depot_name_km ?? DEFAULT_DEPOT_SETTINGS.depot_name_km).trim() ||
@@ -77,7 +73,10 @@ export function normalizeDepotSettings(raw) {
       String(src.receipt_footer ?? DEFAULT_DEPOT_SETTINGS.receipt_footer).trim() ||
       DEFAULT_DEPOT_SETTINGS.receipt_footer,
     invoice_prefix: sanitizeInvoicePrefix(src.invoice_prefix, "DP"),
-    bank_account_text: String(src.bank_account_text || "").trim().slice(0, 120),
+    bank_account_text:
+      String(src.bank_account_text ?? DEFAULT_DEPOT_SETTINGS.bank_account_text)
+        .trim()
+        .slice(0, 120) || DEFAULT_DEPOT_SETTINGS.bank_account_text,
     hide_prices_on_driver_slip:
       src.hide_prices_on_driver_slip !== undefined
         ? Boolean(src.hide_prices_on_driver_slip)
@@ -87,20 +86,7 @@ export function normalizeDepotSettings(raw) {
         ? Boolean(src.show_cod_on_driver_slip)
         : true,
     khqr: {
-      bakong_account_id: String(rawKhqr.bakong_account_id || "").trim(),
-      account_type: rawKhqr.account_type === "merchant" ? "merchant" : "individual",
-      merchant_name:
-        String(rawKhqr.merchant_name || "SOKLEANG DEPOT").trim().slice(0, 25) ||
-        "SOKLEANG DEPOT",
-      merchant_city:
-        String(rawKhqr.merchant_city || "Prey Veng").trim().slice(0, 15) ||
-        "Prey Veng",
-      merchant_id: String(rawKhqr.merchant_id || "").trim().slice(0, 32),
-      account_information: String(rawKhqr.account_information || "").trim().slice(0, 32),
-      acquiring_bank: String(rawKhqr.acquiring_bank || "").trim().slice(0, 32),
-      store_label:
-        String(rawKhqr.store_label || "Sokleang Depot").trim().slice(0, 25) ||
-        "Sokleang Depot",
+      ...healedKhqr,
       static_qr_image: String(rawKhqr.static_qr_image || "").trim(),
       auto_verify_payment: Boolean(rawKhqr.auto_verify_payment),
     },
@@ -139,20 +125,23 @@ export function saveLocalDepotSettings(settings) {
 
 /**
  * Returns Sokleang Depot's own KHQR config if configured, otherwise seamlessly falls back
- * to the main store's KHQR config so payments always work out of the box.
+ * to the main store's KHQR config (or verified real ABA default) so payments always work out of the box.
  */
 export function getEffectiveDepotKhqrConfig(depotSettings = null) {
   const settings = depotSettings
     ? normalizeDepotSettings(depotSettings)
     : loadLocalDepotSettings();
-  if (settings.khqr?.bakong_account_id || settings.khqr?.static_qr_image) {
+  if (settings.khqr?.static_qr_image) {
     return { ...settings.khqr, source: "depot" };
+  }
+  if (settings.khqr?.bakong_account_id) {
+    return { ...healKhqrConfigWithDefault(settings.khqr, "Sokleang Depot"), source: "depot" };
   }
   const fallback = loadLocalKhqrConfig();
   return {
     ...settings.khqr,
-    ...fallback,
+    ...healKhqrConfigWithDefault(fallback, "Sokleang Depot"),
     static_qr_image: "",
-    source: fallback?.bakong_account_id ? "mart_fallback" : "none",
+    source: fallback?.bakong_account_id ? "mart_fallback" : "default",
   };
 }

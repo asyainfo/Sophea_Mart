@@ -10,7 +10,7 @@ import {
 } from "react-icons/fi";
 import Modal from "../../../shared/components/ui/Modal";
 import Button from "../../../shared/components/ui/Button";
-import { buildDynamicKhqr } from "../../../shared/utils/khqr";
+import { buildDynamicKhqr, getCustomerKhqrPresentation } from "../../../shared/utils/khqr";
 import {
   getEffectiveDepotKhqrConfig,
   loadLocalDepotSettings,
@@ -55,6 +55,11 @@ export default function DepotKhqrModal({
   const cleanKhr = Math.round((cleanUsd * getRuntimeExchangeRate()) / 100) * 100;
   const staticQrUrl = normalizeImageUrl(khqrConfig?.static_qr_image || "");
 
+  const qrDisplay = useMemo(
+    () => getCustomerKhqrPresentation(khqrConfig, "ASYA KRI", currency),
+    [khqrConfig, currency],
+  );
+
   const qrResult = useMemo(() => {
     if (staticQrUrl) return { qr: "", error: null };
     if (!khqrConfig?.bakong_account_id) {
@@ -63,21 +68,23 @@ export default function DepotKhqrModal({
     return buildDynamicKhqr({
       bakongAccountID: khqrConfig.bakong_account_id,
       accountType: khqrConfig.account_type || "individual",
-      merchantName: khqrConfig.merchant_name || depotProfile?.depot_name_en || "SOKLEANG DEPOT",
-      merchantCity: khqrConfig.merchant_city || "Prey Veng",
+      merchantName: khqrConfig.merchant_name || "ASYA KRI",
+      merchantCity: khqrConfig.merchant_city || "Phnom Penh",
       merchantID: khqrConfig.merchant_id || "",
       accountInformation: khqrConfig.account_information || "",
+      usdAccountInformation: khqrConfig.usd_account_information || "",
+      khrAccountInformation: khqrConfig.khr_account_information || "",
       acquiringBank: khqrConfig.acquiring_bank || "",
+      rawKhqrString: khqrConfig.raw_khqr_string || "",
       amount: currency === "KHR" ? cleanKhr : cleanUsd,
       currency,
       billNumber: billNumber || `DP-${Date.now().toString().slice(-6)}`,
       storeLabel: khqrConfig.store_label || "Sokleang Depot",
       mobileNumber: String(depotProfile?.phone || "012239140").replace(/\D/g, ""),
-      purposeOfTransaction: customerName
-        ? `Depot ${customerName}`.slice(0, 25)
-        : "Sokleang Depot",
+      purposeOfTransaction: "Sokleang Depot",
+      expirationMinutes: 60,
     });
-  }, [staticQrUrl, khqrConfig, depotProfile, currency, cleanUsd, cleanKhr, billNumber, customerName]);
+  }, [staticQrUrl, khqrConfig, depotProfile, currency, cleanUsd, cleanKhr, billNumber]);
 
   const checkBakongStatus = useCallback(
     async ({ silent = false } = {}) => {
@@ -250,9 +257,12 @@ export default function DepotKhqrModal({
 
             <div className="px-5 pt-4 pb-3 border-b border-dashed border-slate-200 text-left">
               <div className="text-xs font-bold text-slate-500 uppercase tracking-wide truncate">
-                {khqrConfig.merchant_name || "SOKLEANG DEPOT"}
+                {qrDisplay.merchantName}
               </div>
-              <div className="text-2xl font-black text-slate-900 mt-0.5 tabular-nums">
+              <div className="text-[11px] font-semibold text-slate-400 truncate">
+                {qrDisplay.subtitle}
+              </div>
+              <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
                 {currency === "USD" ? `$${cleanUsd.toFixed(2)}` : fmtKHR(cleanUsd)}
               </div>
               <div className="text-[11px] font-semibold text-slate-400">

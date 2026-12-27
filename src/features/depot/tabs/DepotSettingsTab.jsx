@@ -29,7 +29,12 @@ import {
   normalizeDepotSettings,
 } from "../utils/depotSettings";
 import { DEFAULT_PREY_VENG_ZONE_FEES, round2 } from "../utils/depot";
-import { buildDynamicKhqr, parseKhqrString } from "../../../shared/utils/khqr";
+import {
+  buildDynamicKhqr,
+  getCustomerKhqrPresentation,
+  parseKhqrString,
+} from "../../../shared/utils/khqr";
+import { getRuntimeExchangeRate } from "../../../shared/utils/currency";
 import { downloadBlobFile, validateImageFile } from "../../../shared/utils/security";
 import { getBackupReminderStatus, markBackupCompleted } from "../../../shared/utils/backupPrefs";
 import { normalizeImageUrl } from "../../mart/utils/product";
@@ -57,6 +62,7 @@ export default function DepotSettingsTab({
   stockReceipts = [],
   expenses = [],
   actorEmail = "",
+  onReload,
   onSettingsUpdated,
   onZonesUpdated,
   triggerToast,
@@ -72,6 +78,7 @@ export default function DepotSettingsTab({
   const [uploadingStaticQr, setUploadingStaticQr] = useState(false);
   const [testingTg, setTestingTg] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [khqrPreviewCurrency, setKhqrPreviewCurrency] = useState("USD");
   const [backupStatus, setBackupStatus] = useState(() => getBackupReminderStatus());
 
   useEffect(() => {
@@ -99,16 +106,25 @@ export default function DepotSettingsTab({
     setZonesDraft(initZonesDraft(deliveryZones));
   }, [deliveryZones]);
 
+  const previewKhrAmt = Math.round(getRuntimeExchangeRate() / 100) * 100;
+  const khqrPreviewPresentation = getCustomerKhqrPresentation(
+    draft.khqr,
+    "ASYA KRI",
+    khqrPreviewCurrency,
+  );
   const khqrPreview = buildDynamicKhqr({
     bakongAccountID: draft.khqr.bakong_account_id,
     accountType: draft.khqr.account_type,
-    merchantName: draft.khqr.merchant_name || draft.depot_name_en,
-    merchantCity: draft.khqr.merchant_city || "Prey Veng",
+    merchantName: draft.khqr.merchant_name || "ASYA KRI",
+    merchantCity: draft.khqr.merchant_city || "Phnom Penh",
     merchantID: draft.khqr.merchant_id,
     accountInformation: draft.khqr.account_information,
+    usdAccountInformation: draft.khqr.usd_account_information,
+    khrAccountInformation: draft.khqr.khr_account_information,
     acquiringBank: draft.khqr.acquiring_bank,
-    amount: 10,
-    currency: "USD",
+    rawKhqrString: draft.khqr.raw_khqr_string,
+    amount: khqrPreviewCurrency === "KHR" ? previewKhrAmt : 1,
+    currency: khqrPreviewCurrency,
     billNumber: "DP-TEST",
     storeLabel: draft.khqr.store_label || "Sokleang Depot",
   });
@@ -555,6 +571,21 @@ export default function DepotSettingsTab({
               <FiImage size={13} />{" "}
               {isKm ? "បង្ហោះរូប QR ផ្ទាល់" : "Upload QR Image"}
             </Button>
+
+            <Button
+              small
+              variant="secondary"
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  bank_account_text: DEFAULT_DEPOT_SETTINGS.bank_account_text,
+                  khqr: { ...DEFAULT_DEPOT_SETTINGS.khqr },
+                }))
+              }
+            >
+              <FiRotateCcw size={13} />{" "}
+              {isKm ? "ប្រើ ABA ដើម (ASYA KRI)" : "Reset Default ABA"}
+            </Button>
           </div>
         </div>
 
@@ -591,6 +622,61 @@ export default function DepotSettingsTab({
                   })
                 }
                 placeholder="SOKLEANG DEPOT"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "លេខគណនី USD (សម្រាប់ស្កេន $)" : "USD Account No."}
+              </label>
+              <input
+                type="text"
+                value={draft.khqr.usd_account_information || draft.khqr.account_information || ""}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    khqr: {
+                      ...draft.khqr,
+                      account_information: e.target.value,
+                      usd_account_information: e.target.value,
+                    },
+                  })
+                }
+                placeholder="500602067"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "លេខគណនី KHR (សម្រាប់ស្កេន ៛)" : "KHR Account No."}
+              </label>
+              <input
+                type="text"
+                value={draft.khqr.khr_account_information || ""}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    khqr: { ...draft.khqr, khr_account_information: e.target.value },
+                  })
+                }
+                placeholder="010837563"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono font-bold outline-none focus:border-slate-900 dark:focus:border-slate-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                {isKm ? "ឈ្មោះធនាគារ (Acquiring Bank)" : "Acquiring Bank"}
+              </label>
+              <input
+                type="text"
+                value={draft.khqr.acquiring_bank || ""}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    khqr: { ...draft.khqr, acquiring_bank: e.target.value },
+                  })
+                }
+                placeholder="ABA Bank"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold outline-none focus:border-slate-900 dark:focus:border-slate-400"
               />
             </div>
@@ -667,8 +753,29 @@ export default function DepotSettingsTab({
             )}
           </div>
 
-          {/* Live Preview */}
+          {/* Live Preview with 1-Tap USD ($1) / KHR (4,000៛) Scan-Test Toggle */}
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center text-center gap-2">
+            {!draft.khqr.static_qr_image && khqrPreview.qr && (
+              <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 text-[11px] font-extrabold">
+                {[
+                  { id: "USD", label: "$1 USD" },
+                  { id: "KHR", label: `${previewKhrAmt.toLocaleString()}៛ KHR` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setKhqrPreviewCurrency(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer transition ${
+                      khqrPreviewCurrency === opt.id
+                        ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {draft.khqr.static_qr_image ? (
               <img
                 src={normalizeImageUrl(draft.khqr.static_qr_image)}
@@ -677,7 +784,7 @@ export default function DepotSettingsTab({
               />
             ) : khqrPreview.qr ? (
               <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <QRCodeSVG value={khqrPreview.qr} size={136} level="M" />
+                <QRCodeSVG value={khqrPreview.qr} size={140} level="M" />
               </div>
             ) : (
               <div className="py-8 px-3 text-xs text-slate-400">
@@ -686,17 +793,24 @@ export default function DepotSettingsTab({
                   : "Leave empty to share Sophea Mart's KHQR automatically"}
               </div>
             )}
-            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
               {draft.khqr.static_qr_image
                 ? isKm
                   ? "រូបភាព QR របស់ដេប៉ូ"
                   : "Depot Static QR"
                 : khqrPreview.qr
-                  ? `${draft.khqr.merchant_name} • $10 Preview`
+                  ? `${khqrPreviewPresentation.merchantName} • ${khqrPreviewPresentation.subtitle}`
                   : isKm
                     ? "មើលជាមុន KHQR"
                     : "KHQR Preview"}
             </div>
+            {!draft.khqr.static_qr_image && khqrPreview.qr && (
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? "អាចយកទូរស័ព្ទស្កេនសាកល្បងជាមួយ ABA ឥឡូវនេះបាន"
+                  : "Scan-test live with ABA Mobile right now"}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -920,7 +1034,7 @@ export default function DepotSettingsTab({
           </Button>
           <Button small variant="secondary" onClick={() => setMaintenanceOpen(true)}>
             <FiHardDrive size={13} />{" "}
-            {isKm ? "ពិនិត្យ Backup & ប័ណ្ណសារ" : "Verify & Archive"}
+            {isKm ? "សម្អាតសំរាម & Backup" : "Trash Cleaner & Backup"}
           </Button>
           <Button small variant="secondary" onClick={handleExportBackup}>
             <FiDownload size={13} />{" "}
@@ -935,6 +1049,7 @@ export default function DepotSettingsTab({
             open={maintenanceOpen}
             onClose={() => setMaintenanceOpen(false)}
             actorEmail={actorEmail}
+            onDataCleaned={() => onReload?.(true)}
             onSettingsRestored={({ depotSettings: nextS, deliveryZones: nextZ }) => {
               if (nextS) {
                 setDraft(normalizeDepotSettings(nextS));

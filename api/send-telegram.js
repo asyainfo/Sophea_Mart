@@ -1,85 +1,36 @@
 // api/send-telegram.js
-// Hardened server-side Telegram relay: requires a valid Supabase staff (admin/cashier) JWT.
+// Hardened server-side Telegram relay: enforces Origin shield, sliding-window rate limit,
+// payload size cap, and verified Supabase staff (admin/cashier) JWT.
 
-const cleanEnvVar = (val) =>
-  (val || "")
-    .toString()
-    .trim()
-    .replace(/^["']|["']$/g, "");
-
-async function verifyStaffJwt(authHeader) {
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return { ok: false, status: 401, error: "Missing bearer token" };
-  }
-
-  const jwt = authHeader.slice(7).trim();
-  if (!jwt || jwt.length > 4096) {
-    return { ok: false, status: 401, error: "Invalid token" };
-  }
-
-  const supabaseUrl = cleanEnvVar(
-    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
-  );
-  const supabaseAnonKey = cleanEnvVar(
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY,
-  );
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return {
-      ok: false,
-      status: 500,
-      error: "Server is missing Supabase auth configuration",
-    };
-  }
-
-  const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: {
-      apikey: supabaseAnonKey,
-      Authorization: `Bearer ${jwt}`,
-    },
-    signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-  });
-
-  if (!userRes.ok) {
-    return { ok: false, status: 401, error: "Unauthorized session" };
-  }
-
-  const userData = await userRes.json();
-  const userId = userData?.id;
-  if (!userId) {
-    return { ok: false, status: 401, error: "Invalid user session" };
-  }
-
-  const profileRes = await fetch(
-    `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=role`,
-    {
-      headers: {
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${jwt}`,
-      },
-      signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-    },
-  );
-
-  if (!profileRes.ok) {
-    return { ok: false, status: 403, error: "Unable to verify staff role" };
-  }
-
-  const rows = await profileRes.json();
-  const role = rows?.[0]?.role;
-  if (role !== "admin" && role !== "cashier") {
-    return { ok: false, status: 403, error: "Forbidden: Staff role required" };
-  }
-
-  return { ok: true, userId, role };
-}
+const {
+  cleanEnvVar,
+  applySecurityHeaders,
+  getClientIp,
+  isAllowedRequestOrigin,
+  checkRateLimit,
+  parseJsonBodySafe,
+  verifyStaffJwt,
+} = require("./_security");
 
 async function handler(req, res) {
-  res.setHeader("Cache-Control", "no-store");
+  applySecurityHeaders(res);
 
   if (req.method !== "POST") {
     res.setHeader("Allow", ["POST"]);
     return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  if (!isAllowedRequestOrigin(req)) {
+    return res.status(403).json({ error: "Forbidden request origin" });
+  }
+
+  const rl = checkRateLimit(`tg:${getClientIp(req)}`, {
+    maxRequests: 35,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    return res.status(429).json({ error: "Too many requests. Please slow down." });
   }
 
   try {
@@ -92,19 +43,12 @@ async function handler(req, res) {
     return res.status(500).json({ error: "Authentication check failed" });
   }
 
-  let body = req.body || {};
-  if (typeof body === "string") {
-    if (body.length > 8192) {
-      return res.status(413).json({ error: "Payload too large" });
-    }
-    try {
-      body = JSON.parse(body);
-    } catch {
-      body = {};
-    }
+  const parsedBody = parseJsonBodySafe(req, 8192);
+  if (!parsedBody.ok) {
+    return res.status(parsedBody.status).json({ error: parsedBody.error });
   }
 
-  const { message, text, parse_mode = "HTML", checkOnly = false } = body;
+  const { message, text, parse_mode = "HTML", checkOnly = false } = parsedBody.body;
   const token = cleanEnvVar(process.env.TELEGRAM_BOT_TOKEN);
   const chatId = cleanEnvVar(process.env.TELEGRAM_CHAT_ID);
 

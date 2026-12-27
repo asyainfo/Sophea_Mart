@@ -1248,6 +1248,11 @@ export default function MartWorkspace({
               );
             }}
             onOpenDailyClosing={() => setDailyClosingOpen(true)}
+            onDataCleaned={() => {
+              analyticsApi.invalidateDashboardCache();
+              if (summaryLoadedRef.current) loadSummaryData(true);
+              if (ordersPageRows.length > 0) loadOrdersPage();
+            }}
             exchangeRate={exchangeRate}
             onSaveExchangeRate={handleSaveExchangeRate}
             khqrConfig={khqrConfig}

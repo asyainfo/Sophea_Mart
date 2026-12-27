@@ -16,8 +16,10 @@ import {
   DEFAULT_DEPOT_BUNDLES,
   DEFAULT_PREY_VENG_ZONE_FEES,
   extractDepotBookingMeta,
+  findMatchingDepotCustomer,
   generateDepotDocId,
   getSignedDepotPaymentAmount,
+  isGenericWalkInCustomerName,
   isLegacyCreditOrder,
   reconcileBookingPackingState,
   round2,
@@ -612,6 +614,105 @@ export const depotApi = {
     }
   },
 
+  /**
+   * Auto-saves or enriches a Depot customer profile from Bookings, POS, Invoices, or Credit Book
+   * so admins NEVER have to manually re-create repeat customers or re-enter their phone/village!
+   */
+  async ensureDepotCustomer({
+    customerId = null,
+    name = "",
+    phone = "",
+    siteLocation = "",
+    customerType = "retail",
+  } = {}) {
+    const cleanName = String(name || "").trim();
+    const cleanPhone = String(phone || "").trim();
+    const rawLoc = String(siteLocation || "").trim();
+    const cleanLoc =
+      rawLoc && rawLoc !== "មកយកនៅដេប៉ូផ្ទាល់" && !/^self.?pick/i.test(rawLoc) ? rawLoc : "";
+
+    // Never auto-create generic walk-in placeholder rows
+    if (!customerId && isGenericWalkInCustomerName(cleanName)) {
+      return { customer: null, customerId: null, created: false, updated: false };
+    }
+
+    try {
+      let existingList = Array.isArray(memCache.customers) ? memCache.customers : null;
+      if (!existingList) {
+        const { data: fetched } = await supabase
+          .from("depot_customers")
+          .select("*")
+          .limit(1000);
+        existingList = Array.isArray(fetched) ? fetched : [];
+        memCache.customers = existingList;
+      }
+
+      const matched = findMatchingDepotCustomer(existingList, {
+        customerId,
+        name: cleanName,
+        phone: cleanPhone,
+      });
+
+      if (matched) {
+        // Silently enrich missing phone or site_location on the matched customer record
+        const patch = {};
+        if (!String(matched.phone || "").trim() && cleanPhone) patch.phone = cleanPhone;
+        if (!String(matched.site_location || "").trim() && cleanLoc) {
+          patch.site_location = cleanLoc;
+        }
+        if (Object.keys(patch).length > 0) {
+          const { data: updatedRow } = await supabase
+            .from("depot_customers")
+            .update(patch)
+            .eq("id", matched.id)
+            .select()
+            .single();
+          if (updatedRow) {
+            if (memCache.customers) {
+              memCache.customers = memCache.customers.map((c) =>
+                c.id === updatedRow.id ? updatedRow : c,
+              );
+            }
+            return { customer: updatedRow, customerId: updatedRow.id, created: false, updated: true };
+          }
+        }
+        return { customer: matched, customerId: matched.id, created: false, updated: false };
+      }
+
+      const safeType =
+        customerType === "contractor" || customerType === "wholesale"
+          ? customerType
+          : "retail";
+      const { data: createdRow, error } = await supabase
+        .from("depot_customers")
+        .insert([
+          {
+            name: cleanName.slice(0, 80),
+            phone: cleanPhone.slice(0, 30),
+            customer_type: safeType,
+            site_location: cleanLoc.slice(0, 200),
+            credit_limit_usd: 0,
+            notes: "",
+          },
+        ])
+        .select()
+        .single();
+
+      if (error || !createdRow) {
+        return { customer: null, customerId: customerId || null, created: false, updated: false };
+      }
+
+      if (memCache.customers) {
+        memCache.customers = [...memCache.customers, createdRow].sort((a, b) =>
+          String(a.name || "").localeCompare(String(b.name || "")),
+        );
+      }
+      return { customer: createdRow, customerId: createdRow.id, created: true, updated: false };
+    } catch {
+      return { customer: null, customerId: customerId || null, created: false, updated: false };
+    }
+  },
+
   // ==========================================================================
   // QUOTATIONS & SALES ORDERS
   // ==========================================================================
@@ -645,11 +746,20 @@ export const depotApi = {
           ? "completed"
           : "confirmed";
 
+      // Auto-save or enrich named customers into depot_customers so admin never retypes info
+      const ensured = await depotApi.ensureDepotCustomer({
+        customerId: orderPayload.customer_id || null,
+        name: orderPayload.customer_name || "",
+        phone: orderPayload.customer_phone || "",
+        siteLocation: orderPayload.site_location || "",
+        customerType: orderPayload.price_tier === "contractor" ? "contractor" : "retail",
+      });
+
       const row = {
         id,
         doc_type: isQuote ? "quotation" : "invoice",
         status,
-        customer_id: orderPayload.customer_id || null,
+        customer_id: ensured.customerId || orderPayload.customer_id || null,
         customer_name: orderPayload.customer_name || "អតិថិជនទូទៅ",
         customer_phone: orderPayload.customer_phone || "",
         site_location: orderPayload.site_location || "",
@@ -675,12 +785,16 @@ export const depotApi = {
 
       // Record initial payment / deposit in depot_payments ledger
       if (!isQuote && paidUsd > 0) {
+        const initialPayMethod =
+          orderPayload.deposit_method === "bank" || data.payment_method === "bank"
+            ? "bank"
+            : "cash";
         const payRow = {
           order_id: data.id,
           customer_id: data.customer_id || null,
           customer_name: data.customer_name,
           amount_usd: paidUsd,
-          payment_method: data.payment_method === "bank" ? "bank" : "cash",
+          payment_method: initialPayMethod,
           reference_note: paidUsd < totalUsd ? "ប្រាក់កក់ (Deposit)" : "ទូទាត់ពេញ (Full Payment)",
           recorded_by: actorEmail || "",
         };
@@ -1418,6 +1532,9 @@ export const depotApi = {
     dueDate = "", // Promised repayment date ("YYYY-MM-DD")
     guarantorName = "",
     guarantorPhone = "",
+    nationalId = "",
+    gracePeriodDays = 0,
+    creditTermLabel = "",
     interestMode = "percent",
     interestRateMonthly = 0,
     interestFixedUsd = 0,
@@ -1459,6 +1576,9 @@ export const depotApi = {
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || "").trim()) ? String(dueDate).trim() : "",
       guarantorName: String(guarantorName || "").trim(),
       guarantorPhone: String(guarantorPhone || "").trim(),
+      nationalId: String(nationalId || "").trim().slice(0, 40),
+      gracePeriodDays: Math.max(0, Math.min(365, Math.floor(Number(gracePeriodDays || 0)))),
+      creditTermLabel: String(creditTermLabel || "").trim().slice(0, 60),
       interestMode: safeIntMode,
       interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
       interestFixedUsd: Math.max(0, round2(Number(interestFixedUsd || 0))),
@@ -1466,11 +1586,20 @@ export const depotApi = {
       proofPhotos: cleanProofs,
     };
 
+    // Auto-save debtor profile into depot_customers so they appear in future Bookings, POS & Invoices
+    const ensuredDebtor = await depotApi.ensureDepotCustomer({
+      customerId: customerId ? Number(customerId) : null,
+      name: cleanName,
+      phone: customerPhone,
+      siteLocation,
+      customerType: "retail",
+    });
+
     const row = {
       id,
       doc_type: "invoice",
       status: cleanPaid >= cleanAmt - 0.009 ? "completed" : "confirmed",
-      customer_id: customerId ? Number(customerId) : null,
+      customer_id: ensuredDebtor.customerId || (customerId ? Number(customerId) : null),
       customer_name: cleanName,
       customer_phone: String(customerPhone || "").trim(),
       site_location: String(siteLocation || "").trim(),
@@ -1758,6 +1887,9 @@ export const depotApi = {
       dueDate = "",
       guarantorName = "",
       guarantorPhone = "",
+      nationalId = "",
+      gracePeriodDays = 0,
+      creditTermLabel = "",
       interestMode = "percent",
       interestRateMonthly = 0,
       interestFixedUsd = 0,
@@ -1809,6 +1941,9 @@ export const depotApi = {
         : "",
       guarantorName: String(guarantorName || "").trim(),
       guarantorPhone: String(guarantorPhone || "").trim(),
+      nationalId: String(nationalId || "").trim().slice(0, 40),
+      gracePeriodDays: Math.max(0, Math.min(365, Math.floor(Number(gracePeriodDays || 0)))),
+      creditTermLabel: String(creditTermLabel || "").trim().slice(0, 60),
       interestMode: safeIntMode,
       interestRateMonthly: Math.max(0, Number(interestRateMonthly || 0)),
       interestFixedUsd: Math.max(0, round2(Number(interestFixedUsd || 0))),
@@ -2561,6 +2696,41 @@ export const depotApi = {
     }
   },
 
+  /**
+   * Permanently purges ONLY voided Depot orders & cancelled Phone Bookings (status = 'voided').
+   * Double-guarded by `.eq("status", "voided")` so active invoices & open debts can NEVER be touched.
+   */
+  async purgeVoidedDepotTrash(orderIds = [], actorEmail = "") {
+    const cleanIds = (orderIds || []).map((id) => String(id || "").trim()).filter(Boolean);
+    if (!cleanIds.length) return { deletedCount: 0, error: null };
+    try {
+      let deletedCount = 0;
+      for (let i = 0; i < cleanIds.length; i += 50) {
+        const batch = cleanIds.slice(i, i + 50);
+        await Promise.all([
+          supabase.from("depot_payments").delete().in("order_id", batch),
+          supabase.from("depot_deliveries").delete().in("order_id", batch),
+        ]);
+        const { error } = await supabase
+          .from("depot_orders")
+          .delete()
+          .in("id", batch)
+          .eq("status", "voided");
+        if (error) throw error;
+        deletedCount += batch.length;
+      }
+      depotApi.clearCache();
+      recordAdminActivity(
+        "order.delete",
+        `[Trash Cleaner] Purged ${deletedCount} voided Depot order(s) / cancelled booking(s)`,
+        actorEmail,
+      );
+      return { deletedCount, error: null };
+    } catch (error) {
+      return { deletedCount: 0, error };
+    }
+  },
+
   // ==========================================================================
   // PHONE CALL / ADVANCE BOOKINGS (ការកក់ទំនិញតាមទូរស័ព្ទ — ZERO NEW SQL TABLES)
   // Stored in depot_orders with BK-... ID + doc_type='quotation' until converted.
@@ -2594,11 +2764,20 @@ export const depotApi = {
           : [],
       };
 
+      // Auto-save caller into depot_customers (name, phone, village/site) so admin never re-enters them
+      const ensuredCaller = await depotApi.ensureDepotCustomer({
+        customerId: bookingPayload.customer_id || null,
+        name: bookingPayload.customer_name || "",
+        phone: bookingPayload.customer_phone || "",
+        siteLocation: bookingPayload.customer_location || bookingPayload.site_location || "",
+        customerType: bookingPayload.price_tier === "contractor" ? "contractor" : "retail",
+      });
+
       const row = {
         id,
         doc_type: "quotation",
         status: "quoted",
-        customer_id: bookingPayload.customer_id || null,
+        customer_id: ensuredCaller.customerId || bookingPayload.customer_id || null,
         customer_name: bookingPayload.customer_name || "អតិថិជនកក់តាមទូរស័ព្ទ",
         customer_phone: bookingPayload.customer_phone || "",
         site_location:
@@ -2723,6 +2902,18 @@ export const depotApi = {
           nextFulfillment === "delivery"
             ? patch.site_location || ""
             : "មកយកនៅដេប៉ូផ្ទាល់";
+      }
+      if (patch.customer_name !== undefined || patch.customer_phone !== undefined || patch.site_location !== undefined) {
+        const ensured = await depotApi.ensureDepotCustomer({
+          customerId: patch.customer_id ?? booking.customer_id ?? null,
+          name: patch.customer_name ?? booking.customer_name ?? "",
+          phone: patch.customer_phone ?? booking.customer_phone ?? "",
+          siteLocation: patch.customer_location ?? patch.site_location ?? booking.site_location ?? "",
+          customerType: (patch.price_tier ?? booking.price_tier) === "contractor" ? "contractor" : "retail",
+        });
+        if (ensured.customerId) {
+          dbUpdate.customer_id = ensured.customerId;
+        }
       }
       if (patch.price_tier !== undefined) dbUpdate.price_tier = patch.price_tier;
       if (patch.items !== undefined) dbUpdate.items = patch.items;

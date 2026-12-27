@@ -162,8 +162,8 @@ export default function DepotPosTab({
   const [btBusy, setBtBusy] = useState(false);
   const btSupported = isWebBluetoothSupported();
 
-  // Post-sale & payment modals
-  const [khqrOpen, setKhqrOpen] = useState(false);
+  // Post-sale & payment modals (stable KHQR session prevents billNumber redrawing mid-scan!)
+  const [khqrSession, setKhqrSession] = useState(null); // { billNumber, amountUsd, mode: "bank" | "credit_deposit" }
   const [completedSale, setCompletedSale] = useState(null);
   const [driverSlipOrder, setDriverSlipOrder] = useState(null);
   const [sharingPng, setSharingPng] = useState(false);
@@ -811,7 +811,35 @@ export default function DepotPosTab({
     }
   };
 
-  const executeCheckout = async (methodOverride = null) => {
+  const openPosKhqrModal = (mode = "bank") => {
+    if (!cart.length || checkingOut) return;
+    if (mode === "credit_deposit") {
+      if (!selectedCustomerId && !customerName.trim()) {
+        triggerToast?.(
+          isKm
+            ? "សូមជ្រើសមេជាង ឬវាយឈ្មោះអតិថិជនសម្រាប់ការកត់ជំពាក់!"
+            : "Select a contractor or enter customer name for credit!",
+          "warning",
+        );
+        return;
+      }
+      if (orderTotals.paidUsd <= 0.009) {
+        triggerToast?.(
+          isKm ? "សូមបញ្ចូលចំនួនប្រាក់កក់មុនលើសពី $0!" : "Enter a deposit amount above $0!",
+          "warning",
+        );
+        return;
+      }
+    }
+    const prefix = depotSettings?.invoice_prefix || "DP";
+    setKhqrSession({
+      billNumber: `${prefix}-${Date.now().toString().slice(-6)}`,
+      amountUsd: mode === "credit_deposit" ? orderTotals.paidUsd : orderTotals.totalUsd,
+      mode,
+    });
+  };
+
+  const executeCheckout = async (methodOverride = null, { depositMethod = "cash" } = {}) => {
     if (!cart.length || checkingOut || checkoutLockRef.current) return;
     const finalMethod = methodOverride || paymentMethod;
 
@@ -877,6 +905,7 @@ export default function DepotPosTab({
       total_usd: orderTotals.totalUsd,
       paid_usd: paidNow,
       payment_method: finalMethod,
+      deposit_method: finalMethod === "credit" ? depositMethod : finalMethod,
       notes: notes.trim(),
     };
     const orderOptions = {
@@ -1815,6 +1844,21 @@ export default function DepotPosTab({
                 <span>{isKm ? "កត់ជំពាក់នៅសល់" : "Balance to Credit"}</span>
                 <span>{fmt(orderTotals.balanceDueUsd)}</span>
               </div>
+              {orderTotals.paidUsd > 0.009 && (
+                <button
+                  type="button"
+                  disabled={checkingOut}
+                  onClick={() => openPosKhqrModal("credit_deposit")}
+                  className="w-full mt-1 py-2 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-900 dark:hover:border-slate-400 text-[11px] font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer transition"
+                >
+                  <FiSmartphone size={13} />
+                  <span>
+                    {isKm
+                      ? `ស្កេនបង់ប្រាក់កក់តាម ABA KHQR (${fmt(orderTotals.paidUsd)})`
+                      : `Collect Deposit via ABA KHQR (${fmt(orderTotals.paidUsd)})`}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 
@@ -1829,7 +1873,7 @@ export default function DepotPosTab({
               <Button
                 full
                 disabled={cart.length === 0 || checkingOut}
-                onClick={() => setKhqrOpen(true)}
+                onClick={() => openPosKhqrModal("bank")}
                 className="!bg-slate-900 hover:!bg-slate-800 dark:!bg-white dark:hover:!bg-slate-200 dark:!text-slate-900"
               >
                 <FiSmartphone size={15} />{" "}
@@ -1986,15 +2030,23 @@ export default function DepotPosTab({
         </form>
       </Modal>
 
-      {/* Live KHQR Payment Modal */}
+      {/* Live KHQR Payment Modal (supports full Bank sale AND Credit Partial Deposit via ABA!) */}
       <DepotKhqrModal
-        open={khqrOpen}
-        onClose={() => setKhqrOpen(false)}
-        amountUsd={orderTotals.totalUsd}
-        billNumber={`DP-${Date.now().toString().slice(-6)}`}
+        open={Boolean(khqrSession)}
+        onClose={() => setKhqrSession(null)}
+        amountUsd={khqrSession?.amountUsd ?? orderTotals.totalUsd}
+        billNumber={khqrSession?.billNumber || ""}
         customerName={customerName.trim() || "Walk-in"}
         depotSettings={depotSettings}
-        onConfirmPaid={() => executeCheckout("bank")}
+        onConfirmPaid={() => {
+          const mode = khqrSession?.mode || "bank";
+          setKhqrSession(null);
+          if (mode === "credit_deposit") {
+            executeCheckout("credit", { depositMethod: "bank" });
+          } else {
+            executeCheckout("bank");
+          }
+        }}
         triggerToast={triggerToast}
       />
 

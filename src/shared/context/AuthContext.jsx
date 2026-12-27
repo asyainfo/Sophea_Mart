@@ -395,6 +395,29 @@ export function AuthProvider({ children }) {
     return Promise.resolve(null);
   }, [user?.id, fetchProfile]);
 
+  // Periodically re-verify staff role when returning to tab (>15 min) so revoked staff lose access promptly
+  const lastRoleCheckRef = useRef(Date.now());
+  useEffect(() => {
+    if (!user?.id || isPasswordRecovery) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastRoleCheckRef.current < 15 * 60 * 1000) return;
+      lastRoleCheckRef.current = now;
+      fetchProfile(user.id, true).then(({ data, error }) => {
+        if (!error && data && data.role !== "admin" && data.role !== "cashier") {
+          logout("Staff access revoked");
+        }
+      });
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [user?.id, isPasswordRecovery, fetchProfile, logout]);
+
   const isAdmin = profile?.role === "admin";
   const isCashier = profile?.role === "cashier";
   const isStaff = isAdmin || isCashier;

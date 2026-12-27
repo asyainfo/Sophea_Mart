@@ -818,7 +818,7 @@ function buildStandalonePrintHtmlDocument({ pageCss, bodyCss, html, docTitle = "
   <title>${escapePrintHtml(docTitle)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Kantumruy+Pro:wght@400;500;600;700&family=Moul&display=swap" rel="stylesheet" />
   <style>
     ${pageCss}
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -1166,7 +1166,7 @@ export function printHtmlIsolated({
       if (iframe.contentWindow?.document?.fonts?.ready) {
         await Promise.race([
           iframe.contentWindow.document.fonts.ready,
-          sleep(350),
+          sleep(900),
         ]);
       }
       iframe.contentWindow?.addEventListener?.("afterprint", cleanup, { once: true });
@@ -1188,7 +1188,7 @@ export function printHtmlIsolated({
   <meta charset="utf-8" />
   <title>${escapePrintHtml(docTitle || "Sophea Mart")}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Kantumruy+Pro:wght@400;600;700&family=Moul&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" />
   <style>
     ${pageCss}
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }

@@ -3759,3 +3759,351 @@ test("Pre-deploy upgrades: 1-tap Promote Custom Item to Catalog & Official Phone
   assert.ok(wsSrc.includes("<DepotBookingsTab") && wsSrc.includes("isAdmin={isAdmin}"));
   assert.equal(/\p{Extended_Pictographic}/u.test(bkTabSrc), false);
 });
+
+test("Real ABA dual-currency KHQR default, exact-amount EMVCo verification & API/RLS security hardening", async () => {
+  const { BakongKHQR } = require("bakong-khqr");
+  const {
+    DEFAULT_REAL_ABA_KHQR,
+    DEFAULT_REAL_ABA_KHQR_STRING,
+    buildDynamicKhqr,
+    parseKhqrString,
+    healKhqrConfigWithDefault,
+    getCustomerKhqrPresentation,
+  } = await import("../src/shared/utils/khqr.js");
+  const { DEFAULT_KHQR_CONFIG } = await import("../src/shared/utils/storePrefs.js");
+  const { DEFAULT_DEPOT_SETTINGS, getEffectiveDepotKhqrConfig } = await import(
+    "../src/features/depot/utils/depotSettings.js"
+  );
+  const { computeProgressiveLockoutSeconds } = await import("../src/shared/utils/security.js");
+  const apiSec = require("../api/_security.js");
+
+  // 1. Real ABA Bank QR string parses BOTH KHR (010837563) and USD (500602067) from Tag 40
+  assert.equal(BakongKHQR.verify(DEFAULT_REAL_ABA_KHQR_STRING).isValid, true);
+  const parsed = parseKhqrString(DEFAULT_REAL_ABA_KHQR_STRING);
+  assert.equal(parsed.error, null);
+  assert.equal(parsed.data.bakong_account_id, "abaakhppxxx@abaa");
+  assert.equal(parsed.data.merchant_name, "ASYA KRI");
+  assert.equal(parsed.data.acquiring_bank, "ABA Bank");
+  assert.equal(parsed.data.usd_account_information, "500602067");
+  assert.equal(parsed.data.khr_account_information, "010837563");
+  assert.equal(parsed.data.account_information, "500602067");
+
+  // 2. Both Mart and Depot default to the real ABA Bank QR out of the box
+  assert.equal(DEFAULT_KHQR_CONFIG.bakong_account_id, "abaakhppxxx@abaa");
+  assert.equal(DEFAULT_KHQR_CONFIG.usd_account_information, "500602067");
+  assert.equal(DEFAULT_DEPOT_SETTINGS.khqr.bakong_account_id, "abaakhppxxx@abaa");
+  assert.equal(DEFAULT_DEPOT_SETTINGS.khqr.khr_account_information, "010837563");
+  assert.equal(getEffectiveDepotKhqrConfig(null).merchant_name, "ASYA KRI");
+
+  // 3. Dynamic exact-amount USD & KHR payloads route to the exact currency-matched ABA account
+  //    and pass official NBC BakongKHQR CRC & TLV decoding even when Khmer text is passed!
+  const usdRes = buildDynamicKhqr({
+    bakongAccountID: DEFAULT_REAL_ABA_KHQR.bakong_account_id,
+    merchantName: DEFAULT_REAL_ABA_KHQR.merchant_name,
+    merchantCity: DEFAULT_REAL_ABA_KHQR.merchant_city,
+    accountInformation: DEFAULT_REAL_ABA_KHQR.account_information,
+    usdAccountInformation: DEFAULT_REAL_ABA_KHQR.usd_account_information,
+    khrAccountInformation: DEFAULT_REAL_ABA_KHQR.khr_account_information,
+    acquiringBank: DEFAULT_REAL_ABA_KHQR.acquiring_bank,
+    amount: 48.75,
+    currency: "USD",
+    billNumber: "DP-20261227-999",
+    storeLabel: "Sokleang Depot",
+    purposeOfTransaction: "Depot ជាង ហា",
+    expirationMinutes: 10080,
+  });
+  assert.equal(usdRes.error, null);
+  assert.equal(BakongKHQR.verify(usdRes.qr).isValid, true);
+  const usdDecoded = BakongKHQR.decode(usdRes.qr).data;
+  assert.equal(usdDecoded.accountInformation, "500602067");
+  assert.equal(usdDecoded.transactionCurrency, "840");
+  assert.equal(usdDecoded.transactionAmount, "48.75");
+  assert.equal(usdDecoded.merchantName, "ASYA KRI");
+
+  const khrRes = buildDynamicKhqr({
+    bakongAccountID: DEFAULT_REAL_ABA_KHQR.bakong_account_id,
+    merchantName: DEFAULT_REAL_ABA_KHQR.merchant_name,
+    merchantCity: DEFAULT_REAL_ABA_KHQR.merchant_city,
+    accountInformation: DEFAULT_REAL_ABA_KHQR.account_information,
+    usdAccountInformation: DEFAULT_REAL_ABA_KHQR.usd_account_information,
+    khrAccountInformation: DEFAULT_REAL_ABA_KHQR.khr_account_information,
+    acquiringBank: DEFAULT_REAL_ABA_KHQR.acquiring_bank,
+    amount: 195000,
+    currency: "KHR",
+    billNumber: "POS-1001",
+    storeLabel: "Sophea Mart",
+  });
+  assert.equal(khrRes.error, null);
+  assert.equal(BakongKHQR.verify(khrRes.qr).isValid, true);
+  const khrDecoded = BakongKHQR.decode(khrRes.qr).data;
+  assert.equal(khrDecoded.accountInformation, "010837563");
+  assert.equal(khrDecoded.transactionCurrency, "116");
+  assert.equal(khrDecoded.transactionAmount, "195000");
+
+  // 4. Auto-heals broken/placeholder legacy configs ("abababa") while preserving custom bank QRs
+  const healedFake = healKhqrConfigWithDefault({ bakong_account_id: "abababa", merchant_name: "abababa" });
+  assert.equal(healedFake.bakong_account_id, "abaakhppxxx@abaa");
+  assert.equal(healedFake.merchant_name, "ASYA KRI");
+  assert.equal(healedFake.usd_account_information, "500602067");
+
+  const customBank = healKhqrConfigWithDefault({
+    bakong_account_id: "sokleang_new@aclb",
+    merchant_name: "SOKLEANG NEW",
+    acquiring_bank: "ACLEDA Bank",
+    account_information: "012239140",
+  });
+  assert.equal(customBank.bakong_account_id, "sokleang_new@aclb");
+  assert.equal(customBank.merchant_name, "SOKLEANG NEW");
+  assert.equal(getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "USD").subtitle, "ABA Bank • 500 602 067");
+  assert.equal(getCustomerKhqrPresentation(DEFAULT_REAL_ABA_KHQR, "ASYA KRI", "KHR").subtitle, "ABA Bank • 010 837 563");
+
+  // 5. Security hardening: Origin allowlist, rate limiter, JWT check, progressive lockout & Zero-Anon SQL
+  assert.equal(apiSec.isAllowedRequestOrigin({ headers: { origin: "https://sopheamart.store", host: "sopheamart.store" } }), true);
+  assert.equal(apiSec.isAllowedRequestOrigin({ headers: { origin: "https://evil-attacker.xyz", host: "sopheamart.store" } }), false);
+  assert.equal(apiSec.isStructurallyValidJwt("not-a-jwt"), false);
+  assert.equal(apiSec.isStructurallyValidJwt("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456"), true);
+
+  apiSec.resetRateLimitStore();
+  assert.equal(apiSec.checkRateLimit("test:ip", { maxRequests: 2, windowMs: 10000, nowMs: 1000 }).allowed, true);
+  assert.equal(apiSec.checkRateLimit("test:ip", { maxRequests: 2, windowMs: 10000, nowMs: 1500 }).allowed, true);
+  assert.equal(apiSec.checkRateLimit("test:ip", { maxRequests: 2, windowMs: 10000, nowMs: 2000 }).allowed, false);
+  apiSec.resetRateLimitStore();
+
+  assert.equal(computeProgressiveLockoutSeconds(1), 60);
+  assert.equal(computeProgressiveLockoutSeconds(2), 180);
+  assert.equal(computeProgressiveLockoutSeconds(3), 300);
+
+  const sqlHardening = fs.readFileSync(path.join(ROOT, "supabase/security_hardening_v2.sql"), "utf8");
+  assert.ok(sqlHardening.includes("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon"));
+  assert.ok(sqlHardening.includes("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM anon"));
+  assert.ok(sqlHardening.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(sqlHardening.includes("staff_upload_store_buckets"));
+  assert.equal(/CREATE\s+TABLE/i.test(sqlHardening), false, "Security hardening SQL must add zero new tables");
+
+  const vercelCfg = fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8");
+  assert.ok(vercelCfg.includes("X-Robots-Tag") && vercelCfg.includes("Cross-Origin-Opener-Policy"));
+});
+
+test("Depot auto-save customer sync, expanded Booking location picker, Cambodian Debt Agreement & Clear Trash safety", async () => {
+  const {
+    findMatchingDepotCustomer,
+    isGenericWalkInCustomerName,
+    extractRecentSavedLocations,
+    computeDueDateFromCreditPeriod,
+    computeAccruedCreditInterest,
+    extractDepotCreditMeta,
+    buildDepotCreditBook,
+  } = await import("../src/features/depot/utils/depot.js");
+  const { findTrashRecords } = await import("../src/shared/utils/backupPrefs.js");
+
+  // 1. Auto-save customer matching & walk-in filtering
+  assert.equal(isGenericWalkInCustomerName("អតិថិជនទូទៅ"), true);
+  assert.equal(isGenericWalkInCustomerName("Walk-in"), true);
+  assert.equal(isGenericWalkInCustomerName("ពូ សុខ ហេង"), false);
+
+  const existingCusts = [
+    { id: 10, name: "ជាង ហា", phone: "012 345 678", site_location: "ភូមិប្រមូលដុំ, ឃុំស្មោងខាងជើង, ស្រុកកំចាយមារ, ខេត្តព្រៃវែង" },
+    { id: 11, name: "បង ដារ៉ា", phone: "", site_location: "ភូមិកណ្តាល, ខេត្តព្រៃវែង" },
+  ];
+  assert.equal(
+    findMatchingDepotCustomer(existingCusts, { name: "ជាង ហា (ផ្សេង)", phone: "012345678" })?.id,
+    10,
+  );
+  assert.equal(
+    findMatchingDepotCustomer(existingCusts, { name: "បង ដារ៉ា", phone: "096777888" })?.id,
+    11,
+  );
+  assert.equal(
+    findMatchingDepotCustomer(existingCusts, { name: "ជាង ហា", phone: "099000111" }),
+    null, // Distinct 7+ digit phone means a different person!
+  );
+
+  const locs = extractRecentSavedLocations(existingCusts, [
+    { site_location: "មកយកនៅដេប៉ូផ្ទាល់", customer_name: "Skip Me" },
+    { site_location: "ភូមិថ្មី, ស្រុកស្វាយអន្ទរ, ខេត្តព្រៃវែង", customer_name: "ពូ វុទ្ធី", customer_phone: "088111222" },
+  ]);
+  assert.equal(locs.length, 3);
+  assert.equal(locs.some((l) => l.address.includes("មកយកនៅដេប៉ូផ្ទាល់")), false);
+
+  // 2. Cambodian Credit Period auto-due & Interest-Free Grace Period math
+  assert.equal(computeDueDateFromCreditPeriod("2026-01-01", 30), "2026-01-31");
+  assert.equal(computeDueDateFromCreditPeriod("2026-01-01", 365), "2027-01-01");
+  // Within 30-day grace period -> $0 interest; at 60 days elapsed (30 billable days) -> exact 1 month interest!
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 1000,
+      daysElapsed: 25,
+      monthlyRatePct: 2,
+      interestMode: "percent",
+      gracePeriodDays: 30,
+    }),
+    0,
+  );
+  assert.equal(
+    computeAccruedCreditInterest({
+      principalUsd: 1000,
+      daysElapsed: 60,
+      monthlyRatePct: 2,
+      interestMode: "percent",
+      gracePeriodDays: 30,
+    }),
+    20,
+  );
+
+  const gracedOrder = {
+    id: "CR-20261001-0001",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_id: 10,
+    customer_name: "ជាង ហា",
+    total_usd: 1000,
+    paid_usd: 0,
+    payment_method: "credit",
+    created_at: "2026-10-01T05:00:00Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "គ្រឿងសំណង់",
+        qty_ordered: 1,
+        unit_price_usd: 1000,
+        line_total_usd: 1000,
+        credit_meta: {
+          nationalId: "012345678",
+          gracePeriodDays: 30,
+          creditTermLabel: "១ ឆ្នាំ",
+          dueDate: "2027-10-01",
+          interestMode: "percent",
+          interestRateMonthly: 2,
+        },
+      },
+    ],
+  };
+  assert.equal(extractDepotCreditMeta(gracedOrder).nationalId, "012345678");
+  assert.equal(extractDepotCreditMeta(gracedOrder).gracePeriodDays, 30);
+  const gracedBook = buildDepotCreditBook({
+    customers: existingCusts,
+    orders: [gracedOrder],
+    payments: [],
+    nowMs: Date.parse("2026-11-30T12:00:00+07:00"), // 60 days elapsed -> 30 billable days after 30d grace
+    todayKey: "2026-11-30",
+  });
+  assert.equal(gracedBook.accounts[0].nationalId, "012345678");
+  assert.equal(gracedBook.accounts[0].gracePeriodDays, 30);
+  assert.equal(gracedBook.accounts[0].accruedInterestUsd, 20);
+
+  // 3. Clear Trash scanner strictly targets ONLY voided/cancelled records and protects active/unpaid debts
+  const trash = findTrashRecords({
+    depotOrders: [
+      { id: "BK-1", status: "voided", doc_type: "quotation" },
+      { id: "DP-2", status: "voided", doc_type: "invoice" },
+      { id: "CR-3", status: "confirmed", doc_type: "invoice", total_usd: 500, paid_usd: 0 },
+      { id: "BK-4", status: "quoted", doc_type: "quotation" },
+    ],
+    martOrders: [
+      { id: "ORD-1", status: "voided" },
+      { id: "ORD-2", status: "cancelled" },
+      { id: "ORD-3", status: "completed" },
+      { id: "ORD-4", status: "pending" },
+    ],
+  });
+  assert.equal(trash.cancelledBookings.length, 1);
+  assert.equal(trash.voidedDepotInvoices.length, 1);
+  assert.equal(trash.voidedMartOrders.length, 2);
+  assert.equal(trash.totalTrashCount, 4);
+
+  // 4. Component & Printer wiring checks (always-visible booking picker, Moul A4 agreement, auto-save, trash cleaner)
+  const depotApiSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
+  assert.ok(depotApiSrc.includes("async ensureDepotCustomer("));
+  assert.ok(depotApiSrc.includes("async purgeVoidedDepotTrash("));
+
+  const bookingsTabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotBookingsTab.jsx"), "utf8");
+  assert.equal(bookingsTabSrc.includes("<CambodiaLocationPicker\n                  compact"), false);
+  assert.ok(bookingsTabSrc.includes("extractRecentSavedLocations"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(bookingsTabSrc), false);
+
+  const creditPrinterSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/utils/printer/creditBook.js"), "utf8");
+  assert.ok(creditPrinterSrc.includes('font-family: "Moul"') && creditPrinterSrc.includes('font-family: "Battambang"'));
+  assert.ok(creditPrinterSrc.includes("@page { size: A4 portrait; margin: 0; }"));
+  assert.ok(creditPrinterSrc.includes("ប្រការ ១") && creditPrinterSrc.includes("ប្រការ ៤"));
+
+  const maintSrc = fs.readFileSync(path.join(ROOT, "src/shared/components/system/SystemMaintenanceModal.jsx"), "utf8");
+  assert.ok(maintSrc.includes("findTrashRecords") && maintSrc.includes("clearSafeLocalBrowserCache") && maintSrc.includes("purgeVoidedDepotTrash"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(maintSrc), false);
+});
+
+test("Pre-deploy audit fixes: 18-table self-contained RLS, QR/debt photo shield, stable KHQR & live refresh", () => {
+  // 1. security_hardening_v2.sql explicitly re-creates TO authenticated policies across ALL 18 Mart + Depot tables
+  const sql = fs.readFileSync(path.join(ROOT, "supabase/security_hardening_v2.sql"), "utf8");
+  const requiredTables = [
+    "public.profiles",
+    "public.products",
+    'public."Orders"',
+    "public.order_items",
+    "public.customer_credits",
+    "public.free_gifts",
+    "public.store_settings",
+    "public.store_expenses",
+    "public.admin_audit_logs",
+    "public.product_tombstones",
+    "public.cashier_shifts",
+    "public.depot_materials",
+    "public.depot_customers",
+    "public.depot_orders",
+    "public.depot_deliveries",
+    "public.depot_payments",
+    "public.depot_stock_receipts",
+    "public.depot_expenses",
+  ];
+  for (const tbl of requiredTables) {
+    assert.ok(
+      sql.includes(`ON ${tbl} FOR SELECT TO authenticated`),
+      `Missing TO authenticated SELECT policy for ${tbl} in security_hardening_v2.sql`,
+    );
+  }
+
+  // 2. Trash Cleaner protects store_settings custom QR photos & paginates historical depot_orders
+  const analyticsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/services/analyticsApi.js"),
+    "utf8",
+  );
+  assert.ok(analyticsSrc.includes('from("store_settings")') && analyticsSrc.includes("collectUrlsDeep"));
+  assert.ok(analyticsSrc.includes("depotFrom < 10000"));
+
+  // 3. Depot POS uses stable khqrSession (no inline Date.now() billNumber redraws) & supports Credit+Deposit KHQR
+  const depotPosSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotPosTab.jsx"),
+    "utf8",
+  );
+  assert.equal(depotPosSrc.includes("billNumber={`DP-${Date.now()"), false);
+  assert.ok(depotPosSrc.includes("openPosKhqrModal") && depotPosSrc.includes('"credit_deposit"'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(depotPosSrc), false);
+
+  const depotApiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+  assert.ok(depotApiSrc.includes('orderPayload.deposit_method === "bank"'));
+
+  // 4. Live UI refresh after Trash Cleaner + USD ($1) / KHR live scan-test toggle in both Settings pages
+  const maintSrc = fs.readFileSync(
+    path.join(ROOT, "src/shared/components/system/SystemMaintenanceModal.jsx"),
+    "utf8",
+  );
+  const depotWsSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/DepotWorkspace.jsx"),
+    "utf8",
+  );
+  const depotSetSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotSettingsTab.jsx"),
+    "utf8",
+  );
+  const martSetSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/mart/tabs/SettingsTab.jsx"),
+    "utf8",
+  );
+  assert.ok(maintSrc.includes("onDataCleaned?.()"));
+  assert.ok(depotWsSrc.includes("onReload={loadDepotData}"));
+  assert.ok(depotSetSrc.includes("onDataCleaned={() => onReload?.(true)}"));
+  assert.ok(depotSetSrc.includes("khqrPreviewCurrency") && martSetSrc.includes("khqrPreviewCurrency"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(depotSetSrc), false);
+});

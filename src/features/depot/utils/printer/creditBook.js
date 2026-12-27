@@ -599,16 +599,20 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
   `;
 
   printHtmlIsolated({
-    pageCss: "@page { size: A4 portrait; margin: 8mm; }",
-    bodyCss: BASE_DOC_CSS,
+    pageCss: "@page { size: A4 portrait; margin: 0; }",
+    bodyCss: `${BASE_DOC_CSS} .doc { padding: 12mm 14mm; max-width: 210mm; }`,
     html,
     docTitle: `សៀវភៅបំណុល-${account.name || ""}`,
   });
 }
 
 /**
- * Prints a Formal Cambodian Debt Acknowledgment / Repayment Agreement (លិខិតទទួលស្គាល់បំណុល)
- * tailored for long-term 1–5 year construction material credits, with thumbprint boxes & accrued interest.
+ * Prints an Official Formal Cambodian Debt Acknowledgment & Repayment Agreement
+ * (លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់) tailored for Cambodian construction & farm depots:
+ *  - Authentic Khmer ceremonial typography: Moul (Royal Motto & Title) + Battambang Serif (Legal Body)
+ *  - Zero-margin @page (eliminates ugly browser header/footer URLs & timestamps on printed A4 paper!)
+ *  - Complete Cambodian Credit Rules: National ID, Credit Period, Grace Period, Interest Clause,
+ *    Guarantor Joint Liability, Itemized Balance Table & Right-Thumbprint Legal Boxes.
  */
 export function printDepotDebtAgreement(account, depotSettings = null) {
   if (!account) return;
@@ -619,102 +623,371 @@ export function printDepotDebtAgreement(account, depotSettings = null) {
   const hasInterest = accruedInterestUsd > 0.009;
   const bal = round2(Number(account.totalPayableWithInterestUsd ?? principalUsd + accruedInterestUsd));
   const intRule = formatKhmerInterestRule(account);
+  const graceDays = Math.max(0, Math.floor(Number(account.gracePeriodDays || 0)));
+  const nationalId = String(account.nationalId || "").trim();
+  const creditTermLabel = String(account.creditTermLabel || "").trim();
   const todayKh = formatKhmerDateTime(new Date().toISOString(), false);
+  const startDateKh = account.oldestUnpaidDate
+    ? formatKhmerDateTime(`${account.oldestUnpaidDate}T05:00:00Z`, false)
+    : todayKh;
+  const dueDateKh = account.nextDueDate
+    ? formatKhmerDateTime(`${account.nextDueDate}T05:00:00Z`, false)
+    : "ថ្ងៃទី ........ ខែ ................ ឆ្នាំ ២០........";
+  const agreementRef = `AGR-${String(account.unpaidOrders?.[0]?.id || Date.now().toString().slice(-6))}`;
 
+  let totalOrigRow = 0;
+  let totalPaidRow = 0;
   const unpaidRows = (account.unpaidOrders || [])
-    .map(
-      (o, i) => `
+    .map((o, i) => {
+      const orig = round2(Number(o.total_usd || 0));
+      const paid = round2(Number(o.paid_usd || 0));
+      const rem = round2(Math.max(0, orig - paid));
+      totalOrigRow = round2(totalOrigRow + orig);
+      totalPaidRow = round2(totalPaidRow + paid);
+      return `
       <tr>
         <td class="center">${i + 1}</td>
-        <td>${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
-        <td style="font-family:ui-monospace,monospace">${escapePrintHtml(o.id)}</td>
-        <td>${escapePrintHtml((o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 90))}</td>
-        <td class="num"><strong>${fmt(Math.max(0, Number(o.total_usd || 0) - Number(o.paid_usd || 0)))}</strong></td>
-      </tr>`,
-    )
+        <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(o.created_at, false) || String(o.created_at || "").slice(0, 10))}</td>
+        <td style="font-family:ui-monospace,monospace;font-size:10px;white-space:nowrap">${escapePrintHtml(o.id)}</td>
+        <td>${escapePrintHtml((o.items || []).map((it) => khName(it.name)).filter(Boolean).join(", ").slice(0, 110))}</td>
+        <td class="num">${fmt(orig)}</td>
+        <td class="num" style="color:#047857">${paid > 0.009 ? fmt(paid) : "—"}</td>
+        <td class="num"><strong>${fmt(rem)}</strong></td>
+      </tr>`;
+    })
     .join("");
 
-  const html = `
-    <div class="doc">
-      <div style="text-align:center;margin-bottom:12px">
-        <div style="font-size:13.5px;font-weight:800">ព្រះរាជាណាចក្រកម្ពុជា</div>
-        <div style="font-size:11.5px;font-weight:700;margin-bottom:8px">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
-        <div style="font-size:16px;font-weight:800;border-top:2px solid #0f172a;border-bottom:2px solid #0f172a;padding:6px 0;margin:4px 0">
-          លិខិតទទួលស្គាល់បំណុលទិញគ្រឿងសំណង់
-        </div>
-        <div class="sub">${escapePrintHtml(info.nameKm)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
-      </div>
+  const interestClauseText = intRule
+    ? `ភាគីទាំងពីរបានព្រមព្រៀងគិតការប្រាក់តាមអត្រា <strong>${escapePrintHtml(intRule)}</strong>${
+        graceDays > 0
+          ? ` ដោយអនុគ្រោះ <strong>${graceDays} ថ្ងៃដំបូងគ្មានការប្រាក់</strong> គិតចាប់ពីថ្ងៃទិញជំពាក់ដំបូង`
+          : ""
+      }។ គិតត្រឹមថ្ងៃធ្វើលិខិតនេះ ការប្រាក់កើតឡើងមានចំនួន <strong>${fmt(accruedInterestUsd)}</strong>។`
+    : `បំណុលនេះត្រូវបានអនុគ្រោះ<strong>គ្មានការប្រាក់ (០%)</strong> ក្នុងរយៈពេលសន្យាទូទាត់។ ប្រសិនបើហួសកាលកំណត់ដោយគ្មានការជូនដំណឹង កូនបំណុលយល់ព្រមទូទាត់តាមការព្រមព្រៀងជាក់ស្តែងជាមួយម្ចាស់ដេប៉ូ។`;
 
-      <div style="font-size:11.5px;line-height:1.75;margin-bottom:10px">
-        <p style="margin:4px 0">
-          ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ <strong>${escapePrintHtml(account.name)}</strong>
-          លេខទូរស័ព្ទ <strong>${escapePrintHtml(account.phone || "................................")}</strong>
-          អាសយដ្ឋាន <strong>${escapePrintHtml(account.siteLocation || "................................................................")}</strong>
-        </p>
-        <p style="margin:4px 0">
-          សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្តថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់ពី <strong>${escapePrintHtml(info.nameKm)}</strong>
-          (${escapePrintHtml(info.address)} • ទូរស័ព្ទ ${escapePrintHtml(info.phone)}) នូវទឹកប្រាក់នៅជំពាក់សរុបចំនួន៖
-        </p>
-        <div style="margin:8px 0;padding:10px 12px;border:1.5px solid #0f172a;border-radius:6px;background:#f8fafc;text-align:center">
-          <div style="font-size:15px;font-weight:800;color:#b91c1c">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
+  const agreementCss = `
+    .legal-page {
+      width: 210mm;
+      min-height: 297mm;
+      margin: 0 auto;
+      padding: 13mm 16mm 14mm;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: "Battambang", "Noto Serif Khmer", "Kantumruy Pro", serif;
+      font-size: 12px;
+      line-height: 1.82;
+    }
+    .legal-border {
+      border: 1px solid #cbd5e1;
+      outline: 2px solid #0f172a;
+      outline-offset: 3px;
+      padding: 11mm 12mm 12mm;
+      min-height: 268mm;
+      display: flex;
+      flex-direction: column;
+    }
+    .moul {
+      font-family: "Moul", "Khmer OS Muol Light", "Battambang", serif;
+      font-weight: 400;
+    }
+    .kingdom-head {
+      text-align: center;
+      margin-bottom: 10px;
+    }
+    .kingdom-main {
+      font-size: 15px;
+      letter-spacing: 0.02em;
+      color: #0f172a;
+    }
+    .kingdom-motto {
+      font-size: 12.5px;
+      margin-top: 2px;
+      color: #1e293b;
+    }
+    .tact-ornament {
+      font-size: 11px;
+      letter-spacing: 4px;
+      color: #475569;
+      margin: 4px 0 8px;
+    }
+    .title-band {
+      border-top: 2px double #0f172a;
+      border-bottom: 2px double #0f172a;
+      padding: 7px 0 6px;
+      margin: 4px 0 6px;
+      text-align: center;
+    }
+    .title-band .moul {
+      font-size: 15.5px;
+      color: #0f172a;
+    }
+    .ref-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10.5px;
+      color: #475569;
+      margin-bottom: 10px;
+      font-family: "Kantumruy Pro", "Battambang", sans-serif;
+    }
+    .party-box {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #f8fafc;
+      padding: 9px 12px;
+      margin-bottom: 10px;
+      font-size: 11.8px;
+      line-height: 1.75;
+    }
+    .party-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 16px;
+    }
+    .amount-card {
+      margin: 10px 0 12px;
+      padding: 11px 14px;
+      border: 1.8px solid #0f172a;
+      border-radius: 8px;
+      background: #f8fafc;
+      text-align: center;
+    }
+    .amount-main {
+      font-family: "Kantumruy Pro", system-ui, sans-serif;
+      font-size: 18px;
+      font-weight: 800;
+      color: #991b1b;
+      letter-spacing: 0.01em;
+    }
+    .amount-breakdown {
+      margin-top: 4px;
+      font-size: 11px;
+      color: #334155;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 4px 14px;
+    }
+    .legal-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 6px 0 12px;
+      font-size: 10.8px;
+      line-height: 1.45;
+      font-family: "Kantumruy Pro", "Battambang", sans-serif;
+    }
+    .legal-table th, .legal-table td {
+      border: 1px solid #64748b;
+      padding: 5px 6px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .legal-table th {
+      background: #f1f5f9;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .legal-table tfoot td {
+      background: #f8fafc;
+      font-weight: 800;
+    }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .center { text-align: center; }
+    .clauses {
+      margin: 8px 0 12px;
+      font-size: 11.6px;
+      line-height: 1.78;
+    }
+    .clause-item {
+      margin: 4px 0;
+      text-align: justify;
+    }
+    .clause-head {
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .date-line {
+      text-align: right;
+      margin-top: auto;
+      padding-top: 10px;
+      font-size: 11.5px;
+      font-style: italic;
+      color: #1e293b;
+    }
+    .thumb-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-top: 12px;
+      text-align: center;
+      font-size: 11px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .thumb-title {
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 6px;
+    }
+    .thumb-box {
+      width: 74px;
+      height: 82px;
+      border: 1.2px dashed #475569;
+      border-radius: 6px;
+      margin: 0 auto 7px;
+      background: #ffffff;
+    }
+    .thumb-name {
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .thumb-sub {
+      font-size: 10px;
+      color: #64748b;
+    }
+    @media screen and (max-width: 820px) {
+      .legal-page { width: 100%; min-height: auto; padding: 12px; }
+      .legal-border { min-height: auto; padding: 14px; }
+      .party-grid { grid-template-columns: 1fr; }
+    }
+  `;
+
+  const html = `
+    <div class="legal-page">
+      <div class="legal-border">
+        <div class="kingdom-head">
+          <div class="moul kingdom-main">ព្រះរាជាណាចក្រកម្ពុជា</div>
+          <div class="moul kingdom-motto">ជាតិ សាសនា ព្រះមហាក្សត្រ</div>
+          <div class="tact-ornament">❖ ━━━━━━ ❖</div>
+          <div class="title-band">
+            <div class="moul">លិខិតទទួលស្គាល់បំណុល និងកិច្ចសន្យាសងប្រាក់</div>
+          </div>
+        </div>
+
+        <div class="ref-strip">
+          <span><strong>ម្ចាស់បំណុល៖</strong> ${escapePrintHtml(info.nameKm)} • ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</span>
+          <span style="font-family:ui-monospace,monospace">លេខយោង៖ ${escapePrintHtml(agreementRef)}</span>
+        </div>
+
+        <div class="party-box">
+          <div class="party-grid">
+            <div><strong>កូនបំណុល (អ្នកទិញជំពាក់)៖</strong> ${escapePrintHtml(account.name)}</div>
+            <div><strong>លេខអត្តសញ្ញាណប័ណ្ណ៖</strong> ${escapePrintHtml(nationalId || "........................................")}</div>
+            <div><strong>លេខទូរស័ព្ទ៖</strong> ${escapePrintHtml(account.phone || "........................................")}</div>
+            <div><strong>កាលបរិច្ឆេទជំពាក់ដំបូង៖</strong> ${escapePrintHtml(startDateKh)}</div>
+          </div>
+          <div style="margin-top:4px">
+            <strong>អាសយដ្ឋានបច្ចុប្បន្ន៖</strong> ${escapePrintHtml(account.siteLocation || "ភូមិ........................ ឃុំ........................ ស្រុក........................ ខេត្តព្រៃវែង")}
+          </div>
           ${
-            hasInterest
-              ? `<div style="font-size:10.5px;color:#475569;margin-top:3px">
-                   រួមមាន៖ ប្រាក់ដើមនៅជំពាក់ <strong>${fmt(principalUsd)}</strong> + ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""} <strong>+${fmt(accruedInterestUsd)}</strong>
+            account.guarantorName
+              ? `<div style="margin-top:4px;border-top:1px dashed #cbd5e1;padding-top:4px">
+                   <strong>អ្នកធានារួមគ្នា៖</strong> ${escapePrintHtml(account.guarantorName)}
+                   ${account.guarantorPhone ? ` • <strong>ទូរស័ព្ទ៖</strong> ${escapePrintHtml(account.guarantorPhone)}` : ""}
                  </div>`
               : ""
           }
         </div>
-        <p style="margin:4px 0">
-          ខ្ញុំបាទ / នាងខ្ញុំ សូមសន្យាថានឹងទូទាត់ប្រាក់ជំពាក់ខាងលើជូនម្ចាស់ដេប៉ូគ្រប់ចំនួនវិញត្រឹមថ្ងៃទី
-          <strong>${escapePrintHtml(account.nextDueDate || "........ / ........ / 20........")}</strong>
-          ${account.repaymentNote ? ` (${escapePrintHtml(account.repaymentNote)})` : ""}។
-          ${
-            account.guarantorName
-              ? ` ដោយមានអ្នកធានាឈ្មោះ <strong>${escapePrintHtml(account.guarantorName)}</strong> (${escapePrintHtml(account.guarantorPhone || "—")}) ទទួលខុសត្រូវរួមគ្នា។`
-              : ""
-          }
-          ដើម្បីជាសក្ខីភាព ខ្ញុំបាទ/នាងខ្ញុំ សូមផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាងចំពោះមុខច្បាប់។
-        </p>
-      </div>
 
-      ${
-        unpaidRows
-          ? `<div style="font-size:11px;font-weight:800;margin-bottom:4px">បញ្ជីវិក្កយបត្រ / បំណុលដែលនៅជំពាក់៖</div>
-             <table>
-               <thead><tr><th class="center">ល.រ</th><th>កាលបរិច្ឆេទ</th><th>លេខកូដ</th><th>បរិយាយសម្ភារៈ</th><th class="num">នៅខ្វះ</th></tr></thead>
-               <tbody>${unpaidRows}</tbody>
-             </table>`
-          : ""
-      }
-
-      <div style="text-align:right;margin-top:12px;font-size:11px">
-        ធ្វើនៅខេត្តព្រៃវែង ${escapePrintHtml(todayKh)}
-      </div>
-
-      <div class="sigs" style="margin-top:14px">
-        <div>
-          <div style="font-weight:700;margin-bottom:4px">ស្នាមមេដៃស្តាំ កូនបំណុល</div>
-          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
-          <div>${escapePrintHtml(account.name)}</div>
+        <div class="amount-card">
+          <div style="font-size:11px;font-weight:700;color:#475569;margin-bottom:2px">
+            ទឹកប្រាក់នៅជំពាក់សរុបត្រូវទូទាត់សងជូន ${escapePrintHtml(info.nameKm)}
+          </div>
+          <div class="amount-main">${fmt(bal)}  (ស្មើនឹង ${fmtKHR(bal, rate)})</div>
+          <div class="amount-breakdown">
+            <span>ប្រាក់ដើមនៅជំពាក់៖ <strong>${fmt(principalUsd)}</strong></span>
+            ${
+              hasInterest
+                ? `<span>• ការប្រាក់កើតឡើង${intRule ? ` (${escapePrintHtml(intRule)})` : ""}៖ <strong style="color:#b45309">+${fmt(accruedInterestUsd)}</strong></span>`
+                : `<span>• ការប្រាក់៖ <strong>${intRule ? escapePrintHtml(intRule) : "0% (គ្មានការប្រាក់)"}</strong></span>`
+            }
+            ${graceDays > 0 ? `<span>• អនុគ្រោះគ្មានការប្រាក់៖ <strong>${graceDays} ថ្ងៃដំបូង</strong></span>` : ""}
+            <span>• កំណត់ត្រូវសង៖ <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (${escapePrintHtml(creditTermLabel)})` : ""}</span>
+          </div>
         </div>
-        <div>
-          <div style="font-weight:700;margin-bottom:4px">ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី</div>
-          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
-          <div>${escapePrintHtml(account.guarantorName || "........................")}</div>
+
+        ${
+          unpaidRows
+            ? `<div style="font-size:11.5px;font-weight:700;margin-bottom:2px">តារាងបញ្ជីវិក្កយបត្រ / បំណុលលម្អិតដែលនៅជំពាក់៖</div>
+               <table class="legal-table">
+                 <thead>
+                   <tr>
+                     <th class="center" style="width:26px">ល.រ</th>
+                     <th>កាលបរិច្ឆេទ</th>
+                     <th>លេខកូដ</th>
+                     <th>បរិយាយសម្ភារៈ</th>
+                     <th class="num">ដើម ($)</th>
+                     <th class="num">បានសង</th>
+                     <th class="num">នៅខ្វះ ($)</th>
+                   </tr>
+                 </thead>
+                 <tbody>${unpaidRows}</tbody>
+                 <tfoot>
+                   <tr>
+                     <td colspan="4" class="num">សរុបបំណុលប្រាក់ដើម</td>
+                     <td class="num">${fmt(totalOrigRow)}</td>
+                     <td class="num" style="color:#047857">${fmt(totalPaidRow)}</td>
+                     <td class="num" style="color:#991b1b">${fmt(principalUsd)}</td>
+                   </tr>
+                 </tfoot>
+               </table>`
+            : ""
+        }
+
+        <div class="clauses">
+          <div class="clause-item">
+            <span class="clause-head">ប្រការ ១ (ការទទួលស្គាល់បំណុល)៖</span>
+            ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ <strong>${escapePrintHtml(account.name)}</strong> សូមទទួលស្គាល់ដោយស្ម័គ្រចិត្ត និងគ្មានការបង្ខិតបង្ខំថា ពិតជាបានទិញជំពាក់សម្ភារៈសំណង់/កសិកម្មពី <strong>${escapePrintHtml(info.nameKm)}</strong> (${escapePrintHtml(info.address)}) នូវទឹកប្រាក់សរុបចំនួន <strong>${fmt(bal)} (${fmtKHR(bal, rate)})</strong> ពិតប្រាកដមែន។
+          </div>
+          <div class="clause-item">
+            <span class="clause-head">ប្រការ ២ (កាលកំណត់ និងវិធីទូទាត់សង)៖</span>
+            កូនបំណុលសន្យាទូទាត់សងប្រាក់ជំពាក់ខាងលើជូនម្ចាស់ដេប៉ូគ្រប់ចំនួនវិញយ៉ាងយូរត្រឹម <strong>${escapePrintHtml(dueDateKh)}</strong>${creditTermLabel ? ` (រយៈពេល៖ <strong>${escapePrintHtml(creditTermLabel)}</strong>)` : ""}${account.repaymentNote ? ` — លក្ខខណ្ឌ៖ <strong>${escapePrintHtml(account.repaymentNote)}</strong>` : ""}។ រាល់ការបង់សងជាដំណាក់កាល ម្ចាស់ដេប៉ូនឹងកាត់សងបំណុលចាស់មុនតាមលំដាប់ (FIFO) និងចេញបង្កាន់ដៃទទួលប្រាក់ជាផ្លូវការ។
+          </div>
+          <div class="clause-item">
+            <span class="clause-head">ប្រការ ៣ (លក្ខខណ្ឌការប្រាក់ និងថ្ងៃអនុគ្រោះ)៖</span>
+            ${interestClauseText}
+          </div>
+          <div class="clause-item">
+            <span class="clause-head">ប្រការ ៤ (ការទទួលខុសត្រូវ និងសុពលភាពច្បាប់)៖</span>
+            ${
+              account.guarantorName
+                ? `អ្នកធានាឈ្មោះ <strong>${escapePrintHtml(account.guarantorName)}</strong> យល់ព្រមទទួលខុសត្រូវរួមគ្នាក្នុងការធានាទូទាត់បំណុលខាងលើ។ `
+                : ""
+            }ករណីមិនគោរពតាមកិច្ចសន្យា ភាគីកូនបំណុលសូមទទួលខុសត្រូវទាំងស្រុងចំពោះមុខច្បាប់នៃព្រះរាជាណាចក្រកម្ពុជា។ លិខិតនេះធ្វើឡើងជា ០២ ច្បាប់មានតម្លៃស្មើគ្នា និងផ្តិតស្នាមមេដៃស្តាំខាងក្រោមទុកជាភស្តុតាង។
+          </div>
         </div>
-        <div>
-          <div style="font-weight:700;margin-bottom:4px">ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)</div>
-          <div style="width:70px;height:78px;border:1px dashed #64748b;margin:0 auto 6px;border-radius:6px"></div>
-          <div>${escapePrintHtml(info.nameKm)}</div>
+
+        <div class="date-line">
+          ធ្វើនៅខេត្តព្រៃវែង ${escapePrintHtml(todayKh)}
+        </div>
+
+        <div class="thumb-grid">
+          <div>
+            <div class="thumb-title">ស្នាមមេដៃស្តាំ កូនបំណុល</div>
+            <div class="thumb-box"></div>
+            <div class="thumb-name">${escapePrintHtml(account.name)}</div>
+            ${account.phone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(account.phone)}</div>` : ""}
+          </div>
+          <div>
+            <div class="thumb-title">ស្នាមមេដៃស្តាំ អ្នកធានា / សាក្សី</div>
+            <div class="thumb-box"></div>
+            <div class="thumb-name">${escapePrintHtml(account.guarantorName || "................................")}</div>
+            ${account.guarantorPhone ? `<div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(account.guarantorPhone)}</div>` : ""}
+          </div>
+          <div>
+            <div class="thumb-title">ហត្ថលេខា ម្ចាស់ដេប៉ូ (ម្ចាស់បំណុល)</div>
+            <div class="thumb-box"></div>
+            <div class="thumb-name">${escapePrintHtml(info.nameKm)}</div>
+            <div class="thumb-sub">ទូរស័ព្ទ៖ ${escapePrintHtml(info.phone)}</div>
+          </div>
         </div>
       </div>
     </div>
   `;
 
   printHtmlIsolated({
-    pageCss: "@page { size: A4 portrait; margin: 10mm; }",
-    bodyCss: BASE_DOC_CSS,
+    pageCss: "@page { size: A4 portrait; margin: 0; }",
+    bodyCss: agreementCss,
     html,
     docTitle: `លិខិតទទួលស្គាល់បំណុល-${account.name || ""}`,
   });
@@ -795,16 +1068,16 @@ export async function shareOrDownloadDebtAgreementImage(account, depotSettings =
   // Debtor Information Block
   y += 30;
   ctx.fillStyle = "#0f172a";
-  ctx.font = '600 16.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '600 16px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
-    `ខ្ញុំបាទ / នាងខ្ញុំ ឈ្មោះ៖ ${account.name || "—"}   •   ទូរស័ព្ទ៖ ${account.phone || ".................."}`,
+    `កូនបំណុល៖ ${account.name || "—"}   •   អត្តសញ្ញាណប័ណ្ណ៖ ${account.nationalId || ".................."}   •   ទូរស័ព្ទ៖ ${account.phone || ".................."}`,
     PAD,
     y,
     W - PAD * 2,
   );
   y += 30;
   ctx.fillStyle = "#334155";
-  ctx.font = '500 15.5px "Noto Sans Khmer", system-ui, sans-serif';
+  ctx.font = '500 15px "Battambang", "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(
     `អាសយដ្ឋាន៖ ${account.siteLocation || "................................................................"}`,
     PAD,

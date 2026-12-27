@@ -1104,12 +1104,42 @@ export function extractDepotCreditMeta(order) {
     dueDate: String(meta.dueDate || "").trim(),
     guarantorName: String(meta.guarantorName || "").trim(),
     guarantorPhone: String(meta.guarantorPhone || "").trim(),
+    nationalId: String(meta.nationalId || "").trim().slice(0, 40),
+    gracePeriodDays: Math.max(0, Math.min(365, Math.floor(Number(meta.gracePeriodDays || 0)))),
+    creditTermLabel: String(meta.creditTermLabel || "").trim().slice(0, 60),
     interestMode,
     interestRateMonthly: Math.max(0, Number(meta.interestRateMonthly || 0)),
     interestFixedUsd: Math.max(0, round2(Number(meta.interestFixedUsd || 0))),
     repaymentNote: String(meta.repaymentNote || "").trim(),
     proofPhotos,
   };
+}
+
+export const CAMBODIA_CREDIT_PERIOD_PRESETS = [
+  { id: "30d", days: 30, km: "៣០ ថ្ងៃ", en: "30 Days" },
+  { id: "3m", days: 90, km: "៣ ខែ", en: "3 Months" },
+  { id: "6m", days: 180, km: "៦ ខែ (រដូវស្រូវ)", en: "6 Months" },
+  { id: "1y", days: 365, km: "១ ឆ្នាំ", en: "1 Year" },
+  { id: "2y", days: 730, km: "២ ឆ្នាំ", en: "2 Years" },
+  { id: "3y", days: 1095, km: "៣ ឆ្នាំ", en: "3 Years" },
+  { id: "5y", days: 1825, km: "៥ ឆ្នាំ", en: "5 Years" },
+];
+
+export const CAMBODIA_GRACE_PERIOD_OPTIONS = [
+  { days: 0, km: "គ្មានថ្ងៃអនុគ្រោះ (គិតភ្លាម)", en: "0d (Immediate)" },
+  { days: 30, km: "៣០ ថ្ងៃ (១ ខែដំបូងគ្មានការប្រាក់)", en: "30d Free Grace" },
+  { days: 60, km: "៦០ ថ្ងៃ (២ ខែដំបូងគ្មានការប្រាក់)", en: "60d Free Grace" },
+  { days: 90, km: "៩០ ថ្ងៃ (៣ ខែដំបូងគ្មានការប្រាក់)", en: "90d Free Grace" },
+];
+
+export function computeDueDateFromCreditPeriod(startDateKey = "", days = 30) {
+  const cleanStart = /^\d{4}-\d{2}-\d{2}$/.test(String(startDateKey || "").trim())
+    ? String(startDateKey).trim()
+    : new Date().toISOString().slice(0, 10);
+  const d = new Date(`${cleanStart}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return cleanStart;
+  d.setUTCDate(d.getUTCDate() + Math.max(1, Math.floor(Number(days || 30))));
+  return d.toISOString().slice(0, 10);
 }
 
 export const CREDIT_AGING_BUCKETS = [
@@ -1158,13 +1188,15 @@ export function computeAccruedCreditInterest({
   monthlyRatePct = 0,
   interestMode = "percent",
   interestFixedUsd = 0,
+  gracePeriodDays = 0,
 } = {}) {
   const p = Math.max(0, Number(principalUsd || 0));
   if (p <= 0) return 0;
   if (interestMode === "custom_usd") {
     return round2(Math.max(0, Number(interestFixedUsd || 0)));
   }
-  const d = Math.max(0, Number(daysElapsed || 0));
+  const grace = Math.max(0, Math.floor(Number(gracePeriodDays || 0)));
+  const d = Math.max(0, Number(daysElapsed || 0) - grace);
   if (d <= 0) return 0;
   if (interestMode === "fixed_monthly") {
     const fixedMonthly = Math.max(0, Number(interestFixedUsd || 0));
@@ -1402,6 +1434,9 @@ export function buildDepotCreditBook({
     let nextDueDate = "";
     let guarantorName = "";
     let guarantorPhone = "";
+    let nationalId = "";
+    let gracePeriodDays = 0;
+    let creditTermLabel = "";
     let repaymentNote = "";
     let hasLegacyDebt = false;
     let interestMode = "percent";
@@ -1423,6 +1458,11 @@ export function buildDepotCreditBook({
       if (meta.isLegacyBook) hasLegacyDebt = true;
       if (meta.guarantorName && !guarantorName) guarantorName = meta.guarantorName;
       if (meta.guarantorPhone && !guarantorPhone) guarantorPhone = meta.guarantorPhone;
+      if (meta.nationalId && !nationalId) nationalId = meta.nationalId;
+      if (meta.gracePeriodDays > 0 && gracePeriodDays === 0) {
+        gracePeriodDays = meta.gracePeriodDays;
+      }
+      if (meta.creditTermLabel && !creditTermLabel) creditTermLabel = meta.creditTermLabel;
       if (meta.repaymentNote && !repaymentNote) repaymentNote = meta.repaymentNote;
       if (bal > 0.009) {
         if (meta.interestMode !== "percent" && meta.interestFixedUsd > 0) {
@@ -1462,6 +1502,7 @@ export function buildDepotCreditBook({
                 daysElapsed,
                 monthlyRatePct: meta.interestRateMonthly,
                 interestMode: "percent",
+                gracePeriodDays: meta.gracePeriodDays,
               }),
           );
         }
@@ -1480,6 +1521,7 @@ export function buildDepotCreditBook({
         daysElapsed: oldestUnpaidDays,
         interestMode,
         interestFixedUsd,
+        gracePeriodDays,
       });
     }
     const oldestUnpaidYear = oldestUnpaidDate ? oldestUnpaidDate.slice(0, 4) : "";
@@ -1572,6 +1614,9 @@ export function buildDepotCreditBook({
       isPromiseOverdue,
       guarantorName,
       guarantorPhone,
+      nationalId,
+      gracePeriodDays,
+      creditTermLabel,
       repaymentNote,
       hasLegacyDebt,
       proofPhotos,
@@ -3096,4 +3141,118 @@ export function guessDepotCategoryFromName(rawName = "", fallbackCategory = "Cem
   if (/ការ៉ូ|ថ្មម៉ាប|tile|ceramic|marble/.test(s)) return "Tiles & Flooring";
   if (/ឈើ|ក្ដារ|បន្ទះ|wood|plywood|gypsum/.test(s)) return "Wood & Plywood";
   return fallbackCategory;
+}
+
+// ============================================================================
+// DEPOT AUTO-SAVE CUSTOMER PROFILES & SAVED DELIVERY LOCATION PICKER HELPERS
+// ============================================================================
+
+const GENERIC_WALKIN_NAMES = new Set([
+  "អតិថិជនទូទៅ",
+  "អតិថិជនកក់តាមទូរស័ព្ទ",
+  "អតិថិជនជំពាក់",
+  "walk-in",
+  "walk in",
+  "walk-in customer",
+  "general customer",
+  "customer",
+  "guest",
+  "cash",
+  "pos",
+]);
+
+export function isGenericWalkInCustomerName(name = "") {
+  const clean = String(name || "").trim().toLowerCase();
+  if (!clean || clean.length < 2) return true;
+  return GENERIC_WALKIN_NAMES.has(clean);
+}
+
+/**
+ * Deduplicates Depot customers cleanly by ID, normalized phone (>=7 digits), or exact name
+ * so bookings, POS sales, invoices & credit entries auto-save customers without duplicates.
+ */
+export function findMatchingDepotCustomer(
+  customers = [],
+  { customerId = null, name = "", phone = "" } = {},
+) {
+  const list = Array.isArray(customers) ? customers : [];
+  if (customerId) {
+    const byId = list.find((c) => Number(c?.id) === Number(customerId));
+    if (byId) return byId;
+  }
+
+  const normPhone = (p) => String(p || "").replace(/\D/g, "");
+  const targetPhone = normPhone(phone);
+  if (targetPhone.length >= 7) {
+    const byPhone = list.find((c) => {
+      const cp = normPhone(c?.phone);
+      return cp.length >= 7 && cp === targetPhone;
+    });
+    if (byPhone) return byPhone;
+  }
+
+  const targetName = String(name || "").trim().toLowerCase();
+  if (targetName && !isGenericWalkInCustomerName(targetName)) {
+    const byName = list.find((c) => {
+      if (String(c?.name || "").trim().toLowerCase() !== targetName) return false;
+      const cp = normPhone(c?.phone);
+      // Only treat as different person if BOTH have distinct 7+ digit phone numbers
+      if (targetPhone.length >= 7 && cp.length >= 7 && cp !== targetPhone) {
+        return false;
+      }
+      return true;
+    });
+    if (byName) return byName;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts a deduplicated list of saved customer & recent delivery addresses for 1-tap selection
+ * inside Phone Bookings and Sales Invoices (filters out generic self-pickup strings).
+ */
+export function extractRecentSavedLocations(customers = [], orders = [], limit = 8) {
+  const seenAddr = new Set();
+  const results = [];
+  const isRealAddr = (loc) => {
+    const s = String(loc || "").trim();
+    if (!s || s.length < 3) return false;
+    if (s === "មកយកនៅដេប៉ូផ្ទាល់" || /^self.?pick/i.test(s)) return false;
+    return true;
+  };
+
+  for (const c of customers || []) {
+    if (!isRealAddr(c?.site_location)) continue;
+    const addr = String(c.site_location).trim();
+    const key = addr.toLowerCase();
+    if (seenAddr.has(key)) continue;
+    seenAddr.add(key);
+    results.push({
+      address: addr,
+      customerId: c.id || null,
+      customerName: String(c.name || "").trim(),
+      customerPhone: String(c.phone || "").trim(),
+      source: "customer",
+    });
+    if (results.length >= limit) return results;
+  }
+
+  for (const o of orders || []) {
+    if (!isRealAddr(o?.site_location)) continue;
+    const addr = String(o.site_location).trim();
+    const key = addr.toLowerCase();
+    if (seenAddr.has(key)) continue;
+    seenAddr.add(key);
+    results.push({
+      address: addr,
+      customerId: o.customer_id || null,
+      customerName: String(o.customer_name || "").trim(),
+      customerPhone: String(o.customer_phone || "").trim(),
+      source: "recent",
+    });
+    if (results.length >= limit) return results;
+  }
+
+  return results;
 }

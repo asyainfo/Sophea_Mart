@@ -4,20 +4,15 @@
 //   1. Vercel Cron / Scheduled webhook: Authorization: Bearer <CRON_SECRET>
 //   2. Authenticated Staff (admin/cashier) session JWT
 
-const crypto = require("crypto");
-
-const cleanEnvVar = (val) =>
-  (val || "")
-    .toString()
-    .trim()
-    .replace(/^["']|["']$/g, "");
-
-function safeTimingEqual(a, b) {
-  const bufA = Buffer.from(String(a || ""), "utf8");
-  const bufB = Buffer.from(String(b || ""), "utf8");
-  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
+const {
+  cleanEnvVar,
+  safeTimingEqual,
+  applySecurityHeaders,
+  getClientIp,
+  isAllowedRequestOrigin,
+  checkRateLimit,
+  verifyStaffJwt,
+} = require("./_security");
 
 function parseBookingMetaJson(notesStr = "") {
   const str = String(notesStr || "");
@@ -80,33 +75,12 @@ async function authorizeRequest(req, supabaseUrl, supabaseAnonKey) {
     return { ok: true, mode: "cron", apiKey: serviceKey, bearer: serviceKey };
   }
 
-  // Fallback to Supabase Staff JWT verification
-  const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-  });
-  if (!userRes.ok) {
-    return { ok: false, status: 401, error: "Unauthorized session" };
+  // Fallback to hardened Supabase Staff JWT verification
+  const staffAuth = await verifyStaffJwt(authHeader);
+  if (!staffAuth.ok) {
+    return staffAuth;
   }
-  const userData = await userRes.json();
-  if (!userData?.id) {
-    return { ok: false, status: 401, error: "Invalid user session" };
-  }
-
-  const profileRes = await fetch(
-    `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role`,
-    {
-      headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
-    },
-  );
-  const rows = profileRes.ok ? await profileRes.json() : [];
-  const role = rows?.[0]?.role;
-  if (role !== "admin" && role !== "cashier") {
-    return { ok: false, status: 403, error: "Forbidden: Staff role required" };
-  }
-
-  return { ok: true, mode: "staff", apiKey: supabaseAnonKey, bearer: token };
+  return { ok: true, mode: "staff", apiKey: supabaseAnonKey, bearer: staffAuth.token };
 }
 
 async function fetchSummaryFromSupabase({ supabaseUrl, apiKey, bearer, dateKey }) {
@@ -362,11 +336,24 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
 }
 
 async function handler(req, res) {
-  res.setHeader("Cache-Control", "no-store");
+  applySecurityHeaders(res);
 
   if (req.method !== "GET" && req.method !== "POST") {
     res.setHeader("Allow", ["GET", "POST"]);
     return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  if (!isAllowedRequestOrigin(req)) {
+    return res.status(403).json({ error: "Forbidden request origin" });
+  }
+
+  const rl = checkRateLimit(`daily-report:${getClientIp(req)}`, {
+    maxRequests: 15,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    return res.status(429).json({ error: "Too many report requests. Please wait." });
   }
 
   const supabaseUrl = cleanEnvVar(

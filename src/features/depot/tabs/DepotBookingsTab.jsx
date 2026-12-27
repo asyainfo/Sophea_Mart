@@ -48,6 +48,7 @@ import {
   createCustomDepotLineItem,
   DEPOT_BOOKING_TIME_SLOTS,
   extractDepotBookingMeta,
+  extractRecentSavedLocations,
   formatDepotDisplayName,
   formatDepotQtyWithUnit,
   formatDepotUnitLabel,
@@ -185,6 +186,11 @@ export default function DepotBookingsTab({
   const savedDrivers = useMemo(
     () => (Array.isArray(depotSettings?.drivers) ? depotSettings.drivers : []),
     [depotSettings],
+  );
+
+  const savedLocations = useMemo(
+    () => extractRecentSavedLocations(customers, orders, 8),
+    [customers, orders],
   );
 
   const builderCategories = useMemo(() => {
@@ -557,6 +563,7 @@ export default function DepotBookingsTab({
         customer_phone: customerPhone.trim(),
         fulfillment,
         site_location: fulfillment === "delivery" ? siteLocation.trim() : "",
+        customer_location: siteLocation.trim(),
         scheduled_date: scheduledDate || todayKey,
         scheduled_time: scheduledTime.trim(),
         time_slot: timeSlot,
@@ -1810,9 +1817,14 @@ export default function DepotBookingsTab({
           {/* Section 1: Customer Who Called */}
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wide">
-                1. {isKm ? "ព័ត៌មានអតិថិជនខលកក់" : "Caller / Customer Info"}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wide">
+                  1. {isKm ? "ព័ត៌មានអតិថិជនខលកក់" : "Caller / Customer Info"}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                  {isKm ? "រក្សាទុកអតិថិជនស្វ័យប្រវត្តិ" : "Auto-Save Customer"}
+                </span>
+              </div>
               <div className="inline-flex rounded-xl bg-slate-200/80 dark:bg-slate-800 p-0.5 text-[11px] font-bold">
                 <button
                   type="button"
@@ -1989,11 +2001,54 @@ export default function DepotBookingsTab({
               </div>
             </div>
 
-            {/* Prey Veng Delivery Address Picker + Driver Selector (only when Delivery) */}
+            {/* Prey Veng Delivery Address Picker + Saved Locations + Driver Selector (only when Delivery) */}
             {fulfillment === "delivery" && (
               <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                {savedLocations.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                      <FiMapPin size={11} className="text-amber-600 dark:text-amber-400" />
+                      {isKm
+                        ? "ជ្រើសទីតាំងអតិថិជនដែលធ្លាប់រក្សាទុក (១ ចុច)៖"
+                        : "Quick Select Saved Customer Locations (1-Tap):"}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {savedLocations.map((loc, idx) => {
+                        const isActiveLoc = siteLocation.trim() === loc.address;
+                        return (
+                          <button
+                            key={`${loc.address}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              setSiteLocation(loc.address);
+                              applyAutoZoneFee({ addressText: loc.address });
+                              if (!customerName.trim() && loc.customerName) {
+                                setCustomerName(loc.customerName);
+                              }
+                              if (!customerPhone.trim() && loc.customerPhone) {
+                                setCustomerPhone(loc.customerPhone);
+                              }
+                              if (!selectedCustomerId && loc.customerId) {
+                                setSelectedCustomerId(String(loc.customerId));
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer max-w-full truncate ${
+                              isActiveLoc
+                                ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                                : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500"
+                            }`}
+                            title={loc.address}
+                          >
+                            {loc.customerName ? `${loc.customerName}: ` : ""}
+                            {loc.address.length > 44 ? `${loc.address.slice(0, 44)}…` : loc.address}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <CambodiaLocationPicker
-                  compact
                   defaultProvinceId="prey_veng"
                   value={siteLocation}
                   onChange={(val) => setSiteLocation(val)}
@@ -2018,7 +2073,7 @@ export default function DepotBookingsTab({
                       applyAutoZoneFee({ addressText: formatted });
                     }
                   }}
-                  label={isKm ? "ទីតាំងដឹកជញ្ជូន (ភូមិ/ឃុំ/ស្រុក/ខេត្ត)" : "Delivery Address"}
+                  label={isKm ? "ជ្រើសទីតាំងដឹកជញ្ជូន (ខេត្ត / ស្រុក / ឃុំ / ភូមិ)" : "Select Delivery Location (Province / District / Commune / Village)"}
                 />
                 {matchedZoneBadge && (
                   <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
