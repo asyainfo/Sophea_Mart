@@ -31,6 +31,7 @@ import {
 } from "../utils/printer/creditBook";
 import { formatKhmerDateTime } from "../utils/printer/common";
 import { depotApi } from "../services/depotApi";
+import { round2 } from "../utils/depot";
 import { clampPrintFontScale, normalizeDepotSettings } from "../utils/depotSettings";
 import { fmt, fmtKHR } from "../../../shared/utils/currency";
 
@@ -47,6 +48,7 @@ export default function DepotDebtAgreementModal({
   depotSettings = null,
   actorEmail = "",
   onSettingsUpdated,
+  onPaymentRecorded,
   triggerToast,
 }) {
   const { i18n } = useTranslation();
@@ -62,6 +64,10 @@ export default function DepotDebtAgreementModal({
   const [accruedInterestInput, setAccruedInterestInput] = useState("0");
   const [interestWaiverInput, setInterestWaiverInput] = useState("0");
   const [thisPaymentInput, setThisPaymentInput] = useState("0");
+  const [paymentAlreadyRecorded, setPaymentAlreadyRecorded] = useState(true);
+  const [settlementAllocMode, setSettlementAllocMode] = useState("interest_first");
+  const [settlementPayMethod, setSettlementPayMethod] = useState("cash");
+  const [recordingPayment, setRecordingPayment] = useState(false);
 
   // Shared official legal fields
   const [docTitle, setDocTitle] = useState(TITLE_AGREEMENT);
@@ -71,15 +77,18 @@ export default function DepotDebtAgreementModal({
   const [dueDateText, setDueDateText] = useState("");
   const [placeDateLine, setPlaceDateLine] = useState("");
   const [rules, setRules] = useState([]);
+  const [rulesManuallyEdited, setRulesManuallyEdited] = useState(false);
   const [fontScale, setFontScale] = useState(() =>
     clampPrintFontScale(depotSettings?.print_font_scale, 1.0),
   );
   const [savingDefault, setSavingDefault] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
 
+  const accountKey = account?.accountKey || "";
+
   useEffect(() => {
     if (!open || !account) return;
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" });
     const settleIso =
       String(initialSettlementContext?.settlementDateIso || "").slice(0, 10) || todayIso;
     const origMeta = resolveAccountOriginalPurchaseDate(account, settleIso);
@@ -94,14 +103,16 @@ export default function DepotDebtAgreementModal({
       Number(account.accruedInterestUsd || 0) <= 0.009;
     const nextSettleType = autoFull ? "full" : "partial";
     const defaultAccrued = String(Number(account.accruedInterestUsd || 0));
+    const latestRecordedPay = Number(
+      (account.accountPayments || [])
+        .filter((p) => Number(p?.amount_usd || 0) > 0)
+        .slice(-1)[0]?.amount_usd || 0,
+    );
+    const openedFromReceipt = Boolean(initialSettlementContext?.paymentAlreadyRecorded);
     const latestPay =
       initialSettlementContext?.thisPaymentUsd !== undefined
         ? Number(initialSettlementContext.thisPaymentUsd || 0)
-        : Number(
-            (account.accountPayments || [])
-              .filter((p) => Number(p?.amount_usd || 0) > 0)
-              .slice(-1)[0]?.amount_usd || 0,
-          );
+        : latestRecordedPay;
     const initAmountMode = "no_total_no_interest";
     const initWitness = String(account.guarantorName || "").trim();
 
@@ -112,13 +123,17 @@ export default function DepotDebtAgreementModal({
     setSettlementDateIso(settleIso);
     setAccruedInterestInput(defaultAccrued);
     setInterestWaiverInput("0");
-    setThisPaymentInput(latestPay > 0 ? String(latestPay) : "0");
+    setThisPaymentInput(latestPay > 0 ? String(latestPay) : "");
+    setPaymentAlreadyRecorded(openedFromReceipt || latestRecordedPay > 0);
+    setSettlementAllocMode(Number(account.accruedInterestUsd || 0) > 0.009 ? "interest_first" : "principal_first");
+    setSettlementPayMethod("cash");
     setNationalId(String(account.nationalId || "").trim());
     setGuarantorName(initWitness);
     setGuarantorPhone(String(account.guarantorPhone || "").trim());
     setDueDateText(defaultDue);
     setPlaceDateLine(`ធ្វើនៅខេត្តព្រៃវែង ${todayKh}`);
     setFontScale(clampPrintFontScale(depotSettings?.print_font_scale, 1.0));
+    setRulesManuallyEdited(false);
 
     if (nextMode === "settlement") {
       setDocTitle(autoFull ? TITLE_SETTLEMENT_FULL : TITLE_SETTLEMENT_PARTIAL);
@@ -130,6 +145,8 @@ export default function DepotDebtAgreementModal({
           accruedInterestUsd: Number(defaultAccrued || 0),
           interestWaiverUsd: 0,
           thisPaymentUsd: latestPay,
+          paymentAlreadyRecorded: openedFromReceipt || latestRecordedPay > 0,
+          allocationMode: Number(account.accruedInterestUsd || 0) > 0.009 ? "interest_first" : "principal_first",
           dueDateText: defaultDue,
           guarantorName: initWitness,
         }),
@@ -144,7 +161,9 @@ export default function DepotDebtAgreementModal({
         }),
       );
     }
-  }, [open, account, initialDocMode, initialSettlementContext, depotSettings]);
+    // Re-initialize only when modal opens or switches to a different debtor/mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, accountKey, initialDocMode, initialSettlementContext]);
 
   const liveSettlementSnap = useMemo(() => {
     if (!account) return null;
@@ -155,6 +174,8 @@ export default function DepotDebtAgreementModal({
       accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
       interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
       thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+      paymentAlreadyRecorded,
+      allocationMode: settlementAllocMode,
     });
   }, [
     account,
@@ -164,6 +185,43 @@ export default function DepotDebtAgreementModal({
     accruedInterestInput,
     interestWaiverInput,
     thisPaymentInput,
+    paymentAlreadyRecorded,
+    settlementAllocMode,
+  ]);
+
+  // Auto-keep Document 2 legal clauses synced in real time while user adjusts payment/interest/waiver
+  useEffect(() => {
+    if (!open || !account || docMode !== "settlement" || rulesManuallyEdited) return;
+    setRules(
+      buildDefaultDebtSettlementRules(account, depotSettings, {
+        settlementType,
+        originalDateIso,
+        settlementDateIso,
+        accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
+        interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
+        thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+        paymentAlreadyRecorded,
+        allocationMode: settlementAllocMode,
+        dueDateText,
+        guarantorName,
+      }),
+    );
+  }, [
+    open,
+    account,
+    depotSettings,
+    docMode,
+    rulesManuallyEdited,
+    settlementType,
+    originalDateIso,
+    settlementDateIso,
+    accruedInterestInput,
+    interestWaiverInput,
+    thisPaymentInput,
+    paymentAlreadyRecorded,
+    settlementAllocMode,
+    dueDateText,
+    guarantorName,
   ]);
 
   const regenerateRulesForMode = (
@@ -172,9 +230,12 @@ export default function DepotDebtAgreementModal({
       nextAmountMode = amountDisplayMode,
       nextSettleType = settlementType,
       useSavedTemplate = true,
+      nextThisPay = thisPaymentInput,
+      nextRecorded = paymentAlreadyRecorded,
     } = {},
   ) => {
     if (!account) return;
+    setRulesManuallyEdited(false);
     if (nextMode === "settlement") {
       setRules(
         buildDefaultDebtSettlementRules(account, depotSettings, {
@@ -183,7 +244,9 @@ export default function DepotDebtAgreementModal({
           settlementDateIso,
           accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
           interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
-          thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+          thisPaymentUsd: Math.max(0, Number(nextThisPay || 0)),
+          paymentAlreadyRecorded: nextRecorded,
+          allocationMode: settlementAllocMode,
           dueDateText,
           guarantorName,
         }),
@@ -221,16 +284,97 @@ export default function DepotDebtAgreementModal({
   const handleSwitchSettlementType = (nextType) => {
     setSettlementType(nextType);
     setDocTitle(nextType === "full" ? TITLE_SETTLEMENT_FULL : TITLE_SETTLEMENT_PARTIAL);
-    regenerateRulesForMode("settlement", { nextSettleType: nextType });
+    let nextPayStr = thisPaymentInput;
+    let nextRec = paymentAlreadyRecorded;
+    if (
+      nextType === "full" &&
+      account &&
+      Number(account.totalPayableWithInterestUsd ?? account.balanceDueUsd ?? 0) > 0.009
+    ) {
+      const netInt = Math.max(
+        0,
+        round2(Number(accruedInterestInput || 0) - Number(interestWaiverInput || 0)),
+      );
+      const fullPay = round2(Number(account.balanceDueUsd || 0) + netInt);
+      nextPayStr = String(fullPay);
+      nextRec = false;
+      setThisPaymentInput(nextPayStr);
+      setPaymentAlreadyRecorded(false);
+    }
+    regenerateRulesForMode("settlement", {
+      nextSettleType: nextType,
+      nextThisPay: nextPayStr,
+      nextRecorded: nextRec,
+    });
+  };
+
+  // 1-Tap Save Draft Payment straight into Supabase Credit Book so DB & printed thumbprint paper match 100%
+  const handleRecordDraftPaymentNow = async () => {
+    if (!account || recordingPayment || !liveSettlementSnap?.isDraftUnrecordedPayment) return;
+    const payAmt = round2(Number(thisPaymentInput || 0));
+    if (payAmt <= 0.009) return;
+    const waiverUsd = Math.max(0, round2(Number(interestWaiverInput || 0)));
+    const netAgreedInt = Math.max(
+      0,
+      round2(Number(accruedInterestInput || 0) - waiverUsd),
+    );
+    const baseRef =
+      settlementType === "full"
+        ? "សងផ្តាច់បំណុល ១០០% (លិខិតផ្តិតមេដៃ)"
+        : "បង់សងបំណុលដំណាក់កាល (លិខិតផ្តិតមេដៃ)";
+    const refWithWaiver =
+      waiverUsd > 0.009
+        ? `${baseRef} [អនុគ្រោះការប្រាក់ -$${waiverUsd.toFixed(2)}]`
+        : baseRef;
+    setRecordingPayment(true);
+    try {
+      const res = await depotApi.recordCreditSettlementWithInterest({
+        unpaidOrders: account.unpaidOrders || [],
+        amountUsd: payAmt,
+        agreedInterestUsd: netAgreedInt,
+        allocationMode: settlementAllocMode,
+        settlementDateKey: settlementDateIso,
+        paymentMethod: settlementPayMethod,
+        referenceNote: refWithWaiver,
+        actorEmail,
+      });
+      if (res.error) {
+        triggerToast?.(res.error.message || "Payment failed", "error");
+        return;
+      }
+      setPaymentAlreadyRecorded(true);
+      setAccruedInterestInput(String(Number(res.nextCarriedInterestUsd || 0)));
+      setInterestWaiverInput("0");
+      if (res.willFullySettle) {
+        setSettlementType("full");
+        setDocTitle(TITLE_SETTLEMENT_FULL);
+      }
+      setRulesManuallyEdited(false);
+      triggerToast?.(
+        res.willFullySettle
+          ? isKm
+            ? `បានកត់ត្រាសងផ្តាច់ ១០០% (${fmt(res.appliedUsd)}) ចូលប្រព័ន្ធរួចរាល់ — អាចបោះពុម្ពលិខិតបិទបំណុលបានភ្លាម!`
+            : `Recorded 100% payoff (${fmt(res.appliedUsd)}) — ready to print clearance doc!`
+          : isKm
+            ? `បានកត់ត្រាសង ${fmt(res.appliedUsd)} (ការប្រាក់ ${fmt(res.interestPaidUsd)} + ដើម ${fmt(res.principalPaidUsd)}) → នៅជំពាក់ ${fmt(res.remainingTotalAfterUsd)}!`
+            : `Recorded ${fmt(res.appliedUsd)} (Int ${fmt(res.interestPaidUsd)} + Prin ${fmt(res.principalPaidUsd)}) → Left ${fmt(res.remainingTotalAfterUsd)}!`,
+        "success",
+      );
+      onPaymentRecorded?.();
+    } finally {
+      setRecordingPayment(false);
+    }
   };
 
   const handleUpdateRule = (idx, field, val) => {
+    setRulesManuallyEdited(true);
     setRules((prev) =>
       prev.map((r, i) => (i === idx ? { ...r, [field]: val } : r)),
     );
   };
 
   const handleAddBlankRule = () => {
+    setRulesManuallyEdited(true);
     setRules((prev) => {
       const nextNum = prev.length + 1;
       return [
@@ -245,6 +389,7 @@ export default function DepotDebtAgreementModal({
   };
 
   const handleAddPresetRule = (preset) => {
+    setRulesManuallyEdited(true);
     setRules((prev) => {
       const nextNum = prev.length + 1;
       return [
@@ -259,10 +404,12 @@ export default function DepotDebtAgreementModal({
   };
 
   const handleRemoveRule = (idx) => {
+    setRulesManuallyEdited(true);
     setRules((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleMoveRule = (idx, dir) => {
+    setRulesManuallyEdited(true);
     setRules((prev) => {
       const target = idx + dir;
       if (target < 0 || target >= prev.length) return prev;
@@ -320,6 +467,8 @@ export default function DepotDebtAgreementModal({
     accruedInterestUsd: Math.max(0, Number(accruedInterestInput || 0)),
     interestWaiverUsd: Math.max(0, Number(interestWaiverInput || 0)),
     thisPaymentUsd: Math.max(0, Number(thisPaymentInput || 0)),
+    paymentAlreadyRecorded,
+    allocationMode: settlementAllocMode,
     docTitle: docTitle.trim(),
     nationalId: nationalId.trim(),
     guarantorName: guarantorName.trim(),
@@ -470,7 +619,7 @@ export default function DepotDebtAgreementModal({
           </div>
         )}
 
-        {/* DOC 2 PANEL: Partial Settlement vs Full Payoff Calculator */}
+        {/* DOC 2 PANEL: Partial Settlement vs Full Payoff Live Calculator + 1-Tap Record to Ledger */}
         {docMode === "settlement" && liveSettlementSnap && (
           <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -570,13 +719,18 @@ export default function DepotDebtAgreementModal({
                   step="any"
                   min="0"
                   value={thisPaymentInput}
-                  onChange={(e) => setThisPaymentInput(e.target.value)}
+                  onChange={(e) => {
+                    setThisPaymentInput(e.target.value);
+                    // When typing a new payment directly here, treat as live draft payment until recorded!
+                    setPaymentAlreadyRecorded(false);
+                  }}
+                  placeholder="0"
                   className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-extrabold tabular-nums"
                 />
               </div>
             </div>
 
-            {/* Live Transparent Settlement Preview */}
+            {/* Live Transparent Settlement Preview (updates immediately when typing Paid Today!) */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 tabular-nums">
               <div>
                 <div className="text-[10px] font-bold text-slate-400">
@@ -585,6 +739,11 @@ export default function DepotDebtAgreementModal({
                 <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
                   {fmt(liveSettlementSnap.originalPrincipalUsd)}
                 </div>
+                {liveSettlementSnap.remainingPrincipalUsd !== liveSettlementSnap.originalPrincipalUsd && (
+                  <div className="text-[9.5px] font-semibold text-slate-400">
+                    {isKm ? "ដើមនៅសល់" : "Left"}: {fmt(liveSettlementSnap.remainingPrincipalUsd)}
+                  </div>
+                )}
               </div>
               <div>
                 <div className="text-[10px] font-bold text-amber-600">
@@ -593,6 +752,12 @@ export default function DepotDebtAgreementModal({
                 <div className="text-xs sm:text-sm font-black text-amber-600">
                   +{fmt(liveSettlementSnap.totalInterestAgreedUsd)}
                 </div>
+                {liveSettlementSnap.unpaidInterestUsd > 0.009 &&
+                  liveSettlementSnap.interestPaidUsd > 0.009 && (
+                    <div className="text-[9.5px] font-semibold text-amber-600/80">
+                      {isKm ? "នៅសល់" : "Left"}: {fmt(liveSettlementSnap.unpaidInterestUsd)}
+                    </div>
+                  )}
               </div>
               <div>
                 <div className="text-[10px] font-bold text-emerald-600">
@@ -601,6 +766,11 @@ export default function DepotDebtAgreementModal({
                 <div className="text-xs sm:text-sm font-black text-emerald-600">
                   -{fmt(liveSettlementSnap.totalPaidAllUsd)}
                 </div>
+                {liveSettlementSnap.isDraftUnrecordedPayment && (
+                  <div className="text-[9.5px] font-bold text-amber-600">
+                    {isKm ? "កំពុងគណនា (មិនទាន់កត់)" : "Draft (not saved yet)"}
+                  </div>
+                )}
               </div>
               <div>
                 <div className="text-[10px] font-bold text-slate-400">
@@ -628,11 +798,54 @@ export default function DepotDebtAgreementModal({
               </div>
             </div>
 
-            {Number(thisPaymentInput || 0) > liveSettlementSnap.totalPaidAllUsd + 0.009 && (
-              <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                {isKm
-                  ? "ចំណាំ៖ សូមចុច «បង់សងប្រាក់» កត់ត្រាការទូទាត់ចូលប្រព័ន្ធជាមុន ដើម្បីឱ្យតួលេខបានសងសរុប និងសមតុល្យនៅសល់កាត់ដោយស្វ័យប្រវត្តិ និងត្រឹមត្រូវ ១០០% ដូចក្នុងសៀវភៅ!"
-                  : "Tip: Record the payment via Pay Debt first so Total Paid and Remaining Balance update automatically to stay 100% synced with your ledger."}
+            {/* 1-Tap Save Draft Payment straight into Credit Book Ledger */}
+            {liveSettlementSnap.isDraftUnrecordedPayment && (account.unpaidOrders || []).length > 0 && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2">
+                <div className="text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                  {isKm
+                    ? `ប្រាក់បង់លើកនេះ ${fmt(liveSettlementSnap.draftAppliedUsd)} (ការប្រាក់ ${fmt(liveSettlementSnap.draftInterestAppliedUsd)} + ប្រាក់ដើម ${fmt(liveSettlementSnap.draftPrincipalAppliedUsd)}) មិនទាន់បានកត់ចូលប្រព័ន្ធទេ — ចុចប៊ូតុងខាងក្រោមដើម្បីកត់ត្រាចូលសៀវភៅភ្លាម!`
+                    : `Draft payment ${fmt(liveSettlementSnap.draftAppliedUsd)} (Int ${fmt(liveSettlementSnap.draftInterestAppliedUsd)} + Prin ${fmt(liveSettlementSnap.draftPrincipalAppliedUsd)}) is previewed live — click below to save into your ledger!`}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      value={settlementAllocMode}
+                      onChange={(e) => setSettlementAllocMode(e.target.value)}
+                      className="px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-base sm:text-[11px] font-bold"
+                    >
+                      <option value="interest_first">
+                        {isKm ? "កាត់ការប្រាក់មុន → ដើម" : "Interest First -> Principal"}
+                      </option>
+                      <option value="principal_first">
+                        {isKm ? "កាត់ប្រាក់ដើមមុន" : "Principal First"}
+                      </option>
+                      <option value="interest_only">
+                        {isKm ? "បង់តែការប្រាក់" : "Interest Only"}
+                      </option>
+                    </select>
+                    <select
+                      value={settlementPayMethod}
+                      onChange={(e) => setSettlementPayMethod(e.target.value)}
+                      className="px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-base sm:text-[11px] font-bold"
+                    >
+                      <option value="cash">{isKm ? "សាច់ប្រាក់" : "Cash"}</option>
+                      <option value="bank">{isKm ? "ABA KHQR" : "ABA KHQR"}</option>
+                    </select>
+                  </div>
+                  <Button
+                    small
+                    variant="success"
+                    type="button"
+                    loading={recordingPayment}
+                    loadingText={isKm ? "កំពុងកត់ត្រា..." : "Saving..."}
+                    onClick={handleRecordDraftPaymentNow}
+                  >
+                    <FiCheckCircle size={13} />{" "}
+                    {isKm
+                      ? `កត់ត្រាការបង់សង ${fmt(liveSettlementSnap.draftAppliedUsd)} ចូលប្រព័ន្ធភ្លាម`
+                      : `Save ${fmt(liveSettlementSnap.draftAppliedUsd)} Payment Now`}
+                  </Button>
+                </div>
               </div>
             )}
 

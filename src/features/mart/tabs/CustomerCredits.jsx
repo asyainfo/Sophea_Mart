@@ -1699,7 +1699,7 @@ export default function CustomerCredits({
                 value={partialAmount}
                 onChange={(e) => setPartialAmount(e.target.value)}
                 placeholder="0.00"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
                 <div className="flex items-center gap-1.5">
@@ -1707,16 +1707,24 @@ export default function CustomerCredits({
                     { label: "25%", val: (paymentTargetMax * 0.25).toFixed(2) },
                     { label: "50%", val: (paymentTargetMax * 0.5).toFixed(2) },
                     { label: "100%", val: paymentTargetMax.toFixed(2) },
-                  ].map((chip) => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      onClick={() => setPartialAmount(chip.val)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
+                  ].map((chip) => {
+                    const isSelected =
+                      enteredPayNum > 0 && Math.abs(enteredPayNum - Number(chip.val)) < 0.02;
+                    return (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => setPartialAmount(chip.val)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition ${
+                          isSelected
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
                 </div>
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   {isKm ? "នៅសល់៖" : "Left:"}{" "}

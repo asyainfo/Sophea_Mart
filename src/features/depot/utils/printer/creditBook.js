@@ -494,11 +494,14 @@ export function formatKhmerCreditReminderText(account, depotSettings = null) {
     ]
       .filter(Boolean)
       .join(" • ");
+  const paidAll = round2(Number(account.totalAllPaidUsd ?? account.totalCreditPaidUsd ?? 0));
+  const intPaid = round2(Number(account.totalInterestPaidUsd || 0));
+  const prinPaid = round2(Number(account.totalCreditPaidUsd || 0));
   const lines = [
     `ជម្រាបសួរ បង/ពូ ${account.name}`,
     `នេះគឺជាសារជូនដំណឹងតារាងសមតុល្យបំណុលពី ${info.nameKm} (${info.phone})៖`,
     `• ទិញជំពាក់សរុប (Debit)៖ ${fmt(account.totalDebitUsd)}`,
-    `• បានទូទាត់សរុប (Credit)៖ ${fmt(account.totalCreditPaidUsd)}`,
+    `• បានទូទាត់សរុប (Credit)៖ ${fmt(paidAll)}${intPaid > 0.009 ? ` (ដើម ${fmt(prinPaid)} + ការប្រាក់ ${fmt(intPaid)})` : ""}`,
     `• នៅជំពាក់ប្រាក់ដើម (Balance)៖ ${fmt(bal)} (${fmtKHR(bal, rate)})`,
     account.accruedInterestUsd > 0.009
       ? `• ការប្រាក់កើតឡើង៖ +${fmt(account.accruedInterestUsd)} (សរុបត្រូវសង៖ ${fmt(totalWithInt)} / ${fmtKHR(totalWithInt, rate)})`
@@ -532,7 +535,7 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
         <td class="center">${i + 1}</td>
         <td style="white-space:nowrap">${escapePrintHtml(formatKhmerDateTime(ev.at, false) || String(ev.at || "").slice(0, 10))}</td>
         <td style="font-family:ui-monospace,monospace;font-size:10px">${escapePrintHtml(ev.refCode || "")}</td>
-        <td>${escapePrintHtml(khName(ev.description || ""))}</td>
+        <td>${escapePrintHtml(khName(ev.description || ""))}${ev.isInterestPayment ? ` <span style="font-size:9.5px;color:#b45309;font-weight:700">[បង់ការប្រាក់]</span>` : ""}</td>
         <td class="num" style="color:${ev.debitUsd > 0 ? "#0f172a" : "#94a3b8"}">${ev.debitUsd > 0 ? fmt(ev.debitUsd) : "—"}</td>
         <td class="num" style="color:${ev.creditUsd > 0 ? "#047857" : "#94a3b8"}">${ev.creditUsd > 0 ? fmt(ev.creditUsd) : "—"}</td>
         <td class="num"><strong>${fmt(ev.runningBalanceUsd)}</strong></td>
@@ -585,7 +588,12 @@ export function printDepotRunningCreditLedger(account, depotSettings = null) {
 
       <div class="totals">
         <div class="t-row"><span>ឥណពន្ធសរុប (ទិញជំពាក់)</span><span>${fmt(account.totalDebitUsd)}</span></div>
-        <div class="t-row" style="color:#047857"><span>ឥណទានសរុប (បានទូទាត់)</span><span>-${fmt(account.totalCreditPaidUsd)}</span></div>
+        <div class="t-row" style="color:#047857"><span>ឥណទានសរុប (បានទូទាត់ទាំងអស់)</span><span>-${fmt(account.totalAllPaidUsd ?? account.totalCreditPaidUsd)}</span></div>
+        ${
+          Number(account.totalInterestPaidUsd || 0) > 0.009
+            ? `<div class="t-row" style="font-size:10.5px;color:#475569"><span>• កាត់ប្រាក់ដើម ${fmt(account.totalCreditPaidUsd)} / កាត់ការប្រាក់ ${fmt(account.totalInterestPaidUsd)}</span><span></span></div>`
+            : ""
+        }
         <div class="t-row"><span>បំណុលប្រាក់ដើមនៅសល់</span><span>${fmt(account.balanceDueUsd)}</span></div>
         ${
           hasInterest
@@ -743,25 +751,27 @@ export function computeDebtSettlementSnapshot(account, opts = {}) {
   const originalPrincipalUsd = round2(
     Math.max(0, Number(opts.originalPrincipalUsd ?? account?.totalDebitUsd ?? account?.balanceDueUsd ?? 0)),
   );
-  const principalPaidUsd = round2(
+  const recordedPrincipalPaidUsd = round2(
     Math.max(0, Number(opts.principalPaidUsd ?? account?.totalCreditPaidUsd ?? 0)),
   );
-  const remainingPrincipalUsd = round2(
+  const baseRemainingPrincipalUsd = round2(
     Math.max(
       0,
-      Number(opts.remainingPrincipalUsd ?? account?.balanceDueUsd ?? Math.max(0, originalPrincipalUsd - principalPaidUsd)),
+      Number(opts.remainingPrincipalUsd ?? account?.balanceDueUsd ?? Math.max(0, originalPrincipalUsd - recordedPrincipalPaidUsd)),
     ),
   );
 
-  // Detect interest payments recorded in accountPayments
+  // Detect interest payments already recorded in credit_meta V2 or accountPayments
   const recordedInterestPaidUsd = round2(
-    (account?.accountPayments || []).reduce((sum, p) => {
-      const amt = Number(p?.amount_usd || 0);
-      if (amt > 0 && isInterestPaymentNote(p?.reference_note)) return sum + amt;
-      return sum;
-    }, 0),
+    account?.totalInterestPaidUsd !== undefined
+      ? Number(account.totalInterestPaidUsd || 0)
+      : (account?.accountPayments || []).reduce((sum, p) => {
+          const amt = Number(p?.amount_usd || 0);
+          if (amt > 0 && isInterestPaymentNote(p?.reference_note)) return sum + amt;
+          return sum;
+        }, 0),
   );
-  const interestPaidUsd = round2(
+  const baseInterestPaidUsd = round2(
     Math.max(0, Number(opts.interestPaidUsd ?? recordedInterestPaidUsd)),
   );
 
@@ -771,11 +781,7 @@ export function computeDebtSettlementSnapshot(account, opts = {}) {
   const interestWaiverUsd = round2(
     Math.min(rawAccruedInterestUsd, Math.max(0, Number(opts.interestWaiverUsd ?? 0))),
   );
-  const unpaidInterestUsd = round2(Math.max(0, rawAccruedInterestUsd - interestWaiverUsd));
-  const totalInterestAgreedUsd = round2(interestPaidUsd + unpaidInterestUsd);
-  const grandTotalWithInterestUsd = round2(originalPrincipalUsd + totalInterestAgreedUsd);
-  const totalPaidAllUsd = round2(principalPaidUsd + interestPaidUsd);
-  const remainingTotalDueUsd = round2(Math.max(0, remainingPrincipalUsd + unpaidInterestUsd));
+  const baseUnpaidInterestUsd = round2(Math.max(0, rawAccruedInterestUsd - interestWaiverUsd));
 
   const latestPaymentRow = (account?.accountPayments || [])
     .filter((p) => Number(p?.amount_usd || 0) > 0)
@@ -790,6 +796,41 @@ export function computeDebtSettlementSnapshot(account, opts = {}) {
       ),
     ),
   );
+
+  // When admin enters a new draft payment right inside Document 2 BEFORE recording it in DB
+  // (`paymentAlreadyRecorded === false`), apply it live to the preview & printed document!
+  const isDraftUnrecordedPayment =
+    opts.paymentAlreadyRecorded === false && thisPaymentUsd > 0.009;
+  const allocMode =
+    opts.allocationMode === "principal_first" || opts.allocationMode === "interest_only"
+      ? opts.allocationMode
+      : "interest_first";
+
+  let draftInterestAppliedUsd = 0;
+  let draftPrincipalAppliedUsd = 0;
+  if (isDraftUnrecordedPayment) {
+    if (allocMode === "interest_only") {
+      draftInterestAppliedUsd = round2(Math.min(thisPaymentUsd, baseUnpaidInterestUsd));
+    } else if (allocMode === "principal_first") {
+      draftPrincipalAppliedUsd = round2(Math.min(thisPaymentUsd, baseRemainingPrincipalUsd));
+      const excess = round2(Math.max(0, thisPaymentUsd - draftPrincipalAppliedUsd));
+      draftInterestAppliedUsd = round2(Math.min(excess, baseUnpaidInterestUsd));
+    } else {
+      draftInterestAppliedUsd = round2(Math.min(thisPaymentUsd, baseUnpaidInterestUsd));
+      const rem = round2(Math.max(0, thisPaymentUsd - draftInterestAppliedUsd));
+      draftPrincipalAppliedUsd = round2(Math.min(rem, baseRemainingPrincipalUsd));
+    }
+  }
+
+  const principalPaidUsd = round2(recordedPrincipalPaidUsd + draftPrincipalAppliedUsd);
+  const remainingPrincipalUsd = round2(Math.max(0, baseRemainingPrincipalUsd - draftPrincipalAppliedUsd));
+  const interestPaidUsd = round2(baseInterestPaidUsd + draftInterestAppliedUsd);
+  const unpaidInterestUsd = round2(Math.max(0, baseUnpaidInterestUsd - draftInterestAppliedUsd));
+
+  const totalInterestAgreedUsd = round2(interestPaidUsd + unpaidInterestUsd);
+  const grandTotalWithInterestUsd = round2(originalPrincipalUsd + totalInterestAgreedUsd);
+  const totalPaidAllUsd = round2(principalPaidUsd + interestPaidUsd);
+  const remainingTotalDueUsd = round2(Math.max(0, remainingPrincipalUsd + unpaidInterestUsd));
 
   const isFullPayoff =
     opts.settlementType === "full" ||
@@ -815,6 +856,10 @@ export function computeDebtSettlementSnapshot(account, opts = {}) {
     grandTotalWithInterestUsd,
     totalPaidAllUsd,
     thisPaymentUsd,
+    isDraftUnrecordedPayment,
+    draftInterestAppliedUsd,
+    draftPrincipalAppliedUsd,
+    draftAppliedUsd: round2(draftInterestAppliedUsd + draftPrincipalAppliedUsd),
     remainingTotalDueUsd: isFullPayoff ? 0 : remainingTotalDueUsd,
     isFullPayoff,
     agreementRef: `AGR-${String(account?.unpaidOrders?.[0]?.id || account?.allOrders?.[0]?.id || Date.now().toString().slice(-6))}`,
@@ -1779,6 +1824,21 @@ export function printDepotDebtSettlementDoc(account, depotSettings = null, custo
       credit: round2(Number(p.amount_usd || 0)),
     });
   }
+  if (snap.isDraftUnrecordedPayment) {
+    historyRows.push({
+      date: snap.settlementDateKh,
+      ref: "PAY-NOW",
+      typeKm: "ទូទាត់លើកនេះ (−)",
+      desc:
+        snap.draftInterestAppliedUsd > 0.009 && snap.draftPrincipalAppliedUsd > 0.009
+          ? `ការប្រាក់ ${fmt(snap.draftInterestAppliedUsd)} + ប្រាក់ដើម ${fmt(snap.draftPrincipalAppliedUsd)}`
+          : snap.draftInterestAppliedUsd > 0.009
+            ? "បង់សងការប្រាក់"
+            : "បង់សងប្រាក់ដើម",
+      debit: 0,
+      credit: snap.thisPaymentUsd,
+    });
+  }
 
   const historyRowsHtml = historyRows
     .map(
@@ -2348,7 +2408,19 @@ export function printDepotCreditPaymentReceipt(
   const rate = getRuntimeExchangeRate();
   const prevBal = round2(Number(receipt.previousBalanceUsd || 0));
   const paidUsd = round2(Number(receipt.paidUsd || 0));
+  const interestPaidUsd = round2(Math.max(0, Number(receipt.interestPaidUsd || 0)));
+  const principalPaidUsd = round2(Math.max(0, Number(receipt.principalPaidUsd || 0)));
+  const interestWaivedUsd = round2(Math.max(0, Number(receipt.interestWaivedUsd || 0)));
+  const hasSplit = interestPaidUsd > 0.009 || principalPaidUsd > 0.009;
   const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
+  const remPrin =
+    receipt.remainingPrincipalUsd !== undefined
+      ? round2(Math.max(0, Number(receipt.remainingPrincipalUsd || 0)))
+      : null;
+  const remInt =
+    receipt.remainingInterestUsd !== undefined
+      ? round2(Math.max(0, Number(receipt.remainingInterestUsd || 0)))
+      : null;
   const isSettled = remBal <= 0.009;
   const receiptId = receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`;
   const dateLabel = formatKhmerDateTime(receipt.paidAt || new Date().toISOString());
@@ -2414,11 +2486,26 @@ export function printDepotCreditPaymentReceipt(
         <div class="totals">
           <div class="t-row"><span>សមតុល្យជំពាក់មុនបង់</span><span>${fmt(prevBal)}</span></div>
           <div class="t-row bold" style="color:#047857"><span>ប្រាក់បានបង់លើកនេះ</span><span>-${fmt(paidUsd)}</span></div>
+          ${
+            hasSplit
+              ? `<div class="t-row" style="font-size:10.5px;color:#475569"><span>• កាត់ការប្រាក់៖ ${fmt(interestPaidUsd)} | កាត់ប្រាក់ដើម៖ ${fmt(principalPaidUsd)}</span><span></span></div>`
+              : ""
+          }
+          ${
+            interestWaivedUsd > 0.009
+              ? `<div class="t-row" style="font-size:10.5px;color:#047857"><span>• អនុគ្រោះ/បញ្ចុះការប្រាក់</span><span>-${fmt(interestWaivedUsd)}</span></div>`
+              : ""
+          }
           <div class="t-row"><span>គិតជារៀល</span><span>${fmtKHR(paidUsd, rate)}</span></div>
           <div class="t-row ${isSettled ? "bold" : "due"}" style="${isSettled ? "color:#047857" : ""}">
             <span>${isSettled ? "ស្ថានភាពបំណុល" : "សមតុល្យនៅជំពាក់ថ្មី"}</span>
             <span>${isSettled ? "សងដាច់ ១០០% ✓" : fmt(remBal)}</span>
           </div>
+          ${
+            !isSettled && remPrin !== null && remInt !== null && remInt > 0.009
+              ? `<div class="t-row" style="font-size:10.5px;color:#475569"><span>• ប្រាក់ដើមនៅសល់៖ ${fmt(remPrin)} | ការប្រាក់នៅសល់៖ ${fmt(remInt)}</span><span></span></div>`
+              : ""
+          }
           ${!isSettled ? `<div class="t-row"><span>នៅខ្វះជារៀល</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
         </div>
 
@@ -2476,12 +2563,27 @@ export function printDepotCreditPaymentReceipt(
       <div class="hr"></div>
       <div class="row"><span>ជំពាក់មុនបង់៖</span><span>${fmt(prevBal)}</span></div>
       <div class="row big"><span>បានបង់លើកនេះ៖</span><span>${fmt(paidUsd)}</span></div>
+      ${
+        hasSplit
+          ? `<div class="row" style="font-size:10px"><span>- កាត់ការប្រាក់ / កាត់ដើម៖</span><span>${fmt(interestPaidUsd)} / ${fmt(principalPaidUsd)}</span></div>`
+          : ""
+      }
+      ${
+        interestWaivedUsd > 0.009
+          ? `<div class="row" style="font-size:10px"><span>- អនុគ្រោះការប្រាក់៖</span><span>-${fmt(interestWaivedUsd)}</span></div>`
+          : ""
+      }
       <div class="row" style="font-size:10.5px"><span>គិតជារៀល៖</span><span>${fmtKHR(paidUsd, rate)}</span></div>
       <div class="hr"></div>
       <div class="row big">
         <span>${isSettled ? "ស្ថានភាព៖" : "នៅជំពាក់ថ្មី៖"}</span>
         <span>${isSettled ? "សងដាច់ ១០០%" : fmt(remBal)}</span>
       </div>
+      ${
+        !isSettled && remPrin !== null && remInt !== null && remInt > 0.009
+          ? `<div class="row" style="font-size:10px"><span>ដើមសល់ ${fmt(remPrin)}</span><span>ការប្រាក់ ${fmt(remInt)}</span></div>`
+          : ""
+      }
       ${!isSettled ? `<div class="row" style="font-size:10.5px"><span>នៅខ្វះជារៀល៖</span><span>${fmtKHR(remBal, rate)}</span></div>` : ""}
       <div class="hr"></div>
       <div style="display:flex;justify-content:space-between;margin-top:20px;font-size:9.5px">
@@ -2517,6 +2619,12 @@ export async function printDepotCreditPaymentReceiptBluetooth(
   const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
   const allocs = Array.isArray(receipt.allocations) ? receipt.allocations : [];
 
+  const remIntBt = round2(Math.max(0, Number(receipt.remainingInterestUsd || 0)));
+  const remPrinBt =
+    receipt.remainingPrincipalUsd !== undefined
+      ? round2(Math.max(0, Number(receipt.remainingPrincipalUsd || 0)))
+      : remBal;
+
   await printReceiptBluetooth(
     {
       id: receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`,
@@ -2525,8 +2633,10 @@ export async function printDepotCreditPaymentReceiptBluetooth(
       storeSub: `បង្កាន់ដៃសងបំណុល • ${info.phone}`,
       footerText:
         remBal <= 0.009
-          ? "✅ សងដាច់ 100% • សូមអរគុណ!"
-          : `នៅជំពាក់ថ្មី៖ ${fmt(remBal)} (${fmtKHR(remBal, rate)})`,
+          ? "សងដាច់ 100% • សូមអរគុណ!"
+          : remIntBt > 0.009
+            ? `នៅជំពាក់ថ្មី៖ ${fmt(remBal)} (ដើម ${fmt(remPrinBt)} + ការប្រាក់ ${fmt(remIntBt)})`
+            : `នៅជំពាក់ថ្មី៖ ${fmt(remBal)} (${fmtKHR(remBal, rate)})`,
       cashier: receipt.customerName || "",
       paymentMethod: receipt.paymentMethod === "bank" ? "bank" : "cash",
       subtotalUsd: prevBal,
@@ -2571,7 +2681,19 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   const rate = getRuntimeExchangeRate();
   const prevBal = round2(Number(receipt.previousBalanceUsd || 0));
   const paidUsd = round2(Number(receipt.paidUsd || 0));
+  const interestPaidUsd = round2(Math.max(0, Number(receipt.interestPaidUsd || 0)));
+  const principalPaidUsd = round2(Math.max(0, Number(receipt.principalPaidUsd || 0)));
+  const interestWaivedUsd = round2(Math.max(0, Number(receipt.interestWaivedUsd || 0)));
+  const hasSplit = interestPaidUsd > 0.009 || principalPaidUsd > 0.009;
   const remBal = round2(Math.max(0, Number(receipt.remainingBalanceUsd ?? prevBal - paidUsd)));
+  const remPrin =
+    receipt.remainingPrincipalUsd !== undefined
+      ? round2(Math.max(0, Number(receipt.remainingPrincipalUsd || 0)))
+      : null;
+  const remInt =
+    receipt.remainingInterestUsd !== undefined
+      ? round2(Math.max(0, Number(receipt.remainingInterestUsd || 0)))
+      : null;
   const isSettled = remBal <= 0.009;
   const receiptId = receipt.receiptId || `PAY-${Date.now().toString().slice(-6)}`;
   const allocs = Array.isArray(receipt.allocations) ? receipt.allocations.slice(0, 6) : [];
@@ -2588,7 +2710,8 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   const W = 760;
   const PAD = 34;
   const allocH = allocs.length > 0 ? 44 + allocs.length * 34 : 0;
-  const H = 560 + allocH + (qrAsset ? 120 : 0);
+  const extraSplitH = (hasSplit ? 24 : 0) + (interestWaivedUsd > 0.009 ? 22 : 0);
+  const H = 588 + extraSplitH + allocH + (qrAsset ? 120 : 0);
 
   const canvas = document.createElement("canvas");
   canvas.width = W * 2;
@@ -2663,11 +2786,12 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
 
   // Highlighted Paid Today Box
   y += 116;
+  const paidBoxH = 92 + extraSplitH;
   ctx.fillStyle = "#ecfdf5";
   ctx.strokeStyle = "#10b981";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(PAD, y, W - PAD * 2, 92, 16);
+  ctx.roundRect(PAD, y, W - PAD * 2, paidBoxH, 16);
   ctx.fill();
   ctx.stroke();
 
@@ -2682,12 +2806,34 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
   ctx.font = '700 18px "Noto Sans Khmer", system-ui, sans-serif';
   ctx.fillText(`≈ ${fmtKHR(paidUsd, rate)}`, W - PAD - 20, y + 66);
   ctx.textAlign = "left";
+  let splitLineY = y + 98;
+  if (hasSplit) {
+    ctx.fillStyle = "#065f46";
+    ctx.font = '700 13.5px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `• កាត់ចូលការប្រាក់៖ ${fmt(interestPaidUsd)}   |   កាត់ចូលប្រាក់ដើម៖ ${fmt(principalPaidUsd)}`,
+      PAD + 20,
+      splitLineY,
+      W - PAD * 2 - 40,
+    );
+    splitLineY += 22;
+  }
+  if (interestWaivedUsd > 0.009) {
+    ctx.fillStyle = "#b45309";
+    ctx.font = '700 13px "Noto Sans Khmer", system-ui, sans-serif';
+    ctx.fillText(
+      `• អនុគ្រោះ/បញ្ចុះការប្រាក់៖ -${fmt(interestWaivedUsd)}`,
+      PAD + 20,
+      splitLineY,
+      W - PAD * 2 - 40,
+    );
+  }
 
   // Before -> Paid -> After Balance Card + Optional KHQR
-  y += 112;
+  y += paidBoxH + 20;
   const qrSize = qrAsset ? 176 : 0;
   const leftW = qrAsset ? W - PAD * 2 - qrSize - 20 : W - PAD * 2;
-  const boxH = qrAsset ? 202 : 148;
+  const boxH = qrAsset ? 202 : 176;
 
   ctx.fillStyle = "#f8fafc";
   ctx.strokeStyle = isSettled ? "#bbf7d0" : "#fecdd3";
@@ -2727,6 +2873,16 @@ export async function shareOrDownloadCreditPaymentReceiptImage(
     ctx.fillStyle = "#64748b";
     ctx.font = '600 13.5px "Noto Sans Khmer", system-ui, sans-serif';
     ctx.fillText(`≈ ${fmtKHR(remBal, rate)}`, PAD + leftW - 18, y + 148);
+    if (remPrin !== null && remInt !== null && remInt > 0.009) {
+      ctx.fillStyle = "#b45309";
+      ctx.font = '700 12.5px "Noto Sans Khmer", system-ui, sans-serif';
+      ctx.fillText(
+        `ដើមសល់ ${fmt(remPrin)} + ការប្រាក់ ${fmt(remInt)}`,
+        PAD + leftW - 18,
+        y + 170,
+        leftW - 36,
+      );
+    }
     ctx.textAlign = "left";
   }
 
@@ -2865,10 +3021,13 @@ export function formatDepotCreditBookSummaryTelegram({
   }
 
   const topUnpaid = accounts
-    .filter((a) => Number(a.balanceDueUsd || 0) > 0.009)
+    .filter((a) => Number(a.totalPayableWithInterestUsd ?? a.balanceDueUsd ?? 0) > 0.009)
     .sort((a, b) => {
       if (a.isPromiseOverdue !== b.isPromiseOverdue) return a.isPromiseOverdue ? -1 : 1;
-      return b.balanceDueUsd - a.balanceDueUsd;
+      return (
+        Number(b.totalPayableWithInterestUsd ?? b.balanceDueUsd ?? 0) -
+        Number(a.totalPayableWithInterestUsd ?? a.balanceDueUsd ?? 0)
+      );
     })
     .slice(0, 8);
 
@@ -2879,8 +3038,9 @@ export function formatDepotCreditBookSummaryTelegram({
       const flag = a.isPromiseOverdue ? "🔴 " : a.oldestUnpaidDays > 365 ? "🟠 " : "";
       const phoneStr = a.phone ? ` (${escTg(a.phone)})` : "";
       const ageStr = a.oldestUnpaidDays > 365 ? `${Math.floor(a.oldestUnpaidDays / 365)}ឆ្នាំ+` : `${a.oldestUnpaidDays}ថ្ងៃ`;
+      const dueShow = Number(a.totalPayableWithInterestUsd ?? a.balanceDueUsd ?? 0);
       lines.push(
-        `  ${idx + 1}. ${flag}<b>${escTg(a.name)}</b>${phoneStr} — <b>${fmt(a.balanceDueUsd)}</b> [${ageStr}]`,
+        `  ${idx + 1}. ${flag}<b>${escTg(a.name)}</b>${phoneStr} — <b>${fmt(dueShow)}</b> [${ageStr}]`,
       );
     });
   }
@@ -3092,7 +3252,7 @@ export function formatDepotCreditAccountTelegram(acc, { ageLabel = "", interestR
     acc.nextDueDate ? `⏰ ថ្ងៃសន្យាសង៖ ${escTg(acc.nextDueDate)}` : null,
     `----------------------------------------`,
     `➕ ឥណពន្ធសរុប (ទិញជំពាក់)៖ ${fmt(acc.totalDebitUsd)}`,
-    `➖ បានសងសរុប៖ ${fmt(acc.totalCreditPaidUsd)}`,
+    `➖ បានសងសរុប៖ ${fmt(acc.totalAllPaidUsd ?? acc.totalCreditPaidUsd)}${Number(acc.totalInterestPaidUsd || 0) > 0.009 ? ` (ដើម ${fmt(acc.totalCreditPaidUsd)} + ការប្រាក់ ${fmt(acc.totalInterestPaidUsd)})` : ""}`,
     `🚨 នៅជំពាក់ប្រាក់ដើម៖ <b>${fmt(acc.balanceDueUsd)}</b> (${fmtKHR(acc.balanceDueUsd)})`,
     acc.accruedInterestUsd > 0.009
       ? `📈 ការប្រាក់កើតឡើង${interestRuleLabel ? ` (${escTg(interestRuleLabel)})` : ""}៖ +${fmt(acc.accruedInterestUsd)} → សរុបរួម <b>${fmt(acc.totalPayableWithInterestUsd)}</b> (${fmtKHR(acc.totalPayableWithInterestUsd)})`

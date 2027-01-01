@@ -294,12 +294,19 @@ async function fetchDepotSummaryFromSupabase({ supabaseUrl, apiKey, bearer, date
       const tot = Number(o.total_usd || 0);
       const paid = Number(o.paid_usd || 0);
       const bal = Math.max(0, tot - paid);
-      totalReceivablesUsd += bal;
+      const carriedInt = Math.max(
+        0,
+        Number(
+          (Array.isArray(o.items) && o.items[0]?.credit_meta?.carriedInterestUsd) || 0,
+        ),
+      );
+      const openDue = bal + carriedInt;
+      totalReceivablesUsd += openDue;
 
-      if (bal > 0.009 && o.created_at) {
+      if (openDue > 0.009 && o.created_at) {
         const ageDays = Math.floor((refNowMs - new Date(o.created_at).getTime()) / 86400000);
         if (ageDays >= 365) {
-          longTermReceivablesUsd += bal;
+          longTermReceivablesUsd += openDue;
           longTermCount += 1;
         }
       }

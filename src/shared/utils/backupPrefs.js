@@ -221,10 +221,24 @@ export function findArchivableOldRecords({
       continue;
     }
 
+    // Protect active unconverted Phone Bookings (BK-*) from ever being archived
+    const isActiveBooking =
+      String(o.id || "").startsWith("BK-") &&
+      o.doc_type === "quotation" &&
+      o.status !== "voided";
+    if (isActiveBooking) {
+      skippedUnpaidCount += 1;
+      continue;
+    }
+
     const total = Number(o.total_usd || 0);
     const paid = Number(o.paid_usd || 0);
     const balance = Math.round(Math.max(0, total - paid) * 100) / 100;
-    const isSettled = o.status === "voided" || o.doc_type === "quotation" || balance <= 0.009;
+    const carriedInterest = Number(firstItem?.credit_meta?.carriedInterestUsd || 0);
+    const isSettled =
+      o.status === "voided" ||
+      o.doc_type === "quotation" ||
+      (balance <= 0.009 && carriedInterest <= 0.009);
     const isDeliveredOrDone =
       o.status === "voided" ||
       o.doc_type === "quotation" ||

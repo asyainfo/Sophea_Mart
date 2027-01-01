@@ -132,7 +132,7 @@ export default function DepotReportsTab({
         todayOrdersCount += 1;
       }
 
-      if (o.delivery_status === "pending" || o.delivery_status === "partial") {
+      if (!isLegacyCreditOrder(o) && (o.delivery_status === "pending" || o.delivery_status === "partial")) {
         pendingDeliveriesCount += 1;
         heldStockValueUsd = round2(heldStockValueUsd + tot);
       }
@@ -208,6 +208,9 @@ export default function DepotReportsTab({
     lines.push(["P&L Summary", "Net Profit", "", analytics.netProfitUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
     lines.push(["P&L Summary", "Cash Collected", "", analytics.cashUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
     lines.push(["P&L Summary", "Bank / KHQR Collected", "", analytics.bankUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
+    if (Number(analytics.interestCollectedUsd || 0) > 0.009) {
+      lines.push(["P&L Summary", "Credit Interest Collected", "", analytics.interestCollectedUsd.toFixed(2), "Included in Cash/Bank Collected"].map(sanitizeCsvCell).join(","));
+    }
     lines.push(["Balance Sheet", "Contractor Receivables", "", stats.totalReceivablesUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
     lines.push(["Balance Sheet", "Yard Stock Cost Value", materials.length, stats.inventoryCostValueUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));
     lines.push(["Balance Sheet", "Supplier Payable", stats.unpaidReceiptsCount, stats.totalSupplierPayableUsd.toFixed(2), ""].map(sanitizeCsvCell).join(","));

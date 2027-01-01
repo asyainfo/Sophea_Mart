@@ -10,6 +10,7 @@ import {
   appendDepotOrderNote,
   applyDeliveryTripToOrderItems,
   composeDepotBookingNotes,
+  computeCreditRepaymentPlan,
   computeDepotReturnPlan,
   computeDepotWriteOffPlan,
   computeWeightedAverageCost,
@@ -19,6 +20,7 @@ import {
   findMatchingDepotCustomer,
   generateDepotDocId,
   getSignedDepotPaymentAmount,
+  isDepotInterestPaymentNote,
   isGenericWalkInCustomerName,
   isLegacyCreditOrder,
   reconcileBookingPackingState,
@@ -1135,6 +1137,7 @@ export const depotApi = {
     amountUsd,
     paymentMethod = "cash",
     referenceNote = "",
+    paymentDateKey = "",
     actorEmail = "",
   }) {
     if (!order) return { data: null, error: new Error("Missing order") };
@@ -1145,6 +1148,13 @@ export const depotApi = {
     if (payAmt <= 0) {
       return { data: null, error: new Error("Invalid payment amount") };
     }
+
+    const todayIsoKh = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" });
+    const cleanPayDate = /^\d{4}-\d{2}-\d{2}$/.test(String(paymentDateKey || "").slice(0, 10))
+      ? String(paymentDateKey).slice(0, 10)
+      : "";
+    const backdatedCreatedAt =
+      cleanPayDate && cleanPayDate !== todayIsoKh ? `${cleanPayDate}T05:00:00.000Z` : undefined;
 
     try {
       const { data: payment, error: payErr } = await supabase
@@ -1158,6 +1168,7 @@ export const depotApi = {
             payment_method: paymentMethod === "bank" ? "bank" : "cash",
             reference_note: referenceNote.trim() || "បង់បំណុល (Credit Payment)",
             recorded_by: actorEmail || "",
+            ...(backdatedCreatedAt ? { created_at: backdatedCreatedAt } : {}),
           },
         ])
         .select()
@@ -1165,7 +1176,8 @@ export const depotApi = {
       if (payErr) throw payErr;
 
       const nextPaid = round2(Number(order.paid_usd || 0) + payAmt);
-      const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
+      const carriedInt = Number(order?.items?.[0]?.credit_meta?.carriedInterestUsd || 0);
+      const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009 && carriedInt <= 0.009;
       const isDelivered =
         order.delivery_status === "delivered" ||
         order.delivery_status === "pickup" ||
@@ -1265,6 +1277,7 @@ export const depotApi = {
     amountUsd = 0,
     paymentMethod = "cash",
     referenceNote = "",
+    paymentDateKey = "",
     actorEmail = "",
   }) {
     const plan = allocateFifoPayment(unpaidOrders, amountUsd);
@@ -1285,6 +1298,7 @@ export const depotApi = {
         amountUsd: step.applyUsd,
         paymentMethod,
         referenceNote: referenceNote || "បង់សរុប FIFO (Lump-Sum)",
+        paymentDateKey,
         actorEmail,
       });
       if (error) {
@@ -1776,16 +1790,45 @@ export const depotApi = {
    * Syncs customer-level credit terms (Interest Mode/Rate/Fixed $, Promise Date, Guarantor)
    * across ALL active unpaid credit orders of that debtor so adding multiple credits for the
    * same customer always shares consistent interest terms.
+   * Optional `freezeInterestCheckpoint: { dateKey, carriedInterestUsd }` locks accrued interest
+   * up to `dateKey` on the anchor order (and zeros siblings) so changing rate or freezing to 0%
+   * NEVER accidentally wipes previously accrued interest!
    */
-  async updateAccountCreditTerms(targetOrders = [], metaPatch = {}, followUpNote = "") {
-    const list = (targetOrders || []).filter((o) => o?.id);
+  async updateAccountCreditTerms(
+    targetOrders = [],
+    metaPatch = {},
+    followUpNote = "",
+    { freezeInterestCheckpoint = null } = {},
+  ) {
+    const list = [...(targetOrders || [])]
+      .filter((o) => o?.id)
+      .sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0));
     if (!list.length) return { error: new Error("No credit entries to update") };
+    const cpDate =
+      freezeInterestCheckpoint &&
+      /^\d{4}-\d{2}-\d{2}$/.test(String(freezeInterestCheckpoint.dateKey || "").slice(0, 10))
+        ? String(freezeInterestCheckpoint.dateKey).slice(0, 10)
+        : "";
+    const cpCarried = cpDate
+      ? round2(Math.max(0, Number(freezeInterestCheckpoint.carriedInterestUsd || 0)))
+      : 0;
     try {
       for (let i = 0; i < list.length; i += 1) {
         const ord = list[i];
+        const perOrderPatch = cpDate
+          ? {
+              ...metaPatch,
+              interestStartDate: cpDate,
+              carriedInterestUsd: i === 0 ? cpCarried : 0,
+              interestAccountingV2: true,
+              ...(metaPatch.interestMode === "custom_usd"
+                ? { interestFixedUsd: i === 0 ? cpCarried : 0 }
+                : {}),
+            }
+          : metaPatch;
         const { error } = await depotApi.updateCreditMetadata(
           ord,
-          metaPatch,
+          perOrderPatch,
           i === 0 ? followUpNote : "",
         );
         if (error) throw error;
@@ -1798,46 +1841,77 @@ export const depotApi = {
   },
 
   /**
-   * Settles optional agreed interest + FIFO principal across all unpaid credits of a customer.
-   * Keeps Debit (total_usd), Credit (paid_usd), Balance Due, and depot_payments 100% balanced.
+   * Authentic Cambodian multi-year credit settlement engine (Checkpoint Accounting V2):
+   *  - Supports 3 real-world modes:
+   *      1. "interest_first" (Default): pays accrued interest first, excess reduces principal FIFO
+   *      2. "principal_first": freezes accrued interest to today, reduces principal first so future interest drops
+   *      3. "interest_only": settles accrued interest only without touching principal
+   *  - Saves an exact interest checkpoint (`interestStartDate`, `carriedInterestUsd`, `interestPaidTotalUsd`)
+   *    inside `credit_meta` WITHOUT inflating `order.total_usd` — zero double-counting, zero lost payments!
    */
   async recordCreditSettlementWithInterest({
     unpaidOrders = [],
     amountUsd = 0,
     agreedInterestUsd = 0,
+    allocationMode = "interest_first",
+    settlementDateKey = "",
     paymentMethod = "cash",
     referenceNote = "",
     actorEmail = "",
   }) {
-    const cleanPay = round2(Math.max(0, Number(amountUsd || 0)));
-    const cleanInterest = round2(Math.max(0, Number(agreedInterestUsd || 0)));
     const sorted = [...(unpaidOrders || [])].sort(
       (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0),
     );
-    if (!sorted.length || cleanPay <= 0.009) {
+    const plan = computeCreditRepaymentPlan({
+      unpaidOrders: sorted,
+      amountUsd,
+      agreedInterestUsd,
+      allocationMode,
+    });
+    if (!sorted.length || plan.totalAppliedUsd <= 0.009) {
       return {
         settledCount: 0,
         appliedUsd: 0,
         interestPaidUsd: 0,
         principalPaidUsd: 0,
+        nextCarriedInterestUsd: plan.nextCarriedInterestUsd,
+        remainingPrincipalAfterUsd: plan.remainingPrincipalAfterUsd,
+        remainingTotalAfterUsd: plan.remainingTotalAfterUsd,
         allocations: [],
         error: new Error("No unpaid balance or payment amount"),
       };
     }
 
+    const realTodayKh = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" });
+    const todayKey = /^\d{4}-\d{2}-\d{2}$/.test(String(settlementDateKey || "").slice(0, 10))
+      ? String(settlementDateKey).slice(0, 10)
+      : realTodayKh;
+    const backdatedCreatedAt =
+      todayKey !== realTodayKh ? `${todayKey}T05:00:00.000Z` : undefined;
+
     let interestPaidUsd = 0;
-    let remainingPay = cleanPay;
     const allocations = [];
 
     try {
-      // 1. Settle agreed interest first (if included), updating oldest order transparently
-      if (cleanInterest > 0.009) {
-        interestPaidUsd = round2(Math.min(remainingPay, cleanInterest));
-        remainingPay = round2(Math.max(0, remainingPay - interestPaidUsd));
-        const anchor = sorted[0];
-        const nextTotal = round2(Number(anchor.total_usd || 0) + interestPaidUsd);
-        const nextPaid = round2(Number(anchor.paid_usd || 0) + interestPaidUsd);
+      const anchor = sorted[0];
+      const anchorItems =
+        Array.isArray(anchor.items) && anchor.items.length > 0
+          ? [...anchor.items]
+          : [
+              {
+                material_id: null,
+                is_custom: true,
+                name: "បំណុល",
+                qty_ordered: 1,
+                unit_price_usd: anchor.total_usd || 0,
+                line_total_usd: anchor.total_usd || 0,
+              },
+            ];
+      const anchorMeta = { ...(anchorItems[0]?.credit_meta || {}) };
 
+      // 1. Record interest payment row cleanly in depot_payments (WITHOUT inflating order.total_usd!)
+      if (plan.interestPaidUsd > 0.009) {
+        interestPaidUsd = plan.interestPaidUsd;
         const { error: payErr } = await supabase.from("depot_payments").insert([
           {
             order_id: anchor.id,
@@ -1847,70 +1921,84 @@ export const depotApi = {
             payment_method: paymentMethod === "bank" ? "bank" : "cash",
             reference_note: `[ការប្រាក់ / Interest] ${referenceNote || "ទូទាត់ការប្រាក់ព្រមព្រៀង"}`.trim(),
             recorded_by: actorEmail || "",
+            ...(backdatedCreatedAt ? { created_at: backdatedCreatedAt } : {}),
           },
         ]);
         if (payErr) throw payErr;
+        allocations.push({
+          orderId: `${anchor.id} (ការប្រាក់)`,
+          applyUsd: interestPaidUsd,
+          remainingAfterUsd: plan.nextCarriedInterestUsd,
+          willSettle: plan.nextCarriedInterestUsd <= 0.009,
+        });
+      }
 
-        const anchorMeta = anchor.items?.[0]?.credit_meta || {};
-        const anchorItems =
-          Array.isArray(anchor.items) && anchor.items.length > 0 ? [...anchor.items] : null;
-        if (anchorItems && anchorMeta.interestMode === "custom_usd" && Number(anchorMeta.interestFixedUsd || 0) > 0) {
-          anchorItems[0] = {
-            ...anchorItems[0],
-            credit_meta: {
-              ...anchorMeta,
-              interestFixedUsd: round2(
-                Math.max(0, Number(anchorMeta.interestFixedUsd || 0) - interestPaidUsd),
-              ),
-            },
-          };
-        }
+      // 2. Persist exact Cambodian interest checkpoint on anchor order (and reset checkpoint on sibling orders)
+      const shouldSaveCheckpoint =
+        plan.agreedInterestUsd > 0.009 ||
+        plan.interestPaidUsd > 0.009 ||
+        Number(anchorMeta.interestRateMonthly || 0) > 0 ||
+        Number(anchorMeta.interestFixedUsd || 0) > 0 ||
+        Number(anchorMeta.carriedInterestUsd || 0) > 0;
 
-        const updatePayload = {
-          total_usd: nextTotal,
-          paid_usd: nextPaid,
-          ...(anchorItems ? { items: anchorItems } : {}),
+      if (shouldSaveCheckpoint) {
+        const nextMeta = {
+          ...anchorMeta,
+          interestStartDate: todayKey,
+          carriedInterestUsd: plan.nextCarriedInterestUsd,
+          interestPaidTotalUsd: round2(Number(anchorMeta.interestPaidTotalUsd || 0) + interestPaidUsd),
+          interestAccountingV2: true,
+          ...(anchorMeta.interestMode === "custom_usd"
+            ? { interestFixedUsd: plan.nextCarriedInterestUsd }
+            : {}),
         };
+        anchorItems[0] = { ...anchorItems[0], credit_meta: nextMeta };
+        const anchorPrincipalRem = round2(
+          Math.max(0, Number(anchor.total_usd || 0) - Number(anchor.paid_usd || 0)),
+        );
+        const anchorSettled =
+          anchorPrincipalRem <= 0.009 &&
+          plan.nextCarriedInterestUsd <= 0.009 &&
+          (anchor.delivery_status === "delivered" ||
+            anchor.delivery_status === "pickup" ||
+            isLegacyCreditOrder(anchor));
         const { data: updAnchor, error: ordErr } = await supabase
           .from("depot_orders")
-          .update(updatePayload)
+          .update({
+            items: anchorItems,
+            status: anchorSettled ? "completed" : "confirmed",
+          })
           .eq("id", anchor.id)
           .select()
           .single();
         if (ordErr) throw ordErr;
+        sorted[0] = updAnchor || { ...anchor, items: anchorItems };
 
-        sorted[0] = updAnchor || { ...anchor, ...updatePayload };
-        // If customer has multiple orders sharing custom_usd interest, sync remaining custom interest too
-        if (anchorMeta.interestMode === "custom_usd" && sorted.length > 1) {
-          const nextRemainingCustom = round2(
-            Math.max(0, Number(anchorMeta.interestFixedUsd || 0) - interestPaidUsd),
-          );
-          for (let j = 1; j < sorted.length; j += 1) {
-            const extraMeta = sorted[j]?.items?.[0]?.credit_meta || {};
-            if (extraMeta.interestMode === "custom_usd" && Number(extraMeta.interestFixedUsd || 0) > 0) {
-              await depotApi.updateCreditMetadata(sorted[j], {
-                interestFixedUsd: nextRemainingCustom,
-              });
-            }
-          }
+        // Reset interest checkpoint on sibling unpaid orders so interest isn't double-accrued
+        for (let j = 1; j < sorted.length; j += 1) {
+          const sib = sorted[j];
+          const sibMeta = sib?.items?.[0]?.credit_meta || {};
+          const sibPatch = {
+            interestStartDate: todayKey,
+            carriedInterestUsd: 0,
+            interestAccountingV2: true,
+            ...(sibMeta.interestMode === "custom_usd" ? { interestFixedUsd: 0 } : {}),
+          };
+          const sibRes = await depotApi.updateCreditMetadata(sib, sibPatch);
+          if (sibRes?.data) sorted[j] = sibRes.data;
         }
-        allocations.push({
-          orderId: `${anchor.id} (ការប្រាក់)`,
-          applyUsd: interestPaidUsd,
-          remainingAfterUsd: round2(Math.max(0, nextTotal - nextPaid)),
-          willSettle: false,
-        });
       }
 
-      // 2. Apply remaining payment across unpaid principal via FIFO (oldest first)
+      // 3. Apply principal portion via FIFO (oldest unpaid credit first)
       let principalPaidUsd = 0;
       let settledCount = 0;
-      if (remainingPay > 0.009) {
+      if (plan.principalPaidUsd > 0.009) {
         const res = await depotApi.recordContractorLumpSumPayment({
           unpaidOrders: sorted,
-          amountUsd: remainingPay,
+          amountUsd: plan.principalPaidUsd,
           paymentMethod,
           referenceNote: referenceNote || "បង់សងបំណុល FIFO",
+          paymentDateKey: todayKey,
           actorEmail,
         });
         if (res.error) throw res.error;
@@ -1925,6 +2013,10 @@ export const depotApi = {
         appliedUsd: round2(interestPaidUsd + principalPaidUsd),
         interestPaidUsd,
         principalPaidUsd,
+        nextCarriedInterestUsd: plan.nextCarriedInterestUsd,
+        remainingPrincipalAfterUsd: plan.remainingPrincipalAfterUsd,
+        remainingTotalAfterUsd: plan.remainingTotalAfterUsd,
+        willFullySettle: plan.willFullySettle,
         allocations,
         error: null,
       };
@@ -1934,6 +2026,9 @@ export const depotApi = {
         appliedUsd: interestPaidUsd,
         interestPaidUsd,
         principalPaidUsd: 0,
+        nextCarriedInterestUsd: plan.nextCarriedInterestUsd,
+        remainingPrincipalAfterUsd: plan.principalDueUsd,
+        remainingTotalAfterUsd: plan.totalDueUsd,
         allocations,
         error,
       };
@@ -2037,7 +2132,10 @@ export const depotApi = {
       credit_meta: creditMeta,
     };
 
-    const nextStatus = existingPaid >= cleanAmt - 0.009 ? "completed" : "confirmed";
+    const nextStatus =
+      existingPaid >= cleanAmt - 0.009 && Number(creditMeta.carriedInterestUsd || 0) <= 0.009
+        ? "completed"
+        : "confirmed";
     const resolvedCustId =
       customerId !== undefined ? (customerId ? Number(customerId) : null) : order.customer_id;
 
@@ -2177,21 +2275,51 @@ export const depotApi = {
       if (delErr) throw delErr;
 
       const signedAmt = getSignedDepotPaymentAmount(payment);
-      const nextPaid = round2(Math.max(0, Number(order.paid_usd || 0) - signedAmt));
-      const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009;
-      const isDelivered =
-        order.delivery_status === "delivered" ||
-        order.delivery_status === "pickup" ||
-        isLegacyCreditOrder(order);
+      const existingItems = Array.isArray(order.items) && order.items.length > 0 ? [...order.items] : null;
+      const existingMeta = existingItems?.[0]?.credit_meta || {};
+      const isV2InterestPay =
+        signedAmt > 0 &&
+        isDepotInterestPaymentNote(payment.reference_note) &&
+        Boolean(existingMeta.interestAccountingV2);
 
-      const { error: ordErr } = await supabase
-        .from("depot_orders")
-        .update({
-          paid_usd: nextPaid,
-          status: isFullyPaid && isDelivered ? "completed" : "confirmed",
-        })
-        .eq("id", order.id);
-      if (ordErr) throw ordErr;
+      if (isV2InterestPay && existingItems) {
+        const restoredCarried = round2(Number(existingMeta.carriedInterestUsd || 0) + signedAmt);
+        const nextIntPaid = round2(Math.max(0, Number(existingMeta.interestPaidTotalUsd || 0) - signedAmt));
+        existingItems[0] = {
+          ...existingItems[0],
+          credit_meta: {
+            ...existingMeta,
+            carriedInterestUsd: restoredCarried,
+            interestPaidTotalUsd: nextIntPaid,
+            ...(existingMeta.interestMode === "custom_usd" ? { interestFixedUsd: restoredCarried } : {}),
+          },
+        };
+        const { error: ordErr } = await supabase
+          .from("depot_orders")
+          .update({
+            items: existingItems,
+            status: "confirmed",
+          })
+          .eq("id", order.id);
+        if (ordErr) throw ordErr;
+      } else {
+        const nextPaid = round2(Math.max(0, Number(order.paid_usd || 0) - signedAmt));
+        const carriedInt = Number(existingMeta.carriedInterestUsd || 0);
+        const isFullyPaid = nextPaid >= Number(order.total_usd || 0) - 0.009 && carriedInt <= 0.009;
+        const isDelivered =
+          order.delivery_status === "delivered" ||
+          order.delivery_status === "pickup" ||
+          isLegacyCreditOrder(order);
+
+        const { error: ordErr } = await supabase
+          .from("depot_orders")
+          .update({
+            paid_usd: nextPaid,
+            status: isFullyPaid && isDelivered ? "completed" : "confirmed",
+          })
+          .eq("id", order.id);
+        if (ordErr) throw ordErr;
+      }
 
       depotApi.clearCache();
       recordAdminActivity(

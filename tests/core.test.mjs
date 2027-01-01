@@ -77,6 +77,7 @@ import {
   computeDepotAnalytics,
   computeDepotReturnPlan,
   isDepotRefundPayment,
+  isDepotInterestPaymentNote,
   getSignedDepotPaymentAmount,
   isLegacyCreditOrder,
   extractDepotCreditMeta,
@@ -84,6 +85,7 @@ import {
   getCreditAgingBucket,
   formatDebtAgeHuman,
   computeAccruedCreditInterest,
+  computeCreditRepaymentPlan,
   formatDepotDisplayName,
   formatDepotQtyWithUnit,
   formatDepotUnitLabel,
@@ -4800,5 +4802,581 @@ test("Free-Tier Storage & Performance Hardening: adaptive WebP/JPEG presets, aut
   ]) {
     assert.equal(fs.existsSync(path.join(ROOT, legacyFile)), false, `${legacyFile} should be removed`);
   }
-  assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v10"'));
+  assert.match(swSrc, /const CACHE_NAME = "sophea-mart-shell-v\d+"/);
+});
+
+test("Cambodian Credit Repayment Engine V2: 3 allocation modes, interest checkpoints, no-delete Settled tab UX, dynamic 25/50/100% & live Partial Settlement", async () => {
+  const { computeDebtSettlementSnapshot } = await import(
+    "../src/features/depot/utils/printer/creditBook.js"
+  );
+
+  // Real scenario: ជាងថា ($3,100 principal from 2025-09-26 @ 2.5%/mo, accrued interest $1,193.50 on 2027-01-01 = $4,293.50)
+  const sampleUnpaidOrders = [
+    {
+      id: "CR-20250926-61486",
+      doc_type: "invoice",
+      status: "confirmed",
+      customer_name: "ជាងថា",
+      total_usd: 3100,
+      paid_usd: 0,
+      created_at: "2025-09-26T05:00:00.000Z",
+      items: [
+        {
+          is_legacy_credit: true,
+          name: "គ្រឿងសំណង់",
+          credit_meta: {
+            interestMode: "percent",
+            interestRateMonthly: 2.5,
+          },
+        },
+      ],
+    },
+  ];
+
+  // 1a. Interest-First ($500 partial pay): settles $500 interest, carries $693.50, principal stays $3,100
+  const planIntFirst = computeCreditRepaymentPlan({
+    unpaidOrders: sampleUnpaidOrders,
+    amountUsd: 500,
+    agreedInterestUsd: 1193.5,
+    allocationMode: "interest_first",
+  });
+  assert.equal(planIntFirst.interestPaidUsd, 500);
+  assert.equal(planIntFirst.principalPaidUsd, 0);
+  assert.equal(planIntFirst.nextCarriedInterestUsd, 693.5);
+  assert.equal(planIntFirst.remainingPrincipalAfterUsd, 3100);
+  assert.equal(planIntFirst.remainingTotalAfterUsd, 3793.5);
+  assert.equal(planIntFirst.willFullySettle, false);
+
+  // 1b. Principal-First ($500 partial pay): cuts $500 principal -> $2,600 so future monthly interest drops; carries $1,193.50
+  const planPrinFirst = computeCreditRepaymentPlan({
+    unpaidOrders: sampleUnpaidOrders,
+    amountUsd: 500,
+    agreedInterestUsd: 1193.5,
+    allocationMode: "principal_first",
+  });
+  assert.equal(planPrinFirst.interestPaidUsd, 0);
+  assert.equal(planPrinFirst.principalPaidUsd, 500);
+  assert.equal(planPrinFirst.nextCarriedInterestUsd, 1193.5);
+  assert.equal(planPrinFirst.remainingPrincipalAfterUsd, 2600);
+  assert.equal(planPrinFirst.remainingTotalAfterUsd, 3793.5);
+  assert.equal(planPrinFirst.willFullySettle, false);
+
+  // 1c. Interest-First ($1,500 pay): clears ALL $1,193.50 interest + cuts $306.50 principal -> $2,793.50
+  const planIntThenPrin = computeCreditRepaymentPlan({
+    unpaidOrders: sampleUnpaidOrders,
+    amountUsd: 1500,
+    agreedInterestUsd: 1193.5,
+    allocationMode: "interest_first",
+  });
+  assert.equal(planIntThenPrin.interestPaidUsd, 1193.5);
+  assert.equal(planIntThenPrin.principalPaidUsd, 306.5);
+  assert.equal(planIntThenPrin.nextCarriedInterestUsd, 0);
+  assert.equal(planIntThenPrin.remainingPrincipalAfterUsd, 2793.5);
+  assert.equal(planIntThenPrin.remainingTotalAfterUsd, 2793.5);
+
+  // 1d. Interest-Only ($500 pay): pays $500 interest, never touches principal
+  const planIntOnly = computeCreditRepaymentPlan({
+    unpaidOrders: sampleUnpaidOrders,
+    amountUsd: 500,
+    agreedInterestUsd: 1193.5,
+    allocationMode: "interest_only",
+  });
+  assert.equal(planIntOnly.interestPaidUsd, 500);
+  assert.equal(planIntOnly.principalPaidUsd, 0);
+  assert.equal(planIntOnly.nextCarriedInterestUsd, 693.5);
+  assert.equal(planIntOnly.remainingPrincipalAfterUsd, 3100);
+
+  // 1e. Full 100% Payoff ($4,293.50): clears both interest and principal cleanly
+  const planFull = computeCreditRepaymentPlan({
+    unpaidOrders: sampleUnpaidOrders,
+    amountUsd: 4293.5,
+    agreedInterestUsd: 1193.5,
+    allocationMode: "interest_first",
+  });
+  assert.equal(planFull.interestPaidUsd, 1193.5);
+  assert.equal(planFull.principalPaidUsd, 3100);
+  assert.equal(planFull.nextCarriedInterestUsd, 0);
+  assert.equal(planFull.remainingPrincipalAfterUsd, 0);
+  assert.equal(planFull.remainingTotalAfterUsd, 0);
+  assert.equal(planFull.willFullySettle, true);
+
+  // 2. Checkpoint Accounting V2 continuation inside buildDepotCreditBook (same day & 30 days later!)
+  assert.equal(isDepotInterestPaymentNote("[ការប្រាក់ / Interest] បង់សង $500"), true);
+  assert.equal(isDepotInterestPaymentNote("បង់សងប្រាក់ដើម FIFO"), false);
+
+  const afterIntPayOrder = {
+    id: "CR-20250926-61486",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_name: "ជាងថា",
+    total_usd: 3100,
+    paid_usd: 0,
+    created_at: "2025-09-26T05:00:00.000Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "គ្រឿងសំណង់",
+        credit_meta: {
+          interestMode: "percent",
+          interestRateMonthly: 2.5,
+          interestStartDate: "2027-01-01",
+          carriedInterestUsd: 693.5,
+          interestPaidTotalUsd: 500,
+          interestAccountingV2: true,
+        },
+      },
+    ],
+  };
+  const intPaymentRow = {
+    id: 901,
+    order_id: "CR-20250926-61486",
+    amount_usd: 500,
+    payment_method: "cash",
+    reference_note: "[ការប្រាក់ / Interest] បង់សងការប្រាក់",
+    created_at: "2027-01-01T08:00:00.000Z",
+  };
+
+  // Same day (2027-01-01): accrued stays $693.50 (NOT wiped/reset to $1,193.50!), totalAllPaid = $500, total due = $3,793.50
+  const bookSameDay = buildDepotCreditBook({
+    orders: [afterIntPayOrder],
+    payments: [intPaymentRow],
+    customers: [],
+    todayKey: "2027-01-01",
+  });
+  const accSameDay = bookSameDay.accounts[0];
+  assert.equal(accSameDay.balanceDueUsd, 3100);
+  assert.equal(accSameDay.accruedInterestUsd, 693.5);
+  assert.equal(accSameDay.totalInterestPaidUsd, 500);
+  assert.equal(accSameDay.totalAllPaidUsd, 500);
+  assert.equal(accSameDay.totalPayableWithInterestUsd, 3793.5);
+  const intLedgerRow = accSameDay.ledgerEntries.find((e) => e.type === "credit");
+  assert.equal(intLedgerRow?.isInterestPayment, true);
+  assert.equal(intLedgerRow?.runningBalanceUsd, 3100);
+
+  // 30 days later (2027-01-31): adds 1 month @ 2.5% on $3,100 = +$77.50 -> $771.00 interest, $3,871.00 total
+  const book30Days = buildDepotCreditBook({
+    orders: [afterIntPayOrder],
+    payments: [intPaymentRow],
+    customers: [],
+    todayKey: "2027-01-31",
+  });
+  assert.equal(book30Days.accounts[0].accruedInterestUsd, 771);
+  assert.equal(book30Days.accounts[0].totalPayableWithInterestUsd, 3871);
+
+  // Principal-First continuation: $2,600 remaining principal + $1,193.50 carried -> 30 days later adds ONLY $65.00 (2.5% of $2,600) = $1,258.50!
+  const afterPrinPayOrder = {
+    id: "CR-20250926-61486",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_name: "ជាងថា",
+    total_usd: 3100,
+    paid_usd: 500,
+    created_at: "2025-09-26T05:00:00.000Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "គ្រឿងសំណង់",
+        credit_meta: {
+          interestMode: "percent",
+          interestRateMonthly: 2.5,
+          interestStartDate: "2027-01-01",
+          carriedInterestUsd: 1193.5,
+          interestPaidTotalUsd: 0,
+          interestAccountingV2: true,
+        },
+      },
+    ],
+  };
+  const bookPrin30Days = buildDepotCreditBook({
+    orders: [afterPrinPayOrder],
+    payments: [],
+    customers: [],
+    todayKey: "2027-01-31",
+  });
+  assert.equal(bookPrin30Days.accounts[0].balanceDueUsd, 2600);
+  assert.equal(bookPrin30Days.accounts[0].accruedInterestUsd, 1258.5);
+  assert.equal(bookPrin30Days.accounts[0].totalPayableWithInterestUsd, 3858.5);
+
+  // Principal=$0 but carriedInterest=$500 stays in unpaidOrders & open balance ($500)
+  const carriedOnlyOrder = {
+    id: "CR-20250926-99999",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_name: "ពូ វិបុល",
+    total_usd: 1000,
+    paid_usd: 1000,
+    created_at: "2025-09-26T05:00:00.000Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "ស៊ីម៉ង់ត៍",
+        credit_meta: {
+          interestMode: "percent",
+          interestRateMonthly: 2,
+          interestStartDate: "2027-01-01",
+          carriedInterestUsd: 500,
+          interestPaidTotalUsd: 0,
+          interestAccountingV2: true,
+        },
+      },
+    ],
+  };
+  const bookCarriedOnly = buildDepotCreditBook({
+    orders: [carriedOnlyOrder],
+    payments: [],
+    customers: [],
+    todayKey: "2027-01-01",
+  });
+  assert.equal(bookCarriedOnly.accounts[0].unpaidOrders.length, 1);
+  assert.equal(bookCarriedOnly.accounts[0].balanceDueUsd, 0);
+  assert.equal(bookCarriedOnly.accounts[0].accruedInterestUsd, 500);
+  assert.equal(bookCarriedOnly.accounts[0].totalPayableWithInterestUsd, 500);
+
+  // 3. Partial Settlement live draft preview updates immediately when typing $500 BEFORE recording
+  const draftSnap = computeDebtSettlementSnapshot(
+    {
+      name: "ជាងថា",
+      totalDebitUsd: 3100,
+      totalCreditPaidUsd: 0,
+      totalAllPaidUsd: 0,
+      balanceDueUsd: 3100,
+      accruedInterestUsd: 1193.5,
+      oldestUnpaidDate: "2025-09-26",
+      allOrders: sampleUnpaidOrders,
+      unpaidOrders: sampleUnpaidOrders,
+      accountPayments: [],
+    },
+    {
+      settlementDateIso: "2027-01-01",
+      accruedInterestUsd: 1193.5,
+      interestWaiverUsd: 0,
+      thisPaymentUsd: 500,
+      paymentAlreadyRecorded: false,
+      allocationMode: "interest_first",
+    },
+  );
+  assert.equal(draftSnap.isDraftUnrecordedPayment, true);
+  assert.equal(draftSnap.totalPaidAllUsd, 500);
+  assert.equal(draftSnap.draftInterestAppliedUsd, 500);
+  assert.equal(draftSnap.draftPrincipalAppliedUsd, 0);
+  assert.equal(draftSnap.unpaidInterestUsd, 693.5);
+  assert.equal(draftSnap.remainingPrincipalUsd, 3100);
+  assert.equal(draftSnap.remainingTotalDueUsd, 3793.5);
+  assert.equal(draftSnap.isFullPayoff, false);
+
+  // 4. UI & API wiring checks: dynamic 25/50/100% highlight, live tab counts, empty default pay, 1-tap save in Settlement modal & zero emojis
+  const tabSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"),
+    "utf8",
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/modals/DepotDebtAgreementModal.jsx"),
+    "utf8",
+  );
+  const apiSrc = fs.readFileSync(
+    path.join(ROOT, "src/features/depot/services/depotApi.js"),
+    "utf8",
+  );
+
+  assert.ok(tabSrc.includes("statusCounts") && tabSrc.includes("payAllocationMode"));
+  assert.ok(tabSrc.includes('setPayUsdInput("")'), "openDebtorBook must leave payUsdInput empty to prevent accidental 100% payoff");
+  assert.equal(
+    tabSrc.includes('pct === 1\n                              ? "bg-slate-900'),
+    false,
+    "25%/50%/100% button active style must reflect actual combinedPayUsd, not hardcoded pct === 1",
+  );
+  assert.ok(tabSrc.includes("isSelected") && tabSrc.includes("quickPctBaseUsd * pct"));
+  assert.ok(tabSrc.includes("គណនីមិនត្រូវបានលុបទេ"));
+  assert.ok(modalSrc.includes("handleRecordDraftPaymentNow") && modalSrc.includes("paymentAlreadyRecorded"));
+  assert.ok(apiSrc.includes("interestAccountingV2: true") && apiSrc.includes("isDepotInterestPaymentNote"));
+  assert.equal(/\p{Extended_Pictographic}/u.test(tabSrc), false, "DepotCreditBookTab must have zero raw OS emojis");
+  assert.equal(/\p{Extended_Pictographic}/u.test(modalSrc), false, "DepotDebtAgreementModal must have zero raw OS emojis");
+});
+
+test("Real-life Cambodian credit hardening: Interest Freeze & forward-only rate changes, backdated payments, 1-tap waiver chips, full receipt/ledger/Telegram splits & iOS anti-zoom", async () => {
+  const {
+    formatKhmerCreditReminderText,
+    formatDepotCreditAccountTelegram,
+    formatDepotCreditBookSummaryTelegram,
+  } = await import("../src/features/depot/utils/printer/creditBook.js");
+
+  // 1. Freeze Future Interest (0%/mo from 2027-01-01 while locking $1,193.50 accrued): 90 days later stays EXACTLY $1,193.50!
+  const frozenOrder = {
+    id: "CR-20250926-61486",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_name: "ជាងថា",
+    total_usd: 3100,
+    paid_usd: 0,
+    created_at: "2025-09-26T05:00:00.000Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "គ្រឿងសំណង់",
+        credit_meta: {
+          dueDate: "2027-01-15",
+          interestMode: "percent",
+          interestRateMonthly: 0,
+          interestStartDate: "2027-01-01",
+          carriedInterestUsd: 1193.5,
+          interestPaidTotalUsd: 0,
+          interestAccountingV2: true,
+        },
+      },
+    ],
+  };
+  const bookFrozen90d = buildDepotCreditBook({
+    orders: [frozenOrder],
+    payments: [],
+    customers: [],
+    todayKey: "2027-04-01",
+  });
+  assert.equal(bookFrozen90d.accounts[0].balanceDueUsd, 3100);
+  assert.equal(bookFrozen90d.accounts[0].accruedInterestUsd, 1193.5);
+  assert.equal(bookFrozen90d.accounts[0].totalPayableWithInterestUsd, 4293.5);
+  assert.equal(bookFrozen90d.accounts[0].isPromiseOverdue, true);
+
+  // 2. Forward-only Rate Reduction (2.5% -> 1.5%/mo locked on 2027-01-01): 30 days later adds ONLY $46.50 (1.5% of $3,100) -> $1,240.00!
+  const loweredRateOrder = {
+    ...frozenOrder,
+    items: [
+      {
+        ...frozenOrder.items[0],
+        credit_meta: {
+          ...frozenOrder.items[0].credit_meta,
+          interestRateMonthly: 1.5,
+        },
+      },
+    ],
+  };
+  const bookLowered30d = buildDepotCreditBook({
+    orders: [loweredRateOrder],
+    payments: [],
+    customers: [],
+    todayKey: "2027-01-31",
+  });
+  assert.equal(bookLowered30d.accounts[0].accruedInterestUsd, 1240);
+  assert.equal(bookLowered30d.accounts[0].totalPayableWithInterestUsd, 4340);
+
+  // 3. Carried-interest-only overdue promise still triggers isPromiseOverdue & appears in Telegram monthly top-unpaid list!
+  const carriedOverdueOrder = {
+    id: "CR-20250926-77777",
+    doc_type: "invoice",
+    status: "confirmed",
+    customer_name: "ពូ វិបុល",
+    total_usd: 1000,
+    paid_usd: 1000,
+    created_at: "2025-09-26T05:00:00.000Z",
+    items: [
+      {
+        is_legacy_credit: true,
+        name: "ស៊ីម៉ង់ត៍",
+        credit_meta: {
+          dueDate: "2026-12-20",
+          interestMode: "percent",
+          interestRateMonthly: 0,
+          interestStartDate: "2027-01-01",
+          carriedInterestUsd: 500,
+          interestPaidTotalUsd: 200,
+          interestAccountingV2: true,
+        },
+      },
+    ],
+  };
+  const bookCarriedOverdue = buildDepotCreditBook({
+    orders: [carriedOverdueOrder],
+    payments: [],
+    customers: [],
+    todayKey: "2027-01-01",
+  });
+  const accCarried = bookCarriedOverdue.accounts[0];
+  assert.equal(accCarried.isPromiseOverdue, true);
+  assert.equal(accCarried.totalAllPaidUsd, 1200);
+  const monthlyTg = formatDepotCreditBookSummaryTelegram({
+    creditBook: bookCarriedOverdue,
+    monthKey: "2027-01",
+  });
+  assert.ok(monthlyTg.includes("ពូ វិបុល") && monthlyTg.includes("$500.00"));
+
+  // 4. Reminder & Account Telegram show totalAllPaidUsd ($500) + Principal/Interest breakdown (not stale $0.00!)
+  const sampleAfterIntPayAcc = {
+    name: "ជាងថា",
+    phone: "012 888 999",
+    totalDebitUsd: 3100,
+    totalCreditPaidUsd: 0,
+    totalInterestPaidUsd: 500,
+    totalAllPaidUsd: 500,
+    balanceDueUsd: 3100,
+    accruedInterestUsd: 693.5,
+    totalPayableWithInterestUsd: 3793.5,
+  };
+  const reminderTxt = formatKhmerCreditReminderText(sampleAfterIntPayAcc);
+  assert.ok(reminderTxt.includes("$500.00") && reminderTxt.includes("ការប្រាក់ $500.00"));
+  const tgAccTxt = formatDepotCreditAccountTelegram(sampleAfterIntPayAcc);
+  assert.ok(tgAccTxt.includes("បានសងសរុប៖ $500.00") && tgAccTxt.includes("ការប្រាក់ $500.00"));
+
+  // 5. Source wiring: backdated paymentDateKey, freezeInterestCheckpoint, waiver chips, receipt splits & zero thermal emoji
+  const apiSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/services/depotApi.js"), "utf8");
+  const tabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotCreditBookTab.jsx"), "utf8");
+  const modalSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/modals/DepotDebtAgreementModal.jsx"), "utf8");
+  const creditPrinterSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/utils/printer/creditBook.js"), "utf8");
+
+  assert.ok(apiSrc.includes("paymentDateKey = \"\"") && apiSrc.includes("freezeInterestCheckpoint = null"));
+  assert.ok(apiSrc.includes("Number(creditMeta.carriedInterestUsd || 0) <= 0.009"));
+  assert.ok(
+    tabSrc.includes("payDateInput") &&
+      tabSrc.includes("handleFreezeFutureInterestNow") &&
+      tabSrc.includes("termLockAccruedInterest") &&
+      tabSrc.includes("អនុគ្រោះការប្រាក់"),
+  );
+  assert.ok(
+    modalSrc.includes("អនុគ្រោះការប្រាក់ -$") &&
+      modalSrc.includes("text-base sm:text-[11px]") &&
+      modalSrc.includes("account.totalPayableWithInterestUsd ?? account.balanceDueUsd"),
+  );
+  assert.ok(
+    creditPrinterSrc.includes("កាត់ចូលការប្រាក់៖") &&
+      creditPrinterSrc.includes("ដើមសល់") &&
+      creditPrinterSrc.includes("[បង់ការប្រាក់]"),
+  );
+  assert.equal(
+    creditPrinterSrc.includes('? "✅ សងដាច់ 100%'),
+    false,
+    "Bluetooth ESC/POS thermal receipt footer must not contain raw ✅ emoji",
+  );
+  assert.equal(/\p{Extended_Pictographic}/u.test(tabSrc), false, "DepotCreditBookTab must remain emoji-free");
+  assert.equal(/\p{Extended_Pictographic}/u.test(modalSrc), false, "DepotDebtAgreementModal must remain emoji-free");
+});
+
+test("Pre-deploy final sweep: Archiver protects active BK-* & carried interest, Cambodia UTC+7 monthly collections, P&L interest tracking, Mart Credit chips & SW v11", () => {
+  // 1. Archiver strictly protects active unconverted Phone Bookings (BK-*) & invoices with remaining carriedInterestUsd > 0
+  const nowMs = Date.parse("2027-01-01T12:00:00.000Z");
+  const arch = findArchivableOldRecords({
+    depotOrders: [
+      {
+        id: "BK-20250101-1001",
+        doc_type: "quotation",
+        status: "quoted",
+        total_usd: 400,
+        paid_usd: 100,
+        created_at: "2025-01-01T05:00:00.000Z",
+        items: [{ name: "ស៊ីម៉ង់ត៍" }],
+      },
+      {
+        id: "DP-20250101-2002",
+        doc_type: "invoice",
+        status: "confirmed",
+        delivery_status: "delivered",
+        total_usd: 1000,
+        paid_usd: 1000,
+        created_at: "2025-01-01T05:00:00.000Z",
+        items: [{ name: "ដែក", credit_meta: { carriedInterestUsd: 350 } }],
+      },
+      {
+        id: "DP-20250101-3003",
+        doc_type: "invoice",
+        status: "completed",
+        delivery_status: "delivered",
+        total_usd: 500,
+        paid_usd: 500,
+        created_at: "2025-01-01T05:00:00.000Z",
+        items: [{ name: "ខ្សាច់" }],
+      },
+    ],
+    martOrders: [],
+    olderThanDays: 365,
+    nowMs,
+  });
+  assert.equal(arch.depotArchiveOrders.length, 1);
+  assert.equal(arch.depotArchiveOrders[0].id, "DP-20250101-3003");
+  assert.equal(arch.skippedUnpaidCount, 2);
+
+  // 2. Monthly Credit Collections respects Cambodia UTC+7 boundary & separates principal vs interest
+  const sampleAccs = [{ allOrders: [{ id: "CR-1" }] }];
+  const samplePays = [
+    // 2026-12-31 18:30 UTC = 2027-01-01 01:30 AM Cambodia time -> belongs to 2027-01!
+    {
+      id: 1,
+      order_id: "CR-1",
+      amount_usd: 500,
+      payment_method: "cash",
+      reference_note: "[ការប្រាក់ / Interest] សងការប្រាក់",
+      created_at: "2026-12-31T18:30:00.000Z",
+    },
+    {
+      id: 2,
+      order_id: "CR-1",
+      amount_usd: 300,
+      payment_method: "bank",
+      reference_note: "បង់សងប្រាក់ដើម FIFO",
+      created_at: "2027-01-01T06:00:00.000Z",
+    },
+  ];
+  const janCol = computeCreditBookMonthlyCollections({
+    accounts: sampleAccs,
+    payments: samplePays,
+    monthKey: "2027-01",
+  });
+  assert.equal(janCol.totalUsd, 800);
+  assert.equal(janCol.interestUsd, 500);
+  assert.equal(janCol.principalUsd, 300);
+  assert.equal(janCol.count, 2);
+
+  // 3. Depot Analytics tracks interestCollectedUsd cleanly
+  const pnl = computeDepotAnalytics({
+    orders: [],
+    payments: samplePays,
+    expenses: [],
+    period: "all",
+    todayKey: "2027-01-01",
+  });
+  assert.equal(pnl.collectedUsd, 800);
+  assert.equal(pnl.interestCollectedUsd, 500);
+
+  // 4. buildDepotCreditBook sorts carried-interest-only accounts above $0 settled accounts
+  const sortedBook = buildDepotCreditBook({
+    orders: [
+      {
+        id: "CR-SETTLED",
+        doc_type: "invoice",
+        status: "completed",
+        customer_name: "Settled User",
+        total_usd: 500,
+        paid_usd: 500,
+        created_at: "2025-01-01T05:00:00.000Z",
+        items: [{ is_legacy_credit: true }],
+      },
+      {
+        id: "CR-CARRIED",
+        doc_type: "invoice",
+        status: "confirmed",
+        customer_name: "Carried Int User",
+        total_usd: 1000,
+        paid_usd: 1000,
+        created_at: "2026-01-01T05:00:00.000Z",
+        items: [
+          {
+            is_legacy_credit: true,
+            credit_meta: { carriedInterestUsd: 400, interestStartDate: "2027-01-01", interestAccountingV2: true },
+          },
+        ],
+      },
+    ],
+    payments: [],
+    customers: [],
+    todayKey: "2027-01-01",
+  });
+  assert.equal(sortedBook.accounts[0].name, "Carried Int User");
+
+  // 5. Wiring checks: DepotReportsTab, api/daily-report.js, Mart CustomerCredits & SW v11
+  const repTabSrc = fs.readFileSync(path.join(ROOT, "src/features/depot/tabs/DepotReportsTab.jsx"), "utf8");
+  const dailySrc = fs.readFileSync(path.join(ROOT, "api/daily-report.js"), "utf8");
+  const martCredSrc = fs.readFileSync(path.join(ROOT, "src/features/mart/tabs/CustomerCredits.jsx"), "utf8");
+  const swSrc = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+
+  assert.ok(repTabSrc.includes("!isLegacyCreditOrder(o) && (o.delivery_status === \"pending\""));
+  assert.ok(repTabSrc.includes("analytics.interestCollectedUsd"));
+  assert.ok(dailySrc.includes("credit_meta?.carriedInterestUsd"));
+  assert.ok(martCredSrc.includes("text-base sm:text-sm font-bold text-slate-900") && martCredSrc.includes("bg-blue-600 text-white shadow-sm"));
+  assert.ok(swSrc.includes('const CACHE_NAME = "sophea-mart-shell-v11"'));
 });

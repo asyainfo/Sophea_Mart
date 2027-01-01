@@ -27,6 +27,7 @@ import {
   FiX,
   FiMapPin,
   FiShield,
+  FiLock,
 } from "react-icons/fi";
 import Button from "../../../shared/components/ui/Button";
 import Modal from "../../../shared/components/ui/Modal";
@@ -37,11 +38,11 @@ import DepotFontSizePicker from "../components/DepotFontSizePicker";
 import DepotKhqrModal from "../modals/DepotKhqrModal";
 import DepotDebtAgreementModal from "../modals/DepotDebtAgreementModal";
 import {
-  allocateFifoPayment,
   buildDepotCreditBook,
   CAMBODIA_CREDIT_PERIOD_PRESETS,
   CAMBODIA_GRACE_PERIOD_OPTIONS,
   computeCreditBookMonthlyCollections,
+  computeCreditRepaymentPlan,
   computeDueDateFromCreditPeriod,
   CREDIT_AGING_BUCKETS,
   extractDepotCreditMeta,
@@ -169,10 +170,12 @@ export default function DepotCreditBookTab({
   const [bookTab, setBookTab] = useState("ledger"); // "ledger" | "pay" | "terms" | "docs"
   const [payUsdInput, setPayUsdInput] = useState("");
   const [payKhrInput, setPayKhrInput] = useState("");
+  const [payDateInput, setPayDateInput] = useState(() => toCambodiaDateKey(new Date()));
   const [payMethod, setPayMethod] = useState("cash");
   const [payNote, setPayNote] = useState("");
   const [includeInterestOnPay, setIncludeInterestOnPay] = useState(false);
   const [payInterestOverride, setPayInterestOverride] = useState("0");
+  const [payAllocationMode, setPayAllocationMode] = useState("interest_first"); // "interest_first" | "principal_first" | "interest_only"
   const [payBusy, setPayBusy] = useState(false);
   const [khqrOpen, setKhqrOpen] = useState(false);
   const [agreementModalState, setAgreementModalState] = useState(null);
@@ -197,6 +200,7 @@ export default function DepotCreditBookTab({
   const [termInterestMode, setTermInterestMode] = useState("percent");
   const [termInterestPct, setTermInterestPct] = useState("0");
   const [termInterestFixedUsd, setTermInterestFixedUsd] = useState("0");
+  const [termLockAccruedInterest, setTermLockAccruedInterest] = useState(true);
   const [termRepaymentNote, setTermRepaymentNote] = useState("");
   const [termFollowUpNote, setTermFollowUpNote] = useState("");
   const [savingTerm, setSavingTerm] = useState(false);
@@ -229,16 +233,38 @@ export default function DepotCreditBookTab({
     [customers, orders, payments, todayKey],
   );
 
+  const statusCounts = useMemo(() => {
+    let unpaid = 0;
+    let overdue_promise = 0;
+    let legacy = 0;
+    let settled = 0;
+    for (const acc of creditBook.accounts) {
+      const openBal = Number(acc.totalPayableWithInterestUsd ?? acc.balanceDueUsd ?? 0);
+      if (openBal > 0.009) unpaid += 1;
+      else settled += 1;
+      if (acc.isPromiseOverdue) overdue_promise += 1;
+      if (acc.hasLegacyDebt) legacy += 1;
+    }
+    return {
+      unpaid,
+      overdue_promise,
+      legacy,
+      settled,
+      all: creditBook.accounts.length,
+    };
+  }, [creditBook.accounts]);
+
   const filteredAccounts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return creditBook.accounts.filter((acc) => {
-      if (statusFilter === "unpaid" && acc.balanceDueUsd <= 0.009) return false;
-      if (statusFilter === "settled" && acc.balanceDueUsd > 0.009) return false;
+      const openBal = Number(acc.totalPayableWithInterestUsd ?? acc.balanceDueUsd ?? 0);
+      if (statusFilter === "unpaid" && openBal <= 0.009) return false;
+      if (statusFilter === "settled" && openBal > 0.009) return false;
       if (statusFilter === "overdue_promise" && !acc.isPromiseOverdue) return false;
       if (statusFilter === "legacy" && !acc.hasLegacyDebt) return false;
 
       if (agingFilter !== "all") {
-        if (acc.balanceDueUsd <= 0.009 || acc.agingBucket.id !== agingFilter) return false;
+        if (openBal <= 0.009 || acc.agingBucket.id !== agingFilter) return false;
       }
       if (yearFilter !== "all") {
         const hasYear = acc.allOrders.some((o) =>
@@ -284,25 +310,22 @@ export default function DepotCreditBookTab({
     return round2(activeAccount.balanceDueUsd + effectiveInterestToPay);
   }, [activeAccount, effectiveInterestToPay]);
 
-  const interestAppliedPreviewUsd = useMemo(
-    () => round2(Math.min(combinedPayUsd, effectiveInterestToPay)),
-    [combinedPayUsd, effectiveInterestToPay],
-  );
-
-  const principalPayPortionUsd = useMemo(
-    () => round2(Math.max(0, combinedPayUsd - interestAppliedPreviewUsd)),
-    [combinedPayUsd, interestAppliedPreviewUsd],
-  );
-
-  const overpayChangeUsd = useMemo(() => {
+  const quickPctBaseUsd = useMemo(() => {
     if (!activeAccount) return 0;
-    return round2(Math.max(0, combinedPayUsd - targetPayTotalUsd));
-  }, [activeAccount, combinedPayUsd, targetPayTotalUsd]);
+    if (payAllocationMode === "interest_only") return effectiveInterestToPay;
+    if (payAllocationMode === "principal_first") return activeAccount.balanceDueUsd;
+    return targetPayTotalUsd;
+  }, [activeAccount, payAllocationMode, effectiveInterestToPay, targetPayTotalUsd]);
 
-  const fifoPreview = useMemo(() => {
-    if (!activeAccount || principalPayPortionUsd <= 0) return null;
-    return allocateFifoPayment(activeAccount.unpaidOrders, principalPayPortionUsd);
-  }, [activeAccount, principalPayPortionUsd]);
+  const repayPlan = useMemo(() => {
+    if (!activeAccount) return null;
+    return computeCreditRepaymentPlan({
+      unpaidOrders: activeAccount.unpaidOrders,
+      amountUsd: combinedPayUsd,
+      agreedInterestUsd: effectiveInterestToPay,
+      allocationMode: payAllocationMode,
+    });
+  }, [activeAccount, combinedPayUsd, effectiveInterestToPay, payAllocationMode]);
 
   const openDebtorBook = (acc, initialTab = "ledger") => {
     setActiveAccKey(acc.accountKey);
@@ -310,12 +333,11 @@ export default function DepotCreditBookTab({
     const hasAccruedInt = Number(acc.accruedInterestUsd || 0) > 0.009;
     setIncludeInterestOnPay(hasAccruedInt);
     setPayInterestOverride(hasAccruedInt ? String(acc.accruedInterestUsd) : "0");
-    const defaultPayAmt =
-      acc.balanceDueUsd > 0
-        ? round2(acc.balanceDueUsd + (hasAccruedInt ? acc.accruedInterestUsd : 0))
-        : 0;
-    setPayUsdInput(defaultPayAmt > 0 ? String(defaultPayAmt) : "");
+    setPayAllocationMode(hasAccruedInt ? "interest_first" : "principal_first");
+    // Leave pay input empty so staff intentionally pick 25%/50%/100% or custom partial amount (prevents accidental 100% payoff!)
+    setPayUsdInput("");
     setPayKhrInput("");
+    setPayDateInput(todayKey);
     setPayMethod("cash");
     setPayNote("");
     setTermDueDate(acc.nextDueDate || "");
@@ -327,6 +349,7 @@ export default function DepotCreditBookTab({
     setTermInterestMode(acc.interestMode || "percent");
     setTermInterestPct(String(acc.interestRateMonthly || 0));
     setTermInterestFixedUsd(String(acc.interestFixedUsd || 0));
+    setTermLockAccruedInterest(true);
     setTermRepaymentNote(acc.repaymentNote || "");
     setTermFollowUpNote("");
     setCopiedReminder(false);
@@ -341,6 +364,15 @@ export default function DepotCreditBookTab({
       );
       return;
     }
+    if (payAllocationMode === "interest_only" && effectiveInterestToPay <= 0.009) {
+      triggerToast?.(
+        isKm
+          ? "គ្មានការប្រាក់សម្រាប់បង់ទេ — សូមជ្រើស «កាត់ប្រាក់ដើមមុន» ឬបញ្ចូលតម្លៃការប្រាក់!"
+          : "No interest amount to pay — choose Principal First or enter agreed interest!",
+        "warning",
+      );
+      return;
+    }
     setPayBusy(true);
     try {
       const kNum = Math.max(0, Number(payKhrInput || 0));
@@ -349,13 +381,27 @@ export default function DepotCreditBookTab({
         kNum > 0
           ? `[${uNum > 0 ? `$${uNum.toFixed(2)} + ` : ""}${Math.round(kNum).toLocaleString()}៛]`
           : "";
-      const fullNote = [payNote.trim() || overrideNote, mixLabel].filter(Boolean).join(" ");
+      const accruedBeforeUsd = round2(Number(activeAccount.accruedInterestUsd || 0));
+      const interestWaivedUsd =
+        accruedBeforeUsd > 0.009 && effectiveInterestToPay < accruedBeforeUsd - 0.009
+          ? round2(accruedBeforeUsd - effectiveInterestToPay)
+          : 0;
+      const waiverLabel =
+        interestWaivedUsd > 0.009 ? `[អនុគ្រោះការប្រាក់ -$${interestWaivedUsd.toFixed(2)}]` : "";
+      const fullNote = [payNote.trim() || overrideNote, mixLabel, waiverLabel]
+        .filter(Boolean)
+        .join(" ");
+      const chosenPayDate = /^\d{4}-\d{2}-\d{2}$/.test(String(payDateInput || "").trim())
+        ? String(payDateInput).trim()
+        : todayKey;
 
-      const prevBalanceUsd = activeAccount.balanceDueUsd;
+      const prevTotalDueUsd = round2(activeAccount.balanceDueUsd + effectiveInterestToPay);
       const res = await depotApi.recordCreditSettlementWithInterest({
         unpaidOrders: activeAccount.unpaidOrders,
         amountUsd: combinedPayUsd,
         agreedInterestUsd: effectiveInterestToPay,
+        allocationMode: payAllocationMode,
+        settlementDateKey: chosenPayDate,
         paymentMethod: payMethod,
         referenceNote: fullNote || "បង់សងបំណុល FIFO",
         actorEmail,
@@ -366,44 +412,55 @@ export default function DepotCreditBookTab({
       }
       const interestPaid = Number(res.interestPaidUsd || 0);
       const principalPaid = Number(res.principalPaidUsd || 0);
-      const nextRemaining = round2(Math.max(0, prevBalanceUsd - principalPaid));
+      const nextRemainingPrincipal = Number(res.remainingPrincipalAfterUsd ?? Math.max(0, activeAccount.balanceDueUsd - principalPaid));
+      const nextRemainingInterest = Number(res.nextCarriedInterestUsd ?? Math.max(0, effectiveInterestToPay - interestPaid));
+      const nextRemainingTotal = round2(nextRemainingPrincipal + nextRemainingInterest);
+      const settledAll = nextRemainingTotal <= 0.009;
       const receiptObj = {
         receiptId: `CRPAY-${Date.now().toString().slice(-6)}`,
         accountKey: activeAccount.accountKey,
         accountSnapshot: activeAccount,
-        paidAt: new Date().toISOString(),
+        paidAt:
+          chosenPayDate !== todayKey
+            ? `${chosenPayDate}T05:00:00.000Z`
+            : new Date().toISOString(),
         customerName: activeAccount.name,
         customerPhone: activeAccount.phone,
         siteLocation: activeAccount.siteLocation,
         paymentMethod: payMethod,
+        allocationMode: payAllocationMode,
         note: [
           fullNote || (isKm ? "បង់សងបំណុល FIFO" : "FIFO Credit Payment"),
-          interestPaid > 0.009 ? `(${isKm ? "រួមទាំងការប្រាក់" : "incl. interest"} ${fmt(interestPaid)})` : "",
+          interestPaid > 0.009 ? `(${isKm ? "ការប្រាក់" : "interest"} ${fmt(interestPaid)})` : "",
         ]
           .filter(Boolean)
           .join(" "),
-        previousBalanceUsd: round2(prevBalanceUsd + interestPaid),
+        previousBalanceUsd: prevTotalDueUsd,
         paidUsd: Number(res.appliedUsd || 0),
         interestPaidUsd: interestPaid,
         principalPaidUsd: principalPaid,
-        remainingBalanceUsd: nextRemaining,
+        interestWaivedUsd,
+        remainingPrincipalUsd: nextRemainingPrincipal,
+        remainingInterestUsd: nextRemainingInterest,
+        remainingBalanceUsd: nextRemainingTotal,
+        settledAll,
         allocations: res.allocations || [],
       };
       setPayUsdInput("");
       setPayKhrInput("");
       setPayNote("");
-      setIncludeInterestOnPay(false);
-      setPayInterestOverride("0");
+      setPayInterestOverride(String(nextRemainingInterest));
+      setIncludeInterestOnPay(nextRemainingInterest > 0.009);
       setBookTab("ledger");
       setPaymentReceipt(receiptObj);
       triggerToast?.(
-        isKm
-          ? interestPaid > 0.009
-            ? `បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} (ការប្រាក់ ${fmt(interestPaid)} + ប្រាក់ដើម ${fmt(principalPaid)})!`
-            : `បានកត់ត្រាការបង់សង ${fmt(res.appliedUsd)} ចូល ${res.settledCount} បំណុល (FIFO)!`
-          : interestPaid > 0.009
-            ? `Settled ${fmt(res.appliedUsd)} (Interest ${fmt(interestPaid)} + Principal ${fmt(principalPaid)})!`
-            : `Settled ${fmt(res.appliedUsd)} across ${res.settledCount} credit(s)!`,
+        settledAll
+          ? isKm
+            ? `${activeAccount.name} បានសងផ្តាច់ ១០០% (${fmt(res.appliedUsd)}) — ផ្ទេរទៅផ្ទាំង «សងដាច់ហើយ»!`
+            : `${activeAccount.name} settled 100% (${fmt(res.appliedUsd)}) — moved to Settled tab!`
+          : isKm
+            ? `បានកត់ត្រាសង ${fmt(res.appliedUsd)} (ការប្រាក់ ${fmt(interestPaid)} + ប្រាក់ដើម ${fmt(principalPaid)}) → នៅជំពាក់សរុប ${fmt(nextRemainingTotal)}!`
+            : `Recorded ${fmt(res.appliedUsd)} (Interest ${fmt(interestPaid)} + Principal ${fmt(principalPaid)}) → Remaining ${fmt(nextRemainingTotal)}!`,
         "success",
       );
       onReload?.(true);
@@ -425,6 +482,22 @@ export default function DepotCreditBookTab({
         termInterestMode === "fixed_monthly" || termInterestMode === "custom_usd"
           ? termInterestMode
           : "percent";
+      const nextPct = safeMode === "percent" ? Math.max(0, Number(termInterestPct || 0)) : 0;
+      const nextFixed = safeMode !== "percent" ? Math.max(0, round2(Number(termInterestFixedUsd || 0))) : 0;
+      const interestChanged =
+        safeMode !== (activeAccount.interestMode || "percent") ||
+        Math.abs(nextPct - Number(activeAccount.interestRateMonthly || 0)) > 0.001 ||
+        Math.abs(nextFixed - Number(activeAccount.interestFixedUsd || 0)) > 0.009;
+      const freezeInterestCheckpoint =
+        termLockAccruedInterest &&
+        interestChanged &&
+        Number(activeAccount.accruedInterestUsd || 0) > 0.009
+          ? {
+              dateKey: todayKey,
+              carriedInterestUsd: Number(activeAccount.accruedInterestUsd || 0),
+            }
+          : null;
+
       const { error } = await depotApi.updateAccountCreditTerms(
         targetOrders,
         {
@@ -435,11 +508,12 @@ export default function DepotCreditBookTab({
           guarantorName: termGuarantorName.trim(),
           guarantorPhone: termGuarantorPhone.trim(),
           interestMode: safeMode,
-          interestRateMonthly: safeMode === "percent" ? Math.max(0, Number(termInterestPct || 0)) : 0,
-          interestFixedUsd: safeMode !== "percent" ? Math.max(0, round2(Number(termInterestFixedUsd || 0))) : 0,
+          interestRateMonthly: nextPct,
+          interestFixedUsd: nextFixed,
           repaymentNote: termRepaymentNote.trim(),
         },
         termFollowUpNote,
+        { freezeInterestCheckpoint },
       );
       if (error) {
         triggerToast?.(error.message || "Update failed", "error");
@@ -447,9 +521,57 @@ export default function DepotCreditBookTab({
       }
       setTermFollowUpNote("");
       triggerToast?.(
+        freezeInterestCheckpoint
+          ? isKm
+            ? `បានចាក់សោការប្រាក់ ${fmt(freezeInterestCheckpoint.carriedInterestUsd)} ដល់ថ្ងៃនេះ និងអនុវត្តអត្រាថ្មីពីថ្ងៃនេះតទៅ!`
+            : `Locked ${fmt(freezeInterestCheckpoint.carriedInterestUsd)} accrued interest to today and applied new rate going forward!`
+          : isKm
+            ? `បានរក្សាទុកលក្ខខណ្ឌ និងការប្រាក់លើគ្រប់បំណុល (${targetOrders.length}) របស់អតិថិជននេះ!`
+            : `Saved interest terms & promise date across ${targetOrders.length} credit(s)!`,
+        "success",
+      );
+      onReload?.(true);
+    } finally {
+      setSavingTerm(false);
+    }
+  };
+
+  // 1-Tap Freeze Future Interest: keeps all interest accrued up to today in carriedInterestUsd & sets future monthly rate to 0%
+  const handleFreezeFutureInterestNow = async () => {
+    if (!activeAccount || savingTerm) return;
+    const targetOrders = activeAccount.unpaidOrders.length
+      ? activeAccount.unpaidOrders
+      : activeAccount.allOrders;
+    if (!targetOrders.length) return;
+    setSavingTerm(true);
+    try {
+      const frozenUsd = round2(Number(activeAccount.accruedInterestUsd || 0));
+      const { error } = await depotApi.updateAccountCreditTerms(
+        targetOrders,
+        {
+          interestMode: "percent",
+          interestRateMonthly: 0,
+          interestFixedUsd: 0,
+        },
+        `ផ្អាកគិតការប្រាក់ថ្មី 0%/ខែ ចាប់ពីថ្ងៃ ${todayKey} (ចាក់សោការប្រាក់ចាស់ ${fmt(frozenUsd)})`,
+        {
+          freezeInterestCheckpoint: {
+            dateKey: todayKey,
+            carriedInterestUsd: frozenUsd,
+          },
+        },
+      );
+      if (error) {
+        triggerToast?.(error.message || "Freeze failed", "error");
+        return;
+      }
+      setTermInterestMode("percent");
+      setTermInterestPct("0");
+      setTermInterestFixedUsd("0");
+      triggerToast?.(
         isKm
-          ? `បានរក្សាទុកលក្ខខណ្ឌ និងការប្រាក់លើគ្រប់បំណុល (${targetOrders.length}) របស់អតិថិជននេះ!`
-          : `Saved interest terms & promise date across ${targetOrders.length} credit(s)!`,
+          ? `បានផ្អាកការប្រាក់ថ្មី (0%/ខែ) ចាប់ពីថ្ងៃនេះ — រក្សាការប្រាក់ចាស់ ${fmt(frozenUsd)} ទុកដដែល!`
+          : `Frozen future interest at 0%/mo from today — kept ${fmt(frozenUsd)} accrued interest intact!`,
         "success",
       );
       onReload?.(true);
@@ -1235,23 +1357,34 @@ export default function DepotCreditBookTab({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
-              { id: "unpaid", label: isKm ? "កំពុងជំពាក់" : "Unpaid" },
-              { id: "overdue_promise", label: isKm ? "ហួសថ្ងៃសន្យាសង" : "Missed Promise" },
-              { id: "legacy", label: isKm ? "សៀវភៅចាស់ (1–5ឆ្នាំ)" : "Paper-Book / Legacy" },
-              { id: "settled", label: isKm ? "សងដាច់ហើយ" : "Settled" },
-              { id: "all", label: isKm ? "ទាំងអស់" : "All" },
+              { id: "unpaid", label: isKm ? "កំពុងជំពាក់" : "Unpaid", count: statusCounts.unpaid },
+              { id: "overdue_promise", label: isKm ? "ហួសថ្ងៃសន្យាសង" : "Missed Promise", count: statusCounts.overdue_promise },
+              { id: "legacy", label: isKm ? "សៀវភៅចាស់ (1–5ឆ្នាំ)" : "Paper-Book / Legacy", count: statusCounts.legacy },
+              { id: "settled", label: isKm ? "សងដាច់ហើយ" : "Settled", count: statusCounts.settled },
+              { id: "all", label: isKm ? "ទាំងអស់" : "All", count: statusCounts.all },
             ].map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setStatusFilter(t.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
                   statusFilter === t.id
                     ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
-                {t.label}
+                <span>{t.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[10px] font-black tabular-nums ${
+                    statusFilter === t.id
+                      ? "bg-white/20 dark:bg-slate-900/15"
+                      : t.id === "settled" && t.count > 0
+                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                        : "bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {t.count}
+                </span>
               </button>
             ))}
           </div>
@@ -1305,6 +1438,11 @@ export default function DepotCreditBookTab({
                     <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
                       {acc.name}
                     </h3>
+                    {acc.totalPayableWithInterestUsd <= 0.009 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[10px] font-extrabold">
+                        <FiCheckCircle size={10} /> {isKm ? "សងដាច់ ១០០%" : "Settled 100%"}
+                      </span>
+                    )}
                     {acc.balanceDueUsd > 0.009 && (
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
@@ -1420,7 +1558,7 @@ export default function DepotCreditBookTab({
                     {isKm ? "ឥណទាន (បានសង)" : "Credit (Paid)"}
                   </div>
                   <div className="font-extrabold text-emerald-600 dark:text-emerald-400">
-                    {fmt(acc.totalCreditPaidUsd)}
+                    {fmt(acc.totalAllPaidUsd ?? acc.totalCreditPaidUsd)}
                   </div>
                 </div>
                 <div>
@@ -1435,7 +1573,7 @@ export default function DepotCreditBookTab({
 
               {/* Actions */}
               <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                {acc.balanceDueUsd > 0.009 && (
+                {acc.totalPayableWithInterestUsd > 0.009 && (
                   <Button
                     small
                     variant="success"
@@ -1459,7 +1597,8 @@ export default function DepotCreditBookTab({
                 >
                   <FiFileText size={13} /> {isKm ? "លិខិតបំណុល" : "Agreement"}
                 </Button>
-                {(acc.totalCreditPaidUsd > 0.009 || acc.balanceDueUsd <= 0.009) && (
+                {((acc.totalAllPaidUsd ?? acc.totalCreditPaidUsd) > 0.009 ||
+                  acc.totalPayableWithInterestUsd <= 0.009) && (
                   <Button
                     small
                     variant="secondary"
@@ -1471,7 +1610,7 @@ export default function DepotCreditBookTab({
                     }
                   >
                     <FiCheckCircle size={13} />{" "}
-                    {acc.balanceDueUsd <= 0.009
+                    {acc.totalPayableWithInterestUsd <= 0.009
                       ? isKm
                         ? "លិខិតបិទបំណុល"
                         : "Payoff Doc"
@@ -1480,7 +1619,7 @@ export default function DepotCreditBookTab({
                         : "Settlement"}
                   </Button>
                 )}
-                {acc.balanceDueUsd > 0.009 && (
+                {acc.totalPayableWithInterestUsd > 0.009 && (
                   <Button
                     small
                     variant="secondary"
@@ -2132,8 +2271,13 @@ export default function DepotCreditBookTab({
                     {isKm ? "បានសងសរុប (Credit)" : "Total Credit Paid"}
                   </div>
                   <div className="text-base font-black text-emerald-600 dark:text-emerald-400">
-                    {fmt(activeAccount.totalCreditPaidUsd)}
+                    {fmt(activeAccount.totalAllPaidUsd ?? activeAccount.totalCreditPaidUsd)}
                   </div>
+                  {Number(activeAccount.totalInterestPaidUsd || 0) > 0.009 && (
+                    <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      {isKm ? "ការប្រាក់" : "Int."}: {fmt(activeAccount.totalInterestPaidUsd)}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[10.5px] font-bold text-slate-400">
@@ -2152,7 +2296,7 @@ export default function DepotCreditBookTab({
               </div>
 
               {(activeAccount.accruedInterestUsd > 0.009 || formatInterestRuleBadge(activeAccount, isKm)) &&
-                activeAccount.balanceDueUsd > 0.009 && (
+                activeAccount.totalPayableWithInterestUsd > 0.009 && (
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-extrabold text-[10.5px]">
@@ -2269,6 +2413,11 @@ export default function DepotCreditBookTab({
                                     : "Sales Invoice"}
                               </span>
                             )}
+                            {ev.isInterestPayment && (
+                              <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300">
+                                {isKm ? "បង់ការប្រាក់" : "Interest Paid"}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">{ev.refCode}</div>
                         </td>
@@ -2325,16 +2474,33 @@ export default function DepotCreditBookTab({
                                     siteLocation: activeAccount.siteLocation,
                                     paymentMethod: ev.method || "cash",
                                     note: ev.description || "",
-                                    previousBalanceUsd: round2(ev.runningBalanceUsd + ev.creditUsd),
+                                    previousBalanceUsd: ev.isInterestPayment
+                                      ? round2(
+                                          ev.runningBalanceUsd +
+                                            Number(activeAccount.accruedInterestUsd || 0) +
+                                            ev.creditUsd,
+                                        )
+                                      : round2(ev.runningBalanceUsd + ev.creditUsd),
                                     paidUsd: ev.creditUsd,
-                                    remainingBalanceUsd: ev.runningBalanceUsd,
+                                    interestPaidUsd: ev.isInterestPayment ? ev.creditUsd : 0,
+                                    principalPaidUsd: ev.isInterestPayment ? 0 : ev.creditUsd,
+                                    remainingPrincipalUsd: ev.runningBalanceUsd,
+                                    remainingInterestUsd: ev.isInterestPayment
+                                      ? Number(activeAccount.accruedInterestUsd || 0)
+                                      : undefined,
+                                    remainingBalanceUsd: ev.isInterestPayment
+                                      ? round2(ev.runningBalanceUsd + Number(activeAccount.accruedInterestUsd || 0))
+                                      : ev.runningBalanceUsd,
                                     allocations: ev.refCode
                                       ? [
                                           {
-                                            orderId: ev.refCode,
+                                            orderId: ev.isInterestPayment
+                                              ? `${ev.refCode} (ការប្រាក់)`
+                                              : ev.refCode,
                                             applyUsd: ev.creditUsd,
                                             remainingAfterUsd: ev.runningBalanceUsd,
-                                            willSettle: ev.runningBalanceUsd <= 0.009,
+                                            willSettle:
+                                              !ev.isInterestPayment && ev.runningBalanceUsd <= 0.009,
                                           },
                                         ]
                                       : [],
@@ -2365,104 +2531,243 @@ export default function DepotCreditBookTab({
               </div>
             )}
 
-            {/* TAB 2: DUAL-CURRENCY USD + KHR FIFO SETTLEMENT */}
+            {/* TAB 2: DUAL-CURRENCY USD + KHR CAMBODIAN REPAYMENT (INTEREST / PRINCIPAL / FIFO) */}
             {bookTab === "pay" && (
               <div className="space-y-3">
-                {activeAccount.unpaidOrders.length === 0 ? (
-                  <div className="p-6 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-1">
+                {activeAccount.totalPayableWithInterestUsd <= 0.009 ? (
+                  <div className="p-6 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-2">
                     <FiCheckCircle size={26} className="mx-auto text-emerald-600" />
                     <div className="font-extrabold text-emerald-700 dark:text-emerald-300">
                       {isKm ? "គណនីនេះបានសងដាច់ ១០០% រួចរាល់!" : "Debt fully settled!"}
                     </div>
+                    <Button
+                      small
+                      variant="secondary"
+                      onClick={() => openAgreementModal(activeAccount, "settlement")}
+                    >
+                      <FiFileText size={13} />{" "}
+                      {isKm ? "បោះពុម្ពលិខិតបិទបំណុល ១០០% A4 (ផ្តិតមេដៃ)" : "Print A4 Full Payoff Certificate"}
+                    </Button>
                   </div>
                 ) : (
                   <>
+                    {/* 3 Authentic Cambodian Repayment Allocation Modes */}
+                    {(activeAccount.accruedInterestUsd > 0.009 || includeInterestOnPay) && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                        <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                          {isKm ? "របៀបកាត់ប្រាក់សងបំណុល (ស្តង់ដារកម្ពុជា)៖" : "Cambodian Repayment Allocation Mode:"}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                          {[
+                            {
+                              id: "interest_first",
+                              km: "កាត់ការប្រាក់មុន → ប្រាក់ដើម",
+                              en: "Interest First -> Principal",
+                              subKm: "សងការប្រាក់មុន សល់ទើបកាត់ដើម",
+                              subEn: "Standard: settle interest, rest cuts principal",
+                            },
+                            {
+                              id: "principal_first",
+                              km: "កាត់ប្រាក់ដើមមុន (ការប្រាក់ទុកក្រោយ)",
+                              en: "Principal First (Carry Interest)",
+                              subKm: "បន្ថយប្រាក់ដើមឱ្យការប្រាក់ខែក្រោយចុះ",
+                              subEn: "Reduces principal so next month interest drops",
+                            },
+                            {
+                              id: "interest_only",
+                              km: "បង់តែការប្រាក់ (ទុកដើមដដែល)",
+                              en: "Interest Only (Keep Principal)",
+                              subKm: "បង់កាត់តែការប្រាក់ មិនប៉ះពាល់ប្រាក់ដើម",
+                              subEn: "Pays interest only without changing principal",
+                            },
+                          ].map((m) => {
+                            const active = payAllocationMode === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  setPayAllocationMode(m.id);
+                                  if (m.id !== "principal_first" && !includeInterestOnPay && activeAccount.accruedInterestUsd > 0.009) {
+                                    setIncludeInterestOnPay(true);
+                                    setPayInterestOverride(String(activeAccount.accruedInterestUsd));
+                                  }
+                                }}
+                                className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                                  active
+                                    ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                                    : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400"
+                                }`}
+                              >
+                                <div className="text-[11px] font-extrabold leading-snug">
+                                  {isKm ? m.km : m.en}
+                                </div>
+                                <div className="text-[10px] opacity-75 leading-tight mt-0.5">
+                                  {isKm ? m.subKm : m.subEn}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Quick Amount + Percentage Fill Bar (Dynamic active highlight!) */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
                         {isKm
                           ? `អាចបង់លាយគ្នាទាំង ដុល្លារ ($) និង រៀល (៛) — អត្រា $1 = ${exchangeRate.toLocaleString()}៛`
                           : `Supports mixed USD + KHR payment ($1 = ${exchangeRate.toLocaleString()}៛)`}
                       </span>
-                      <div className="flex items-center gap-1">
-                        {[0.25, 0.5, 1].map((pct) => (
-                          <button
-                            key={pct}
-                            type="button"
-                            onClick={() => {
-                              setPayUsdInput(String(round2(targetPayTotalUsd * pct)));
-                              setPayKhrInput("");
-                            }}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ${
-                              pct === 1
-                                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                                : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
-                            }`}
-                          >
-                            {Math.round(pct * 100)}%
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Optional Agreed Interest Adjustment Box (Charge, Discount, Custom Price, or Waive to $0) */}
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={includeInterestOnPay}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setIncludeInterestOnPay(checked);
-                            const nextInt = checked
-                              ? Number(payInterestOverride || activeAccount.accruedInterestUsd || 0)
-                              : 0;
-                            if (checked && Number(payInterestOverride || 0) <= 0 && activeAccount.accruedInterestUsd > 0) {
-                              setPayInterestOverride(String(activeAccount.accruedInterestUsd));
-                            }
-                            setPayUsdInput(String(round2(activeAccount.balanceDueUsd + nextInt)));
-                            setPayKhrInput("");
-                          }}
-                          className="w-4 h-4 rounded accent-slate-900 dark:accent-white"
-                        />
-                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                          {isKm ? "គិតការប្រាក់ព្រមព្រៀងលើកនេះ" : "Include Agreed Interest"}
-                          {formatInterestRuleBadge(activeAccount, isKm) && (
-                            <span className="ml-1.5 text-[10.5px] font-bold text-amber-600 dark:text-amber-400">
-                              ({formatInterestRuleBadge(activeAccount, isKm)})
-                            </span>
-                          )}
-                        </span>
-                      </label>
-
-                      <div className="flex items-center gap-2">
-                        {includeInterestOnPay && (
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[11px] font-bold text-slate-500">
-                              {isKm ? "ការប្រាក់ ($):" : "Int ($):"}
-                            </span>
-                            <input
-                              type="number"
-                              step="any"
-                              min="0"
-                              value={payInterestOverride}
-                              onChange={(e) => {
-                                setPayInterestOverride(e.target.value);
-                                const nextInt = Math.max(0, round2(Number(e.target.value || 0)));
-                                setPayUsdInput(String(round2(activeAccount.balanceDueUsd + nextInt)));
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[100, 200, 500].map((fixedAmt) => {
+                          const isSelected =
+                            combinedPayUsd > 0 && Math.abs(combinedPayUsd - fixedAmt) < 0.02;
+                          return (
+                            <button
+                              key={fixedAmt}
+                              type="button"
+                              onClick={() => {
+                                setPayUsdInput(String(fixedAmt));
                                 setPayKhrInput("");
                               }}
-                              className="w-24 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-black text-amber-700 dark:text-amber-400 tabular-nums"
-                            />
-                          </div>
-                        )}
-                        <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                          {isKm ? "សរុបត្រូវសង" : "Total Due"}:{" "}
-                          <strong className="text-slate-900 dark:text-white">{fmt(targetPayTotalUsd)}</strong>
-                        </span>
+                              className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer transition ${
+                                isSelected
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                              }`}
+                            >
+                              ${fixedAmt}
+                            </button>
+                          );
+                        })}
+                        {[0.25, 0.5, 1].map((pct) => {
+                          const targetVal = round2(quickPctBaseUsd * pct);
+                          const isSelected =
+                            targetVal > 0 && Math.abs(combinedPayUsd - targetVal) < 0.02;
+                          return (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                setPayUsdInput(targetVal > 0 ? String(targetVal) : "");
+                                setPayKhrInput("");
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer transition ${
+                                isSelected
+                                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                              }`}
+                            >
+                              {Math.round(pct * 100)}%
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {/* Optional Agreed Interest Adjustment Box (Charge, Discount/Waive, or Override) */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={includeInterestOnPay}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setIncludeInterestOnPay(checked);
+                              if (checked && Number(payInterestOverride || 0) <= 0 && activeAccount.accruedInterestUsd > 0) {
+                                setPayInterestOverride(String(activeAccount.accruedInterestUsd));
+                              }
+                            }}
+                            className="w-4 h-4 rounded accent-slate-900 dark:accent-white"
+                          />
+                          <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                            {isKm ? "គិតការប្រាក់ព្រមព្រៀងដល់ថ្ងៃនេះ" : "Include Agreed Interest to Today"}
+                            {formatInterestRuleBadge(activeAccount, isKm) && (
+                              <span className="ml-1.5 text-[10.5px] font-bold text-amber-600 dark:text-amber-400">
+                                ({formatInterestRuleBadge(activeAccount, isKm)})
+                              </span>
+                            )}
+                          </span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          {includeInterestOnPay && (
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-500">
+                                {isKm ? "ការប្រាក់ ($):" : "Int ($):"}
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={payInterestOverride}
+                                onChange={(e) => setPayInterestOverride(e.target.value)}
+                                className="w-24 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base sm:text-xs font-black text-amber-700 dark:text-amber-400 tabular-nums"
+                              />
+                            </div>
+                          )}
+                          <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                            {isKm ? "សរុបត្រូវសង" : "Total Due"}:{" "}
+                            <strong className="text-slate-900 dark:text-white">{fmt(targetPayTotalUsd)}</strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* 1-Tap Cambodian Interest Waiver / Discount Chips */}
+                      {activeAccount.accruedInterestUsd > 0.009 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-400 mr-0.5">
+                              {isKm ? "អនុគ្រោះការប្រាក់៖" : "Interest Waiver:"}
+                            </span>
+                            {[
+                              { pct: 1, km: "គិតពេញ 100%", en: "Full 100%" },
+                              { pct: 0.75, km: "បញ្ចុះ 25%", en: "-25%" },
+                              { pct: 0.5, km: "បញ្ចុះ 50%", en: "-50%" },
+                              { pct: 0, km: "អនុគ្រោះ $0", en: "Waive $0" },
+                            ].map((opt) => {
+                              const val = round2(activeAccount.accruedInterestUsd * opt.pct);
+                              const activeChip =
+                                opt.pct === 0
+                                  ? !includeInterestOnPay || effectiveInterestToPay <= 0.009
+                                  : includeInterestOnPay && Math.abs(effectiveInterestToPay - val) < 0.02;
+                              return (
+                                <button
+                                  key={opt.pct}
+                                  type="button"
+                                  onClick={() => {
+                                    if (opt.pct === 0) {
+                                      setIncludeInterestOnPay(false);
+                                      setPayInterestOverride("0");
+                                    } else {
+                                      setIncludeInterestOnPay(true);
+                                      setPayInterestOverride(String(val));
+                                    }
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition ${
+                                    activeChip
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400"
+                                  }`}
+                                >
+                                  {isKm ? opt.km : opt.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {effectiveInterestToPay < activeAccount.accruedInterestUsd - 0.009 && (
+                            <span className="text-[10.5px] font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              {isKm ? "អនុគ្រោះ/បញ្ចុះ" : "Waived"}: -
+                              {fmt(round2(activeAccount.accruedInterestUsd - effectiveInterestToPay))}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 min-w-0">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-500 mb-1">
                           {isKm ? "ទទួលប្រាក់ដុល្លារ ($ USD)" : "Amount USD ($)"}
@@ -2473,7 +2778,7 @@ export default function DepotCreditBookTab({
                           min="0"
                           value={payUsdInput}
                           onChange={(e) => setPayUsdInput(e.target.value)}
-                          placeholder="0.00"
+                          placeholder={isKm ? "ឧ. 500 ឬចុច 25%/50%/100%" : "e.g. 500 or tap 25%/50%/100%"}
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-black"
                         />
                       </div>
@@ -2504,37 +2809,106 @@ export default function DepotCreditBookTab({
                           <option value="bank">{isKm ? "ABA KHQR / ធនាគារ" : "ABA KHQR / Bank"}</option>
                         </select>
                       </div>
+                      <div className="min-w-0 overflow-hidden">
+                        <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                          {isKm ? "ថ្ងៃទទួលប្រាក់ (អាចកែថ្ងៃចាស់)" : "Payment Date"}
+                        </label>
+                        <input
+                          type="date"
+                          value={payDateInput}
+                          max={todayKey}
+                          onChange={(e) => setPayDateInput(e.target.value || todayKey)}
+                          className="block w-full min-w-0 max-w-full appearance-none px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-bold"
+                        />
+                      </div>
                     </div>
 
-                    {combinedPayUsd > 0 && (
-                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
+                    {combinedPayUsd > 0 && repayPlan && (
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs tabular-nums">
                         <div className="flex items-center justify-between font-extrabold">
                           <span>{isKm ? "សរុបទឹកប្រាក់បង់លើកនេះ" : "Total Payment Applied"}</span>
-                          <span className="text-emerald-600 dark:text-emerald-400 text-sm tabular-nums">
-                            {fmt(Math.min(combinedPayUsd, targetPayTotalUsd))} ({fmtKHR(Math.min(combinedPayUsd, targetPayTotalUsd))})
+                          <span className="text-emerald-600 dark:text-emerald-400 text-sm">
+                            {fmt(repayPlan.totalAppliedUsd)} ({fmtKHR(repayPlan.totalAppliedUsd)})
                           </span>
                         </div>
-                        {interestAppliedPreviewUsd > 0.009 && (
-                          <div className="flex items-center justify-between text-[11px] font-bold text-amber-700 dark:text-amber-400 tabular-nums">
-                            <span>{isKm ? "ទូទាត់ការប្រាក់ព្រមព្រៀង" : "Agreed Interest Settlement"}</span>
-                            <span>+{fmt(interestAppliedPreviewUsd)}</span>
-                          </div>
-                        )}
-                        {fifoPreview?.allocations?.map((al) => (
+                        <div className="flex items-center justify-between text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                          <span>{isKm ? "• កាត់ចូលការប្រាក់" : "• Applied to Interest"}</span>
+                          <span>{fmt(repayPlan.interestPaidUsd)}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          <span>{isKm ? "• កាត់ចូលប្រាក់ដើម (FIFO)" : "• Applied to Principal (FIFO)"}</span>
+                          <span>{fmt(repayPlan.principalPaidUsd)}</span>
+                        </div>
+                        {repayPlan.fifoAllocations.map((al) => (
                           <div
                             key={al.orderId}
-                            className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums"
+                            className="flex items-center justify-between text-[10.5px] text-slate-500 pl-2"
                           >
                             <span className="font-mono font-bold">{al.orderId}</span>
                             <span>
-                              +{fmt(al.applyUsd)} ({al.willSettle ? (isKm ? "ដាច់" : "Cleared") : `${isKm ? "សល់" : "Left"} ${fmt(al.remainingAfterUsd)}`})
+                              +{fmt(al.applyUsd)} ({al.willSettle ? (isKm ? "ដាច់ដើម" : "Cleared") : `${isKm ? "សល់ដើម" : "Left"} ${fmt(al.remainingAfterUsd)}`})
                             </span>
                           </div>
                         ))}
-                        {overpayChangeUsd > 0.009 && (
-                          <div className="pt-1.5 mt-1 border-t border-dashed border-amber-300 dark:border-amber-500/40 flex items-center justify-between text-[11px] font-extrabold text-amber-700 dark:text-amber-400 tabular-nums">
-                            <span>{isKm ? "ប្រាក់អាប់ជូនអតិថិជនវិញ (លើសបំណុល)" : "Change to Return (Overpaid)"}</span>
-                            <span>{fmt(overpayChangeUsd)} ({fmtKHR(overpayChangeUsd)})</span>
+                        <div className="pt-2 mt-1 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
+                          <div>
+                            <div className="text-[10px] text-slate-400 font-bold">
+                              {isKm ? "ប្រាក់ដើមនៅសល់" : "Principal Left"}
+                            </div>
+                            <div className="font-extrabold text-slate-900 dark:text-white">
+                              {fmt(repayPlan.remainingPrincipalAfterUsd)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-amber-600 font-bold">
+                              {isKm ? "ការប្រាក់នៅសល់" : "Interest Left"}
+                            </div>
+                            <div className="font-extrabold text-amber-600 dark:text-amber-400">
+                              {fmt(repayPlan.nextCarriedInterestUsd)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400 font-bold">
+                              {isKm ? "នៅជំពាក់សរុបថ្មី" : "New Total Due"}
+                            </div>
+                            <div
+                              className={`font-black ${
+                                repayPlan.willFullySettle
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {repayPlan.willFullySettle
+                                ? isKm
+                                  ? "សងដាច់ ១០០%"
+                                  : "100% PAID"
+                                : fmt(repayPlan.remainingTotalAfterUsd)}
+                            </div>
+                          </div>
+                        </div>
+                        {repayPlan.overpayChangeUsd > 0.009 && (
+                          <div className="pt-1.5 mt-1 border-t border-dashed border-amber-300 dark:border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold text-amber-700 dark:text-amber-400">
+                            <span>
+                              {payAllocationMode === "interest_only"
+                                ? isKm
+                                  ? "លើសការប្រាក់ — ប្រាក់សល់អាប់វិញ ឬប្តូរទៅកាត់ដើមផង"
+                                  : "Exceeds interest — return change or apply excess to principal"
+                                : isKm
+                                  ? "ប្រាក់អាប់ជូនអតិថិជនវិញ (លើសបំណុល)"
+                                  : "Change to Return (Overpaid)"}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span>{fmt(repayPlan.overpayChangeUsd)} ({fmtKHR(repayPlan.overpayChangeUsd)})</span>
+                              {payAllocationMode === "interest_only" && activeAccount.balanceDueUsd > 0.009 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPayAllocationMode("interest_first")}
+                                  className="px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-[10px] font-extrabold cursor-pointer"
+                                >
+                                  {isKm ? "កាត់ដើមបន្ត" : "Apply to Principal"}
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -2772,6 +3146,43 @@ export default function DepotCreditBookTab({
                           </button>
                         ))}
                   </div>
+                  {/* Checkpoint Protection & 1-Tap Stop/Freeze Future Interest (Real-life Cambodian Debt Negotiation!) */}
+                  {activeAccount.accruedInterestUsd > 0.009 && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <label className="flex items-start gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={termLockAccruedInterest}
+                          onChange={(e) => setTermLockAccruedInterest(e.target.checked)}
+                          className="w-4 h-4 mt-0.5 rounded accent-slate-900 dark:accent-white"
+                        />
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 leading-snug">
+                          {isKm
+                            ? `ចាក់សោការប្រាក់ចាស់ (${fmt(activeAccount.accruedInterestUsd)}) ដល់ថ្ងៃនេះ — កែអត្រាការប្រាក់ថ្មីគិតតែពីថ្ងៃនេះតទៅ (មិនលុបការប្រាក់ចាស់)`
+                            : `Lock accrued interest (${fmt(activeAccount.accruedInterestUsd)}) to today — new rate applies going forward only`}
+                        </span>
+                      </label>
+                      {(activeAccount.interestRateMonthly > 0 || activeAccount.interestFixedUsd > 0) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30">
+                          <span className="text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
+                            {isKm
+                              ? "អតិថិជនសុំផ្អាកការប្រាក់ខែក្រោយ (រក្សាការប្រាក់ចាស់ដដែល)?"
+                              : "Customer requested freezing future interest while keeping accrued balance?"}
+                          </span>
+                          <Button
+                            type="button"
+                            small
+                            variant="secondary"
+                            loading={savingTerm}
+                            onClick={handleFreezeFutureInterestNow}
+                          >
+                            <FiLock size={12} />{" "}
+                            {isKm ? "ផ្អាកការប្រាក់ថ្មី (0% ពីថ្ងៃនេះ)" : "Freeze Future Interest (0%)"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -3130,6 +3541,17 @@ export default function DepotCreditBookTab({
                   <span>{isKm ? "បានបង់លើកនេះ" : "Paid Today"}</span>
                   <span className="font-bold">-{fmt(paymentReceipt.paidUsd)}</span>
                 </div>
+                {(Number(paymentReceipt.interestPaidUsd || 0) > 0.009 ||
+                  Number(paymentReceipt.principalPaidUsd || 0) > 0.009) && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>
+                      {isKm ? "ការប្រាក់" : "Interest"}: {fmt(paymentReceipt.interestPaidUsd || 0)}
+                    </span>
+                    <span>
+                      {isKm ? "ប្រាក់ដើម" : "Principal"}: {fmt(paymentReceipt.principalPaidUsd || 0)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between pt-1 border-t border-dashed border-slate-300 dark:border-slate-700 font-black">
                   <span>{isKm ? "នៅជំពាក់ថ្មី" : "New Remaining"}</span>
                   <span
@@ -3146,7 +3568,25 @@ export default function DepotCreditBookTab({
                       : fmt(paymentReceipt.remainingBalanceUsd)}
                   </span>
                 </div>
+                {paymentReceipt.remainingBalanceUsd > 0.009 &&
+                  paymentReceipt.remainingPrincipalUsd !== undefined && (
+                    <div className="flex items-center justify-between text-[10.5px] text-slate-400">
+                      <span>
+                        {isKm ? "ដើមនៅសល់" : "Principal"}: {fmt(paymentReceipt.remainingPrincipalUsd)}
+                      </span>
+                      <span>
+                        {isKm ? "ការប្រាក់នៅសល់" : "Interest"}: {fmt(paymentReceipt.remainingInterestUsd || 0)}
+                      </span>
+                    </div>
+                  )}
               </div>
+              {paymentReceipt.remainingBalanceUsd <= 0.009 && (
+                <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  {isKm
+                    ? "គណនីមិនត្រូវបានលុបទេ — ត្រូវបានផ្ទេរទៅផ្ទាំង «សងដាច់ហើយ» ដើម្បីរក្សាប្រវត្តិ!"
+                    : "Account was NOT deleted — safely archived in the Settled tab!"}
+                </div>
+              )}
             </div>
 
             {btSupported && (
@@ -3234,6 +3674,7 @@ export default function DepotCreditBookTab({
                       thisPaymentUsd: paymentReceipt.paidUsd,
                       interestPaidUsd: paymentReceipt.interestPaidUsd || 0,
                       settlementDateIso: String(paymentReceipt.paidAt || "").slice(0, 10),
+                      paymentAlreadyRecorded: true,
                     });
                   }
                   setPaymentReceipt(null);
@@ -3247,6 +3688,22 @@ export default function DepotCreditBookTab({
                   : isKm
                     ? "បោះពុម្ពលិខិតសងប្រាក់ & នៅសល់ A4 (ផ្តិតមេដៃ)"
                     : "Print A4 Partial Settlement Doc (Thumbprint)"}
+              </Button>
+            )}
+
+            {paymentReceipt.remainingBalanceUsd <= 0.009 && (
+              <Button
+                full
+                variant="secondary"
+                onClick={() => {
+                  setStatusFilter("settled");
+                  setAgingFilter("all");
+                  setPaymentReceipt(null);
+                  setActiveAccKey(null);
+                }}
+              >
+                <FiCheckCircle size={14} />{" "}
+                {isKm ? "មើលគណនីក្នុងផ្ទាំង «សងដាច់ហើយ»" : "View Account in Settled Tab"}
               </Button>
             )}
 
@@ -3271,6 +3728,7 @@ export default function DepotCreditBookTab({
         depotSettings={depotSettings}
         actorEmail={actorEmail}
         onSettingsUpdated={onSettingsUpdated}
+        onPaymentRecorded={() => onReload?.(true)}
         triggerToast={triggerToast}
       />
 

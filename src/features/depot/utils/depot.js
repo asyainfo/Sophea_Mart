@@ -896,11 +896,15 @@ export function computeDepotAnalytics({
   let collectedUsd = 0;
   let cashUsd = 0;
   let bankUsd = 0;
+  let interestCollectedUsd = 0;
   for (const p of periodPayments) {
     const amt = getSignedDepotPaymentAmount(p);
     collectedUsd = round2(collectedUsd + amt);
     if (p.payment_method === "bank") bankUsd = round2(bankUsd + amt);
     else cashUsd = round2(cashUsd + amt);
+    if (amt > 0 && isDepotInterestPaymentNote(p.reference_note)) {
+      interestCollectedUsd = round2(interestCollectedUsd + amt);
+    }
   }
 
   let expensesUsd = 0;
@@ -948,6 +952,7 @@ export function computeDepotAnalytics({
     collectedUsd,
     cashUsd,
     bankUsd,
+    interestCollectedUsd,
     dailySeries,
     topMaterials,
     topCustomers,
@@ -1084,6 +1089,11 @@ export function isLegacyCreditOrder(order) {
   return Boolean(firstItem?.is_legacy_credit) || String(order.id || "").startsWith("CR-");
 }
 
+export function isDepotInterestPaymentNote(note = "") {
+  const n = String(note || "").toLowerCase();
+  return n.includes("ការប្រាក់") || n.includes("interest");
+}
+
 export function extractDepotCreditMeta(order) {
   const firstItem = Array.isArray(order?.items) ? order.items[0] : null;
   const meta = firstItem?.credit_meta || {};
@@ -1099,6 +1109,7 @@ export function extractDepotCreditMeta(order) {
   const rawMode = String(meta.interestMode || "percent").trim();
   const interestMode =
     rawMode === "fixed_monthly" || rawMode === "custom_usd" ? rawMode : "percent";
+  const rawStart = String(meta.interestStartDate || "").trim().slice(0, 10);
   return {
     isLegacyBook: isLegacyCreditOrder(order),
     dueDate: String(meta.dueDate || "").trim(),
@@ -1110,8 +1121,85 @@ export function extractDepotCreditMeta(order) {
     interestMode,
     interestRateMonthly: Math.max(0, Number(meta.interestRateMonthly || 0)),
     interestFixedUsd: Math.max(0, round2(Number(meta.interestFixedUsd || 0))),
+    interestStartDate: /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : "",
+    carriedInterestUsd: Math.max(0, round2(Number(meta.carriedInterestUsd || 0))),
+    interestPaidTotalUsd: Math.max(0, round2(Number(meta.interestPaidTotalUsd || 0))),
+    interestAccountingV2: Boolean(meta.interestAccountingV2),
     repaymentNote: String(meta.repaymentNote || "").trim(),
     proofPhotos,
+  };
+}
+
+/**
+ * Single source of truth for Cambodian multi-year credit repayment split:
+ *  - "interest_first" (Default Cambodian Standard): pays accrued interest first, excess reduces principal FIFO
+ *  - "principal_first": freezes accrued interest to today, pays principal FIFO so future monthly interest drops
+ *  - "interest_only": pays toward accrued interest only, leaving principal untouched
+ */
+export function computeCreditRepaymentPlan({
+  unpaidOrders = [],
+  amountUsd = 0,
+  agreedInterestUsd = 0,
+  allocationMode = "interest_first", // "interest_first" | "principal_first" | "interest_only"
+} = {}) {
+  const cleanPay = round2(Math.max(0, Number(amountUsd || 0)));
+  const cleanInterest = round2(Math.max(0, Number(agreedInterestUsd || 0)));
+  const mode =
+    allocationMode === "principal_first" || allocationMode === "interest_only"
+      ? allocationMode
+      : "interest_first";
+
+  const principalDueUsd = round2(
+    (unpaidOrders || []).reduce(
+      (sum, o) => sum + Math.max(0, Number(o?.total_usd || 0) - Number(o?.paid_usd || 0)),
+      0,
+    ),
+  );
+  const totalDueUsd = round2(principalDueUsd + cleanInterest);
+
+  let interestPaidUsd = 0;
+  let principalBudgetUsd = 0;
+
+  if (mode === "interest_only") {
+    interestPaidUsd = round2(Math.min(cleanPay, cleanInterest));
+    principalBudgetUsd = 0;
+  } else if (mode === "principal_first") {
+    principalBudgetUsd = round2(Math.min(cleanPay, principalDueUsd));
+    const excessAfterPrincipal = round2(Math.max(0, cleanPay - principalBudgetUsd));
+    interestPaidUsd = round2(Math.min(excessAfterPrincipal, cleanInterest));
+  } else {
+    // Standard Cambodian order: Interest First -> Remaining pays Principal FIFO
+    interestPaidUsd = round2(Math.min(cleanPay, cleanInterest));
+    const remAfterInt = round2(Math.max(0, cleanPay - interestPaidUsd));
+    principalBudgetUsd = round2(Math.min(remAfterInt, principalDueUsd));
+  }
+
+  const fifoPlan =
+    principalBudgetUsd > 0.009
+      ? allocateFifoPayment(unpaidOrders, principalBudgetUsd)
+      : { allocations: [], appliedUsd: 0, remainingCashUsd: 0 };
+
+  const principalPaidUsd = round2(fifoPlan.appliedUsd || 0);
+  const totalAppliedUsd = round2(interestPaidUsd + principalPaidUsd);
+  const nextCarriedInterestUsd = round2(Math.max(0, cleanInterest - interestPaidUsd));
+  const remainingPrincipalAfterUsd = round2(Math.max(0, principalDueUsd - principalPaidUsd));
+  const remainingTotalAfterUsd = round2(remainingPrincipalAfterUsd + nextCarriedInterestUsd);
+  const overpayChangeUsd = round2(Math.max(0, cleanPay - totalAppliedUsd));
+
+  return {
+    allocationMode: mode,
+    principalDueUsd,
+    agreedInterestUsd: cleanInterest,
+    totalDueUsd,
+    interestPaidUsd,
+    principalPaidUsd,
+    totalAppliedUsd,
+    nextCarriedInterestUsd,
+    remainingPrincipalAfterUsd,
+    remainingTotalAfterUsd,
+    overpayChangeUsd,
+    willFullySettle: remainingTotalAfterUsd <= 0.009 && totalAppliedUsd > 0.009,
+    fifoAllocations: fifoPlan.allocations || [],
   };
 }
 
@@ -1389,19 +1477,21 @@ export function buildDepotCreditBook({
     return acc;
   };
 
-  // Include all non-voided credit-relevant invoices (any order that is credit, legacy book, or has/had unpaid balance)
+  // Include all non-voided credit-relevant invoices (any order that is credit, legacy book, or has/had unpaid principal or carried interest)
   for (const o of orders || []) {
     if (o.doc_type !== "invoice" || o.status === "voided") continue;
     const tot = round2(Number(o.total_usd || 0));
     const paid = round2(Number(o.paid_usd || 0));
     const bal = round2(Math.max(0, tot - paid));
+    const metaCheck = extractDepotCreditMeta(o);
+    const hasCarriedInt = metaCheck.carriedInterestUsd > 0.009;
     const isCreditDoc =
-      o.payment_method === "credit" || isLegacyCreditOrder(o) || bal > 0.009;
+      o.payment_method === "credit" || isLegacyCreditOrder(o) || bal > 0.009 || hasCarriedInt;
     if (!isCreditDoc) continue;
     const acc = ensureAccount(o);
     acc.allOrders.push(o);
     acc.orderIdSet.add(o.id);
-    if (bal > 0.009) {
+    if (bal > 0.009 || hasCarriedInt) {
       acc.unpaidOrders.push(o);
     }
   }
@@ -1429,6 +1519,10 @@ export function buildDepotCreditBook({
     let totalCreditPaidUsd = 0;
     let balanceDueUsd = 0;
     let accruedInterestUsd = 0;
+    let totalCarriedInterestUsd = 0;
+    let totalInterestPaidMetaUsd = 0;
+    let hasInterestAccountingV2 = false;
+    let oldestCheckpointDate = "";
     let oldestUnpaidMs = null;
     let oldestUnpaidDate = "";
     let nextDueDate = "";
@@ -1445,8 +1539,11 @@ export function buildDepotCreditBook({
     let hasAccountFixedInterest = false;
     const proofPhotos = [];
     const seenPhotoUrls = new Set();
+    const orderById = new Map();
+    const refTodayMs = Date.parse(`${refToday}T00:00:00Z`);
 
     for (const o of acc.allOrders) {
+      orderById.set(o.id, o);
       const tot = round2(Number(o.total_usd || 0));
       const paid = round2(Number(o.paid_usd || 0));
       const bal = round2(Math.max(0, tot - paid));
@@ -1456,6 +1553,12 @@ export function buildDepotCreditBook({
 
       const meta = extractDepotCreditMeta(o);
       if (meta.isLegacyBook) hasLegacyDebt = true;
+      if (meta.interestAccountingV2) hasInterestAccountingV2 = true;
+      totalCarriedInterestUsd = round2(totalCarriedInterestUsd + meta.carriedInterestUsd);
+      totalInterestPaidMetaUsd = round2(totalInterestPaidMetaUsd + meta.interestPaidTotalUsd);
+      if (meta.interestStartDate && (!oldestCheckpointDate || meta.interestStartDate < oldestCheckpointDate)) {
+        oldestCheckpointDate = meta.interestStartDate;
+      }
       if (meta.guarantorName && !guarantorName) guarantorName = meta.guarantorName;
       if (meta.guarantorPhone && !guarantorPhone) guarantorPhone = meta.guarantorPhone;
       if (meta.nationalId && !nationalId) nationalId = meta.nationalId;
@@ -1464,7 +1567,8 @@ export function buildDepotCreditBook({
       }
       if (meta.creditTermLabel && !creditTermLabel) creditTermLabel = meta.creditTermLabel;
       if (meta.repaymentNote && !repaymentNote) repaymentNote = meta.repaymentNote;
-      if (bal > 0.009) {
+      const isOrderStillOpen = bal > 0.009 || meta.carriedInterestUsd > 0.009;
+      if (isOrderStillOpen) {
         if (meta.interestMode !== "percent" && meta.interestFixedUsd > 0) {
           interestMode = meta.interestMode;
           interestFixedUsd = meta.interestFixedUsd;
@@ -1485,7 +1589,7 @@ export function buildDepotCreditBook({
       const yearStr = Number.isFinite(createdMs) ? new Date(createdMs).getUTCFullYear().toString() : "";
       if (yearStr) yearSet.add(yearStr);
 
-      if (bal > 0.009) {
+      if (isOrderStillOpen) {
         if (Number.isFinite(createdMs) && (oldestUnpaidMs === null || createdMs < oldestUnpaidMs)) {
           oldestUnpaidMs = createdMs;
           oldestUnpaidDate = String(o.created_at || "").slice(0, 10);
@@ -1493,8 +1597,24 @@ export function buildDepotCreditBook({
         if (meta.dueDate && (!nextDueDate || meta.dueDate < nextDueDate)) {
           nextDueDate = meta.dueDate;
         }
-        if (meta.interestMode === "percent" && meta.interestRateMonthly > 0 && Number.isFinite(createdMs)) {
-          const daysElapsed = Math.max(0, Math.floor((nowMs - createdMs) / 86400000));
+        // Always include unpaid carried interest from previous repayment checkpoints
+        if (meta.carriedInterestUsd > 0.009) {
+          accruedInterestUsd = round2(accruedInterestUsd + meta.carriedInterestUsd);
+        }
+        // Accrue new monthly % interest on current remaining principal from checkpoint date (or original created_at)
+        if (bal > 0.009 && meta.interestMode === "percent" && meta.interestRateMonthly > 0) {
+          let daysElapsed = 0;
+          let effectiveGrace = meta.gracePeriodDays;
+          if (meta.interestStartDate) {
+            const cpMs = Date.parse(`${meta.interestStartDate}T00:00:00Z`);
+            daysElapsed =
+              Number.isFinite(refTodayMs) && Number.isFinite(cpMs)
+                ? Math.max(0, Math.round((refTodayMs - cpMs) / 86400000))
+                : 0;
+            effectiveGrace = 0; // Checkpoint date already passed initial grace period
+          } else if (Number.isFinite(createdMs)) {
+            daysElapsed = Math.max(0, Math.floor((nowMs - createdMs) / 86400000));
+          }
           accruedInterestUsd = round2(
             accruedInterestUsd +
               computeAccruedCreditInterest({
@@ -1502,7 +1622,7 @@ export function buildDepotCreditBook({
                 daysElapsed,
                 monthlyRatePct: meta.interestRateMonthly,
                 interestMode: "percent",
-                gracePeriodDays: meta.gracePeriodDays,
+                gracePeriodDays: effectiveGrace,
               }),
           );
         }
@@ -1510,24 +1630,44 @@ export function buildDepotCreditBook({
     }
 
     const oldestUnpaidDays =
-      oldestUnpaidMs !== null && balanceDueUsd > 0.009
+      oldestUnpaidMs !== null && (balanceDueUsd > 0.009 || accruedInterestUsd > 0.009)
         ? Math.max(0, Math.floor((nowMs - oldestUnpaidMs) / 86400000))
         : 0;
 
     // Account-level fixed_monthly or custom_usd interest applies once across the debtor's active balance
-    if (balanceDueUsd > 0.009 && hasAccountFixedInterest && interestFixedUsd > 0) {
-      accruedInterestUsd = computeAccruedCreditInterest({
-        principalUsd: balanceDueUsd,
-        daysElapsed: oldestUnpaidDays,
-        interestMode,
-        interestFixedUsd,
-        gracePeriodDays,
-      });
+    if ((balanceDueUsd > 0.009 || totalCarriedInterestUsd > 0.009) && hasAccountFixedInterest) {
+      if (interestMode === "custom_usd") {
+        accruedInterestUsd = hasInterestAccountingV2
+          ? round2(totalCarriedInterestUsd)
+          : computeAccruedCreditInterest({
+              principalUsd: balanceDueUsd,
+              daysElapsed: oldestUnpaidDays,
+              interestMode,
+              interestFixedUsd,
+              gracePeriodDays,
+            });
+      } else if (interestMode === "fixed_monthly") {
+        const daysSinceCp =
+          oldestCheckpointDate && Number.isFinite(refTodayMs)
+            ? Math.max(0, Math.round((refTodayMs - Date.parse(`${oldestCheckpointDate}T00:00:00Z`)) / 86400000))
+            : oldestUnpaidDays;
+        const freshFixed =
+          balanceDueUsd > 0.009 && interestFixedUsd > 0
+            ? computeAccruedCreditInterest({
+                principalUsd: balanceDueUsd,
+                daysElapsed: daysSinceCp,
+                interestMode: "fixed_monthly",
+                interestFixedUsd,
+                gracePeriodDays: oldestCheckpointDate ? 0 : gracePeriodDays,
+              })
+            : 0;
+        accruedInterestUsd = round2(totalCarriedInterestUsd + freshFixed);
+      }
     }
     const oldestUnpaidYear = oldestUnpaidDate ? oldestUnpaidDate.slice(0, 4) : "";
     const agingBucket = getCreditAgingBucket(oldestUnpaidDays);
     const isPromiseOverdue = Boolean(
-      balanceDueUsd > 0.009 && nextDueDate && nextDueDate < refToday,
+      (balanceDueUsd > 0.009 || accruedInterestUsd > 0.009) && nextDueDate && nextDueDate < refToday,
     );
 
     // Match payments linked to these credit orders
@@ -1561,11 +1701,17 @@ export function buildDepotCreditBook({
     }
     for (const p of accountPayments) {
       const signed = getSignedDepotPaymentAmount(p);
+      const linkedOrder = orderById.get(p.order_id);
+      const isV2IntPay =
+        signed > 0 &&
+        isDepotInterestPaymentNote(p.reference_note) &&
+        Boolean(linkedOrder?.items?.[0]?.credit_meta?.interestAccountingV2);
       rawEvents.push({
         id: `cr-${p.id || p.created_at}`,
         at: p.created_at || "",
         ms: (Date.parse(p.created_at || 0) || 0) + 1, // payments appear right after invoice at same timestamp
         type: signed < 0 ? "refund" : "credit",
+        isInterestPayment: isV2IntPay,
         refCode: p.order_id || "",
         payment: p,
         description: p.reference_note || (p.payment_method === "bank" ? "បង់តាម ABA/KHQR" : "បង់សាច់ប្រាក់"),
@@ -1577,11 +1723,28 @@ export function buildDepotCreditBook({
     rawEvents.sort((a, b) => a.ms - b.ms);
     let running = 0;
     const ledgerEntries = rawEvents.map((ev) => {
-      running = round2(Math.max(0, running + ev.debitUsd - ev.creditUsd));
+      // V2 interest payments settle accrued interest without mutating principal running balance
+      if (!ev.isInterestPayment) {
+        running = round2(Math.max(0, running + ev.debitUsd - ev.creditUsd));
+      }
       return { ...ev, runningBalanceUsd: running };
     });
 
-    if (balanceDueUsd > 0.009) {
+    const totalInterestPaidUsd = hasInterestAccountingV2
+      ? totalInterestPaidMetaUsd
+      : round2(
+          accountPayments.reduce((sum, p) => {
+            const amt = getSignedDepotPaymentAmount(p);
+            return amt > 0 && isDepotInterestPaymentNote(p.reference_note) ? sum + amt : sum;
+          }, 0),
+        );
+    const totalAllPaidUsd = hasInterestAccountingV2
+      ? round2(totalCreditPaidUsd + totalInterestPaidUsd)
+      : totalCreditPaidUsd;
+    const totalPayableWithInterestUsd = round2(balanceDueUsd + accruedInterestUsd);
+    const hasOpenDebt = totalPayableWithInterestUsd > 0.009;
+
+    if (hasOpenDebt) {
       unpaidAccountsCount += 1;
       totalReceivablesUsd = round2(totalReceivablesUsd + balanceDueUsd);
       totalInterestUsd = round2(totalInterestUsd + accruedInterestUsd);
@@ -1600,12 +1763,17 @@ export function buildDepotCreditBook({
       ...acc,
       totalDebitUsd,
       totalCreditPaidUsd,
+      totalInterestPaidUsd,
+      totalAllPaidUsd,
+      hasInterestAccountingV2,
       balanceDueUsd,
       interestMode,
       interestRateMonthly,
       interestFixedUsd,
       accruedInterestUsd,
-      totalPayableWithInterestUsd: round2(balanceDueUsd + accruedInterestUsd),
+      carriedInterestUsd: totalCarriedInterestUsd,
+      interestStartDate: oldestCheckpointDate,
+      totalPayableWithInterestUsd,
       oldestUnpaidDate,
       oldestUnpaidYear,
       oldestUnpaidDays,
@@ -1627,7 +1795,9 @@ export function buildDepotCreditBook({
   }
 
   accounts.sort((a, b) => {
-    if (b.balanceDueUsd !== a.balanceDueUsd) return b.balanceDueUsd - a.balanceDueUsd;
+    const bDue = Number(b.totalPayableWithInterestUsd ?? b.balanceDueUsd ?? 0);
+    const aDue = Number(a.totalPayableWithInterestUsd ?? a.balanceDueUsd ?? 0);
+    if (bDue !== aDue) return bDue - aDue;
     return b.oldestUnpaidDays - a.oldestUnpaidDays;
   });
 
@@ -1650,14 +1820,26 @@ export function buildDepotCreditBook({
 }
 
 /**
- * Aggregates credit installment collections within a target YYYY-MM month across Credit Book orders.
+ * Aggregates credit installment collections within a target YYYY-MM month (Cambodia UTC+7)
+ * across Credit Book orders, separating principal vs interest collections cleanly.
  */
 export function computeCreditBookMonthlyCollections({
   accounts = [],
   payments = [],
   monthKey = "",
 } = {}) {
-  const targetMonth = String(monthKey || new Date().toISOString().slice(0, 7)).slice(0, 7);
+  const toKhMonth = (val) => {
+    if (!val) return "";
+    const raw = String(val);
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return raw.slice(0, 7);
+    try {
+      return d.toLocaleDateString("en-CA", { timeZone: "Asia/Phnom_Penh" }).slice(0, 7);
+    } catch {
+      return raw.slice(0, 7);
+    }
+  };
+  const targetMonth = String(monthKey || toKhMonth(new Date())).slice(0, 7);
   const creditOrderIds = new Set();
   for (const acc of accounts || []) {
     for (const o of acc.allOrders || []) {
@@ -1668,17 +1850,24 @@ export function computeCreditBookMonthlyCollections({
   let totalUsd = 0;
   let cashUsd = 0;
   let bankUsd = 0;
+  let interestUsd = 0;
+  let principalUsd = 0;
   let count = 0;
 
   for (const p of payments || []) {
     if (!p?.order_id || !creditOrderIds.has(p.order_id)) continue;
-    const pDay = String(p.created_at || "").slice(0, 7);
-    if (pDay !== targetMonth) continue;
+    const pMonth = toKhMonth(p.created_at);
+    if (pMonth !== targetMonth) continue;
     const signed = getSignedDepotPaymentAmount(p);
     if (signed <= 0) continue;
     totalUsd = round2(totalUsd + signed);
     if (p.payment_method === "bank") bankUsd = round2(bankUsd + signed);
     else cashUsd = round2(cashUsd + signed);
+    if (isDepotInterestPaymentNote(p.reference_note)) {
+      interestUsd = round2(interestUsd + signed);
+    } else {
+      principalUsd = round2(principalUsd + signed);
+    }
     count += 1;
   }
 
@@ -1687,6 +1876,8 @@ export function computeCreditBookMonthlyCollections({
     totalUsd,
     cashUsd,
     bankUsd,
+    interestUsd,
+    principalUsd,
     count,
   };
 }
